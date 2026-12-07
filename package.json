@@ -7,7 +7,8 @@
     "dev": "NODE_ENV=development tsx api/index.ts",
     "build": "vite build && esbuild api/index.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "NODE_ENV=production node dist/server.cjs",
-    "apk:sync": "vite build && npx cap copy android && npx rimraf android/app/src/main/assets/public/server.cjs android/app/src/main/assets/public/server.cjs.map",
+    "prepare:offline": "node scripts/prepareOfflineAssets.mjs",
+    "apk:sync": "node scripts/prepareOfflineAssets.mjs && vite build && npx cap copy android && npx rimraf android/app/src/main/assets/public/server.cjs android/app/src/main/assets/public/server.cjs.map",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
   },

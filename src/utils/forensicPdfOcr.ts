@@ -126,10 +126,13 @@ export async function runOfflineOcr(
   imageSource: string | HTMLCanvasElement,
   onProgress?: (pct: number) => void
 ): Promise<OcrForensicResult> {
+  const origin = typeof window !== "undefined" && window.location?.origin ? window.location.origin : "";
+  const ocrBase = `${origin}/assets/ocr`;
   const worker = await createWorker("ind+eng", 1, {
-    workerPath: "/assets/ocr/worker.min.js",
-    corePath: "/assets/ocr",
-    langPath: "/assets/ocr",
+    workerPath: `${ocrBase}/worker.min.js`,
+    workerBlobURL: false,
+    corePath: ocrBase,
+    langPath: ocrBase,
     cacheMethod: "none",
     logger: (m) => {
       if (m?.status === "recognizing text" && typeof m.progress === "number") {

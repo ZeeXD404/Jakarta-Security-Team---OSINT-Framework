@@ -50,27 +50,32 @@ async function fetchUint8Array(url: string): Promise<Uint8Array | null> {
   }
 }
 
+function safeCreateMmdbReader(bytes: Uint8Array | null): MmdbReader | null {
+  if (!bytes || bytes.length === 0) return null;
+  try {
+    return new MmdbReader(bytes);
+  } catch {
+    return null;
+  }
+}
+
 export function loadCityV4Mmdb(): Promise<MmdbReader | null> {
   if (!cityV4Promise) {
-    cityV4Promise = fetchUint8Array("/assets/db/geolite2-city-ipv4.mmdb").then((bytes) =>
-      bytes ? new MmdbReader(bytes) : null
-    );
+    cityV4Promise = fetchUint8Array("/assets/db/geolite2-city-ipv4.mmdb").then(safeCreateMmdbReader);
   }
   return cityV4Promise;
 }
 
 export function loadCityV6Mmdb(): Promise<MmdbReader | null> {
   if (!cityV6Promise) {
-    cityV6Promise = fetchUint8Array("/assets/db/geolite2-city-ipv6.mmdb").then((bytes) =>
-      bytes ? new MmdbReader(bytes) : null
-    );
+    cityV6Promise = fetchUint8Array("/assets/db/geolite2-city-ipv6.mmdb").then(safeCreateMmdbReader);
   }
   return cityV6Promise;
 }
 
 export function loadAsnMmdb(): Promise<MmdbReader | null> {
   if (!asnPromise) {
-    asnPromise = fetchUint8Array("/assets/db/asn.mmdb").then((bytes) => (bytes ? new MmdbReader(bytes) : null));
+    asnPromise = fetchUint8Array("/assets/db/asn.mmdb").then(safeCreateMmdbReader);
   }
   return asnPromise;
 }

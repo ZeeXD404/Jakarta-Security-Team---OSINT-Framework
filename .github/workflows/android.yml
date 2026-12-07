@@ -28,10 +28,18 @@ jobs:
             chmod +x scripts/generateAndroidIcons.sh
             bash scripts/generateAndroidIcons.sh
           fi
+      - name: Prepare Offline GeoIP MMDB & OCR Models
+        run: node scripts/prepareOfflineAssets.mjs
       - name: Build Web
         run: |
           npm run build
           rm -f dist/server.cjs dist/server.cjs.map
+          test -f dist/assets/db/geolite2-city-ipv4.mmdb
+          test -f dist/assets/db/geolite2-city-ipv6.mmdb
+          test -f dist/assets/db/asn.mmdb
+          test -f dist/assets/ocr/worker.min.js
+          test -f dist/assets/ocr/ind.traineddata.gz
+          test -f dist/assets/ocr/eng.traineddata.gz
       - name: Add Android Platform
         run: |
           if [ ! -d "android" ]; then
