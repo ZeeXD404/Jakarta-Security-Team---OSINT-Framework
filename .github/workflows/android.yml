@@ -24,23 +24,28 @@ jobs:
           if ! command -v convert >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y imagemagick
           fi
-          bash scripts/generateAndroidIcons.sh
+          if [ -f scripts/generateAndroidIcons.sh ]; then
+            chmod +x scripts/generateAndroidIcons.sh
+            bash scripts/generateAndroidIcons.sh
+          fi
       - name: Build Web
-        run: npm run build
+        run: |
+          npm run build
+          rm -f dist/server.cjs dist/server.cjs.map
       - name: Add Android Platform
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
       - name: Sync Android
-        run: npx cap sync
+        run: npx cap sync android
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.13'
+          gradle-version: '8.14.3'
           validate-wrappers: false
       - name: Build APK
-        run: cd android && gradle assembleDebug
+        run: cd android && gradle assembleDebug --no-daemon
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

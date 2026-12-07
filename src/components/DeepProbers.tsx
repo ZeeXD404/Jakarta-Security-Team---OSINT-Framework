@@ -244,12 +244,12 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
               <div className="flex flex-wrap items-center justify-between gap-3 bg-black/70 border border-cyber-border px-4 py-3">
                 <div className="font-mono text-xs text-gray-300 flex flex-wrap items-center gap-4">
                   <span>
-                    TIPE: <strong className="text-white uppercase">{tgResult.inputType.replace("_", " ")}</strong>
+                    TIPE: <strong className="text-white uppercase">{(tgResult.inputType || "unknown").replace("_", " ")}</strong>
                   </span>
                   <span>
                     STATUS:{" "}
                     <strong className={tgResult.status === "found" ? "text-emerald-400" : "text-amber-400"}>
-                      {tgResult.status.toUpperCase()}
+                      {(tgResult.status || "not_found").toUpperCase()}
                     </strong>
                   </span>
                   {tgResult.botTokenMasked && (
@@ -703,13 +703,13 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                       {/* Unique Emails Exposed */}
                       <div>
                         <span className="font-mono text-[11px] uppercase tracking-wider text-gray-400 block mb-2">
-                          Email Unik Terekspos dari Patch/Event Commit ({lifeResult.githubLeaks.uniqueEmails.length})
+                          Email Unik Terekspos dari Patch/Event Commit ({lifeResult.githubLeaks?.uniqueEmails?.length ?? 0})
                         </span>
-                        {lifeResult.githubLeaks.uniqueEmails.length === 0 ? (
+                        {(lifeResult.githubLeaks?.uniqueEmails?.length ?? 0) === 0 ? (
                           <p className="font-mono text-xs text-gray-400">Tidak ada alamat email ditemukan pada event publik terakhir.</p>
                         ) : (
                           <div className="flex flex-wrap gap-2">
-                            {lifeResult.githubLeaks.uniqueEmails.map((em) => {
+                            {(lifeResult.githubLeaks.uniqueEmails || []).map((em) => {
                               const isNoReply = em.toLowerCase().includes("noreply");
                               return (
                                 <button
@@ -738,7 +738,7 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                       </div>
 
                       {/* Commit Audit Table */}
-                      {lifeResult.githubLeaks.commits.length > 0 && (
+                      {(lifeResult.githubLeaks?.commits?.length ?? 0) > 0 && (
                         <div className="overflow-x-auto border-t border-cyber-border pt-3">
                           <table className="w-full text-left font-mono text-xs border-collapse">
                             <thead>
@@ -751,7 +751,7 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-cyber-border/50">
-                              {lifeResult.githubLeaks.commits.slice(0, 15).map((c, idx) => (
+                              {(lifeResult.githubLeaks.commits || []).slice(0, 15).map((c, idx) => (
                                 <tr key={`${c.sha}-${c.repo}-${idx}`} className="hover:bg-white/5">
                                   <td className="py-2 pr-3 tabular-nums">
                                     <a
@@ -760,7 +760,7 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                                       rel="noopener noreferrer"
                                       className="text-cyber-red hover:underline"
                                     >
-                                      {c.sha.slice(0, 7)}
+                                      {c.sha?.slice(0, 7) || "-"}
                                     </a>
                                   </td>
                                   <td className="py-2 pr-3 text-gray-300">{c.repo}</td>
@@ -826,10 +826,10 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                       {lifeResult.gravatar.aboutMe && (
                         <p className="text-gray-300 leading-relaxed">{lifeResult.gravatar.aboutMe}</p>
                       )}
-                      {lifeResult.gravatar.accounts.length > 0 && (
+                      {(lifeResult.gravatar.accounts?.length ?? 0) > 0 && (
                         <div className="space-y-1.5 pt-2 border-t border-cyber-border/60">
                           <span className="text-[11px] uppercase text-gray-400 block">Akun Terhubung Terverifikasi</span>
-                          {lifeResult.gravatar.accounts.map((acc, i) => (
+                          {(lifeResult.gravatar.accounts || []).map((acc, i) => (
                             <div key={i} className="flex items-center justify-between text-xs bg-black/50 px-2.5 py-1.5 border border-cyber-border/60">
                               <span className="text-gray-200">
                                 <strong className="text-white uppercase">{acc.shortname}</strong> · {acc.display}
@@ -896,13 +896,13 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                         )}
                       </div>
 
-                      {lifeResult.spotify.playlists.length > 0 ? (
+                      {(lifeResult.spotify.playlists?.length ?? 0) > 0 ? (
                         <div className="space-y-1.5 pt-2 border-t border-cyber-border/60">
                           <span className="text-[11px] uppercase text-gray-400 block">
                             Playlist Publik ({lifeResult.spotify.playlists.length})
                           </span>
                           <div className="space-y-1.5 max-h-48 overflow-y-auto">
-                            {lifeResult.spotify.playlists.map((pl, idx) => (
+                            {(lifeResult.spotify.playlists || []).map((pl, idx) => (
                               <a
                                 key={`${pl.id}-${idx}`}
                                 href={pl.url}
@@ -964,12 +964,12 @@ export default function DeepProbers({ initialSubTab = "telegram", onOpenWorkspac
                         </div>
                       </div>
 
-                      {lifeResult.duolingo.courses.length > 0 && (
+                      {(lifeResult.duolingo.courses?.length ?? 0) > 0 && (
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-cyber-border/60">
-                          {lifeResult.duolingo.courses.map((c, idx) => (
+                          {(lifeResult.duolingo.courses || []).map((c, idx) => (
                             <div key={idx} className="bg-black/60 border border-cyber-border p-2.5">
                               <div className="text-white font-bold truncate">{c.title}</div>
-                              <div className="text-gray-400 text-[11px] tabular-nums">{c.xp.toLocaleString("id-ID")} XP</div>
+                              <div className="text-gray-400 text-[11px] tabular-nums">{(c.xp ?? 0).toLocaleString("id-ID")} XP</div>
                             </div>
                           ))}
                         </div>

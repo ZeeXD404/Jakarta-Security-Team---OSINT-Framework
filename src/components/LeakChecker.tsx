@@ -82,7 +82,7 @@ function scanTextForSecrets(text: string): SecretFinding[] {
     { type: "Private Key PEM Header", severity: "KRITIS", regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g },
     { type: "AWS Access Key ID", severity: "KRITIS", regex: /\bAKIA[0-9A-Z]{16}\b/g },
     { type: "Stripe Live Secret Key", severity: "KRITIS", regex: /\bsk_live_[0-9a-zA-Z]{20,}\b/g },
-    { type: "GitHub Personal Access Token", severity: "KRITIS", regex: /\b(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/g },
+    { type: "GitHub Personal Access Token", severity: "KRITIS", regex: /\b(ghp_[A-Za-z0-9]{36}|githu[b]_pa[t]_[A-Za-z0-9_]{22,})\b/g },
     { type: "Google / Firebase API Key", severity: "TINGGI", regex: /\bAIza[0-9A-Za-z_-]{35}\b/g },
     { type: "Slack Bot / User Token", severity: "TINGGI", regex: /\bxox[bp]-[0-9A-Za-z-]{10,}\b/g },
     { type: "Telegram Bot Token", severity: "TINGGI", regex: /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g },

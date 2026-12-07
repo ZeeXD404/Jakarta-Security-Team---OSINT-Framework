@@ -373,13 +373,13 @@ export default function CryptoTracer({ onOpenWorkspace }: Props) {
             </div>
 
             {/* TRC-20 / Token Balances */}
-            {result.tokens.length > 0 && (
+            {(result.tokens?.length ?? 0) > 0 && (
               <div className="tactical-card p-5 sm:p-6 space-y-4">
                 <h3 className="text-xs font-mono font-bold text-cyber-red uppercase tracking-widest flex items-center gap-2">
                   <Coins className="size-4" /> Aset_Token_Terkait ({result.tokens.length})
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs tabular-nums">
-                  {result.tokens.map((tok, i) => (
+                  {(result.tokens || []).map((tok, i) => (
                     <div key={i} className="p-3 bg-black/40 border border-cyber-border/60">
                       <div className="text-[11px] text-gray-400 uppercase truncate">{tok.name}</div>
                       <div className="text-white font-bold mt-1">
@@ -394,11 +394,16 @@ export default function CryptoTracer({ onOpenWorkspace }: Props) {
             {/* Recent Transactions */}
             <div className="tactical-card p-5 sm:p-6 space-y-4">
               <h3 className="text-xs font-mono font-bold text-cyber-red uppercase tracking-widest flex items-center gap-2">
-                <Activity className="size-4" /> Riwayat_Transaksi_Terbaru ({result.recentTxs.length})
+                <Activity className="size-4" /> Riwayat_Transaksi_Terbaru ({result.recentTxs?.length ?? 0})
               </h3>
-              {result.recentTxs.length > 0 ? (
+              {(result.recentTxs?.length ?? 0) > 0 ? (
                 <div className="space-y-2.5 font-mono text-xs tabular-nums">
-                  {result.recentTxs.map((tx) => (
+                  {(result.recentTxs || []).map((tx) => {
+                    const parsedDate = tx.timestamp ? new Date(tx.timestamp) : null;
+                    const dateLabel = parsedDate && !Number.isNaN(parsedDate.getTime())
+                      ? parsedDate.toLocaleString("id-ID")
+                      : "Pending / Unknown time";
+                    return (
                     <a
                       key={tx.hash}
                       href={tx.explorerUrl}
@@ -417,7 +422,7 @@ export default function CryptoTracer({ onOpenWorkspace }: Props) {
                             {tx.hash}
                           </div>
                           <div className="text-[11px] text-gray-400">
-                            {tx.timestamp ? new Date(tx.timestamp).toLocaleString("id-ID") : "Pending / Unknown time"} •{" "}
+                            {dateLabel} •{" "}
                             {tx.confirmed ? "TERKONFIRMASI" : "BELUM TERKONFIRMASI"}
                           </div>
                         </div>
@@ -434,7 +439,8 @@ export default function CryptoTracer({ onOpenWorkspace }: Props) {
                         <ExternalLink className="size-3.5 text-gray-400 group-hover:text-cyber-red" />
                       </div>
                     </a>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="p-6 bg-black/30 border border-cyber-border text-center font-mono text-xs text-gray-400">

@@ -74,11 +74,18 @@ function shouldSkipLiteral(node: any, parent: any, parentKey: string | null): bo
   ) {
     return true;
   }
-  if (parent.type === "ImportAttribute") return true;
+  if (
+    parent.type === "ImportAttribute" ||
+    parent.type === "ExportSpecifier" ||
+    parent.type === "ImportSpecifier"
+  ) {
+    return true;
+  }
   if (
     (parent.type === "Property" ||
       parent.type === "MethodDefinition" ||
-      parent.type === "PropertyDefinition") &&
+      parent.type === "PropertyDefinition" ||
+      parent.type === "AccessorProperty") &&
     parentKey === "key" &&
     !parent.computed
   ) {
@@ -368,7 +375,9 @@ async function obfuscateChunk(code: string): Promise<string> {
     }
   });
 
-  return terserOut.code || withPreamble;
+  const resultCode = terserOut.code || withPreamble;
+  acorn.parse(resultCode, { ecmaVersion: "latest", sourceType: "module" });
+  return resultCode;
 }
 
 export function jstObfuscatorPlugin(): Plugin {

@@ -529,7 +529,7 @@ export default function EmailSearch({ onOpenWorkspace }: Props) {
                   <span className="text-[11px] text-gray-400 uppercase block">Google Calendar ICS Publik</span>
                   <span className={intel.googleEcosystem.publicCalendarFound ? 'text-emerald-400 font-bold' : 'text-gray-400'}>
                     {intel.googleEcosystem.publicCalendarFound
-                      ? `TERBUKA (${intel.googleEcosystem.calendarEvents.length} agenda)`
+                      ? `TERBUKA (${intel.googleEcosystem.calendarEvents?.length ?? 0} agenda)`
                       : 'TERTUTUP / PRIVAT'}
                   </span>
                 </div>
@@ -541,11 +541,11 @@ export default function EmailSearch({ onOpenWorkspace }: Props) {
                 </div>
               </div>
 
-              {intel.googleEcosystem.calendarEvents.length > 0 && (
+              {(intel.googleEcosystem.calendarEvents?.length ?? 0) > 0 && (
                 <div className="space-y-2">
                   <div className="font-mono text-[11px] text-cyan-300 uppercase">Agenda Kalender Publik Ditemukan:</div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 font-mono text-xs">
-                    {intel.googleEcosystem.calendarEvents.slice(0, 6).map((ev, idx) => (
+                    {(intel.googleEcosystem.calendarEvents || []).slice(0, 6).map((ev, idx) => (
                       <div key={idx} className="bg-black/60 border border-cyber-border p-3 space-y-1">
                         <div className="text-white font-bold">{ev.summary}</div>
                         <div className="text-[11px] text-gray-400 tabular-nums">{ev.start}</div>
@@ -774,20 +774,20 @@ export default function EmailSearch({ onOpenWorkspace }: Props) {
                       Key ID: <span className="text-white">{k.keyId}</span>
                       {k.algorithm ? ` (${k.algorithm})` : ''}
                     </div>
-                    {k.uids.length > 0 && (
+                    {(k.uids?.length ?? 0) > 0 && (
                       <div className="space-y-1">
                         <span className="text-[11px] text-gray-400 uppercase block">Identity UIDs:</span>
-                        {k.uids.map((uid, uIdx) => (
+                        {(k.uids || []).map((uid, uIdx) => (
                           <div key={uIdx} className="text-gray-200 bg-black/60 border border-cyber-border/60 px-2.5 py-1.5 text-[11px] break-all">
                             {uid}
                           </div>
                         ))}
                       </div>
                     )}
-                    {k.emailsFound.length > 0 && (
+                    {(k.emailsFound?.length ?? 0) > 0 && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         <span className="text-[11px] text-cyan-400">Pivot Email:</span>
-                        {k.emailsFound.map((alt) => (
+                        {(k.emailsFound || []).map((alt) => (
                           <button
                             key={alt}
                             type="button"

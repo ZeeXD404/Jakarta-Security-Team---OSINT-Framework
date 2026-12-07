@@ -49,7 +49,45 @@ import {
   nativeRunTelegramForensics,
   nativeRunDeepLifestyleProbe
 } from "./nativeOsint";
-import { loadKemendagriDataset, lookupOfflineIpClient } from "./offlineDbLoader";
+import { loadKemendagriDataset } from "./offlineDbLoader";
+
+function isPlainObject(val: unknown): val is Record<string, any> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function assertPlainObject<T extends Record<string, any>>(val: unknown, endpointName: string): T {
+  if (!isPlainObject(val)) {
+    throw new Error(`Respons server untuk ${endpointName} tidak valid (bukan objek JSON).`);
+  }
+  return val as T;
+}
+
+function assertArray<T>(val: unknown, endpointName: string): T[] {
+  if (!Array.isArray(val)) {
+    throw new Error(`Respons server untuk ${endpointName} tidak valid (bukan daftar JSON).`);
+  }
+  return val as T[];
+}
+
+function isClientErrorStatus(err: unknown): boolean {
+  const status = (err as any)?.response?.status;
+  return typeof status === "number" && status >= 400 && status < 500;
+}
+
+function buildNormalizedApiError(err: unknown, fallbackMessage: string): Error {
+  const anyErr = err as any;
+  const serverMsg =
+    typeof anyErr?.response?.data?.error === "string" && anyErr.response.data.error.trim()
+      ? anyErr.response.data.error.trim()
+      : null;
+  const msg = serverMsg || (err instanceof Error && err.message ? err.message : fallbackMessage);
+  const out = new Error(msg) as Error & { response?: any; status?: number };
+  if (anyErr?.response) {
+    out.response = anyErr.response;
+    out.status = anyErr.response.status;
+  }
+  return out;
+}
 
 export const getApiBaseUrl = (): string => {
   // In web browser preview, always use relative path "" so calls stay on the active server without CORS or dead URL issues.
@@ -73,9 +111,9 @@ export const scanUsername = async (
       },
       { timeout: 45000 }
     );
-    return response.data;
-  } catch {
-    return nativeScanUsername(username, options);
+    return assertArray<UsernameScanResult>(response.data, "pemindaian username");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal memindai username di server.");
   }
 };
 
@@ -92,9 +130,9 @@ export const scanWebDossier = async (
       { target, profileUrls },
       { timeout: 35000 }
     );
-    return response.data;
-  } catch {
-    return nativeScanWebDossier(target, profileUrls);
+    return assertPlainObject<WebDossierResult>(response.data, "web dossier");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menarik dossier web & dokumen PDF.");
   }
 };
 
@@ -137,8 +175,11 @@ export const getIPInfo = async (ip: string): Promise<IPInfo> => {
     const response = await axios.get(`/api/osint/ip/${encodeURIComponent(ip.trim())}`, {
       timeout: 18000
     });
-    return response.data;
-  } catch {
+    return assertPlainObject<IPInfo>(response.data, "pelacakan IP");
+  } catch (err) {
+    if (isClientErrorStatus(err)) {
+      throw buildNormalizedApiError(err, "Format alamat IP tidak valid.");
+    }
     return nativeGetIPInfo(ip);
   }
 };
@@ -149,8 +190,11 @@ export const getDNSRecords = async (domain: string): Promise<DNSRecord[]> => {
   }
   try {
     const response = await axios.get(`/api/osint/dns/${encodeURIComponent(domain.trim())}`, { timeout: 18000 });
-    return response.data;
-  } catch {
+    return assertArray<DNSRecord>(response.data, "DNS lookup");
+  } catch (err) {
+    if (isClientErrorStatus(err)) {
+      throw buildNormalizedApiError(err, "Nama domain tidak valid.");
+    }
     return nativeGetDNSRecords(domain);
   }
 };
@@ -161,9 +205,9 @@ export const getWhoisInfo = async (domain: string): Promise<WhoisResult> => {
   }
   try {
     const response = await axios.get(`/api/osint/whois/${encodeURIComponent(domain.trim())}`, { timeout: 18000 });
-    return response.data;
-  } catch {
-    return nativeGetWhoisInfo(domain);
+    return assertPlainObject<WhoisResult>(response.data, "WHOIS/RDAP");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal mengambil data WHOIS/RDAP domain.");
   }
 };
 
@@ -175,9 +219,9 @@ export const getDomainIntel = async (domain: string): Promise<DomainIntelResult>
     const response = await axios.get(`/api/osint/domain-intel/${encodeURIComponent(domain.trim())}`, {
       timeout: 25000
     });
-    return response.data;
-  } catch {
-    return nativeGetDomainIntel(domain);
+    return assertPlainObject<DomainIntelResult>(response.data, "intelijen domain");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menarik intelijen SSL/subdomain domain.");
   }
 };
 
@@ -189,9 +233,9 @@ export const getEmailIntel = async (email: string): Promise<EmailIntelResult> =>
     const response = await axios.get(`/api/osint/email/${encodeURIComponent(email.trim())}`, {
       timeout: 24000
     });
-    return response.data;
-  } catch {
-    return nativeGetEmailIntel(email);
+    return assertPlainObject<EmailIntelResult>(response.data, "intelijen email");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal memeriksa intelijen email.");
   }
 };
 
@@ -201,9 +245,9 @@ export const resolveGoogleGaia = async (query: string): Promise<GoogleGaiaIntelR
   }
   try {
     const response = await axios.post(`/api/osint/google-gaia`, { query }, { timeout: 22000 });
-    return response.data;
-  } catch {
-    return nativeResolveGoogleGaia(query);
+    return assertPlainObject<GoogleGaiaIntelResult>(response.data, "Google GAIA resolver");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menganalisis profil Google GAIA.");
   }
 };
 
@@ -230,9 +274,9 @@ export const runTelegramForensics = async (query: string): Promise<TelegramForen
   }
   try {
     const response = await axios.post(`/api/osint/telegram-forensics`, { query }, { timeout: 18000 });
-    return response.data;
-  } catch {
-    return nativeRunTelegramForensics(query);
+    return assertPlainObject<TelegramForensicsResult>(response.data, "Telegram forensics");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menjalankan analisis forensik Telegram.");
   }
 };
 
@@ -242,9 +286,9 @@ export const runDeepLifestyleProbe = async (query: string): Promise<DeepLifestyl
   }
   try {
     const response = await axios.post(`/api/osint/lifestyle-probe`, { query }, { timeout: 24000 });
-    return response.data;
-  } catch {
-    return nativeRunDeepLifestyleProbe(query);
+    return assertPlainObject<DeepLifestyleProbeResult>(response.data, "Lifestyle & Commit probe");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menjalankan probe developer & lifestyle.");
   }
 };
 
@@ -254,9 +298,9 @@ export const getSocialIntel = async (username: string): Promise<SocialIntelResul
   }
   try {
     const response = await axios.post(`/api/osint/social`, { username }, { timeout: 25000 });
-    return response.data;
-  } catch {
-    return nativeGetSocialIntel(username);
+    return assertPlainObject<SocialIntelResult>(response.data, "intelijen sosial");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal mengambil intelijen sosial.");
   }
 };
 
@@ -266,9 +310,9 @@ export const runDomainRecon = async (domain: string): Promise<DomainReconResult>
   }
   try {
     const response = await axios.post(`/api/osint/recon`, { domain }, { timeout: 18000 });
-    return response.data;
-  } catch {
-    return nativeRunDomainRecon(domain);
+    return assertPlainObject<DomainReconResult>(response.data, "recon domain");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menjalankan pemindaian path sensitif.");
   }
 };
 
@@ -281,8 +325,11 @@ export const getNikRegion = async (prov: string, city: string, dist: string): Pr
       `/api/osint/nik-region/${encodeURIComponent(prov)}/${encodeURIComponent(city)}/${encodeURIComponent(dist)}`,
       { timeout: 18000 }
     );
-    return response.data;
-  } catch {
+    return assertPlainObject<NikRegionResult>(response.data, "wilayah NIK");
+  } catch (err) {
+    if (isClientErrorStatus(err)) {
+      throw buildNormalizedApiError(err, "Kode wilayah NIK tidak valid.");
+    }
     const db = await loadKemendagriDataset().catch(() => null);
     if (db) {
       const kCity = `${prov}.${city}`;
@@ -308,9 +355,9 @@ export const inspectUrl = async (url: string): Promise<UrlInspectResult> => {
   }
   try {
     const response = await axios.post(`/api/osint/url-inspect`, { url }, { timeout: 22000 });
-    return response.data;
-  } catch {
-    return nativeInspectUrl(url);
+    return assertPlainObject<UrlInspectResult>(response.data, "inspeksi URL");
+  } catch (err) {
+    throw buildNormalizedApiError(err, "Gagal menganalisis tautan URL.");
   }
 };
 
@@ -320,9 +367,12 @@ export const traceCryptoWallet = async (address: string, chain: string = "auto")
   }
   try {
     const response = await axios.post(`/api/osint/crypto`, { address, chain }, { timeout: 18000 });
-    return response.data;
-  } catch {
-    return nativeTraceCryptoWallet(address, chain);
+    return assertPlainObject<CryptoWalletResult>(response.data, "pelacakan blockchain");
+  } catch (err) {
+    if (isClientErrorStatus(err)) {
+      throw buildNormalizedApiError(err, "Format alamat wallet kripto tidak valid.");
+    }
+    throw buildNormalizedApiError(err, "Gagal melacak alamat blockchain.");
   }
 };
 
@@ -334,8 +384,15 @@ export const fetchPwnedRange = async (prefix5: string): Promise<PwnedRangeResult
     const response = await axios.get(`/api/osint/pwned-range/${encodeURIComponent(prefix5)}`, {
       timeout: 18000
     });
-    return response.data;
-  } catch {
+    const data = assertPlainObject<PwnedRangeResult>(response.data, "audit password k-Anonymity");
+    if (typeof data.rangeText !== "string") {
+      throw new Error("Format respons k-Anonymity tidak valid.");
+    }
+    return data;
+  } catch (err) {
+    if (isClientErrorStatus(err)) {
+      throw buildNormalizedApiError(err, "Prefix hash k-Anonymity tidak valid.");
+    }
     return nativeFetchPwnedRange(prefix5);
   }
 };

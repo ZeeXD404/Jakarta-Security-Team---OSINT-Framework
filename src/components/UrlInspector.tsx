@@ -190,10 +190,10 @@ export default function UrlInspector() {
               {/* Redirect Chain */}
               <div className="tactical-card p-5 sm:p-6 space-y-4">
                 <h3 className="text-xs font-mono font-bold text-cyber-red uppercase tracking-widest flex items-center gap-2 tabular-nums">
-                  <ArrowRight className="size-4" /> Rantai_Redirect ({result.hops.length} Hop)
+                  <ArrowRight className="size-4" /> Rantai_Redirect ({result.hops?.length ?? 0} Hop)
                 </h3>
                 <div className="space-y-3 font-mono text-xs max-h-[380px] overflow-y-auto pr-1 tabular-nums">
-                  {result.hops.map((hop) => (
+                  {(result.hops || []).map((hop) => (
                     <div key={hop.step} className="p-3.5 bg-black/40 border border-cyber-border/60 space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-cyber-red font-bold">HOP #{hop.step}</span>
@@ -222,11 +222,11 @@ export default function UrlInspector() {
               {/* Risk Findings */}
               <div className="tactical-card p-5 sm:p-6 space-y-4">
                 <h3 className="text-xs font-mono font-bold text-cyber-red uppercase tracking-widest flex items-center gap-2 tabular-nums">
-                  <ShieldAlert className="size-4" /> Indikator_Heuristik ({result.findings.length})
+                  <ShieldAlert className="size-4" /> Indikator_Heuristik ({result.findings?.length ?? 0})
                 </h3>
-                {result.findings.length > 0 ? (
+                {(result.findings?.length ?? 0) > 0 ? (
                   <div className="space-y-3 font-mono text-xs">
-                    {result.findings.map((f, idx) => (
+                    {(result.findings || []).map((f, idx) => (
                       <div key={idx} className="p-3.5 bg-black/40 border border-cyber-border/60 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-white font-bold">{f.label}</span>
@@ -292,27 +292,27 @@ export default function UrlInspector() {
                 <div className="space-y-2.5">
                   <div className="bg-black/30 p-3 border border-cyber-border/50">
                     <div className="text-[11px] text-gray-400 uppercase">Judul Halaman</div>
-                    <div className="text-white mt-0.5 break-all">{result.page.title || "Tidak tersedia"}</div>
+                    <div className="text-white mt-0.5 break-all">{result.page?.title || "Tidak tersedia"}</div>
                   </div>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="bg-black/30 p-3 border border-cyber-border/50">
                       <div className="text-[11px] text-gray-400 uppercase">Jumlah Form</div>
-                      <div className="text-white mt-0.5">{result.page.formCount}</div>
+                      <div className="text-white mt-0.5">{result.page?.formCount ?? 0}</div>
                     </div>
                     <div className="bg-black/30 p-3 border border-cyber-border/50">
                       <div className="text-[11px] text-gray-400 uppercase">Input Password</div>
-                      <div className={result.page.hasPasswordForm ? "text-yellow-400 mt-0.5" : "text-gray-300 mt-0.5"}>
-                        {result.page.hasPasswordForm ? "TERDETEKSI" : "TIDAK ADA"}
+                      <div className={result.page?.hasPasswordForm ? "text-yellow-400 mt-0.5" : "text-gray-300 mt-0.5"}>
+                        {result.page?.hasPasswordForm ? "TERDETEKSI" : "TIDAK ADA"}
                       </div>
                     </div>
                   </div>
-                  {result.page.externalScripts.length > 0 && (
+                  {(result.page?.externalScripts?.length ?? 0) > 0 && (
                     <div className="bg-black/30 p-3 border border-cyber-border/50">
                       <div className="text-[11px] text-gray-400 uppercase mb-1.5 flex items-center gap-1.5">
-                        <Globe className="size-3.5" /> Script Eksternal ({result.page.externalScripts.length})
+                        <Globe className="size-3.5" /> Script Eksternal ({result.page!.externalScripts.length})
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {result.page.externalScripts.map((host) => (
+                        {(result.page?.externalScripts || []).map((host) => (
                           <span key={host} className="px-2.5 py-0.5 bg-black border border-cyber-border text-[11px] text-gray-300">
                             {host}
                           </span>

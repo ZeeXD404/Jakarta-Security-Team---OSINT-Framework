@@ -283,7 +283,7 @@ export default function IPSearch({ onOpenWorkspace }: Props) {
                 </span>
               </div>
 
-              {(results.censys.whoisNetName || results.censys.whoisCidrs?.length || results.censys.abuseEmails.length > 0) && (
+              {(results.censys.whoisNetName || results.censys.whoisCidrs?.length || (results.censys.abuseEmails?.length ?? 0) > 0) && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 font-mono text-xs bg-black/50 border border-cyber-border p-3.5">
                   <div>
                     <span className="text-[11px] uppercase text-gray-400 block">WHOIS Network</span>
@@ -298,19 +298,19 @@ export default function IPSearch({ onOpenWorkspace }: Props) {
                   <div>
                     <span className="text-[11px] uppercase text-gray-400 block">Abuse Contacts</span>
                     <span className="text-emerald-300 break-all">
-                      {results.censys.abuseEmails.join(", ") || "-"}
+                      {(results.censys.abuseEmails || []).join(", ") || "-"}
                     </span>
                   </div>
                 </div>
               )}
 
-              {results.censys.services.length > 0 && (
+              {(results.censys.services?.length ?? 0) > 0 && (
                 <div className="space-y-2">
                   <span className="font-mono text-[11px] uppercase tracking-wider text-gray-400 block">
                     Layanan &amp; Sertifikat TLS Global ({results.censys.services.length})
                   </span>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 font-mono text-xs">
-                    {results.censys.services.map((svc, idx) => (
+                    {(results.censys.services || []).map((svc, idx) => (
                       <div key={`${svc.port}-${svc.transport}-${idx}`} className="bg-black/60 border border-cyber-border p-3 space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="text-white font-bold tabular-nums">
@@ -335,13 +335,13 @@ export default function IPSearch({ onOpenWorkspace }: Props) {
                 </div>
               )}
 
-              {results.censys.forwardDnsNames.length > 0 && (
+              {(results.censys.forwardDnsNames?.length ?? 0) > 0 && (
                 <div className="space-y-2 pt-2 border-t border-cyber-border/60">
                   <span className="font-mono text-[11px] uppercase tracking-wider text-gray-400 block">
                     Passive Forward DNS pada IP Ini ({results.censys.forwardDnsNames.length})
                   </span>
                   <div className="flex flex-wrap gap-2 font-mono text-[11px]">
-                    {results.censys.forwardDnsNames.slice(0, 24).map((dom, idx) => (
+                    {(results.censys.forwardDnsNames || []).slice(0, 24).map((dom, idx) => (
                       <span key={`${dom}-${idx}`} className="px-2.5 py-1 bg-black/70 border border-cyber-border text-gray-200">
                         {dom}
                       </span>

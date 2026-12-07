@@ -1718,7 +1718,7 @@ export function evaluateCalibratedSite(
     name: site.name,
     url: ctx.displayUrl,
     exists: evalOut.exists,
-    matchedHandle: ctx.handle,
+    matchedHandle: evalOut.exists ? ctx.handle : undefined,
     blocked: Boolean(evalOut.blocked),
     note: evalOut.note,
     category: site.category,

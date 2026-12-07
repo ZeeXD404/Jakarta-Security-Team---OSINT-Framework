@@ -330,7 +330,7 @@ const GoogleDorker: React.FC = () => {
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs">
-              {reconResult.probes.map((p) => (
+              {(reconResult.probes || []).map((p) => (
                 <div
                   key={p.path}
                   className={`p-3 border ${

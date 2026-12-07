@@ -20,10 +20,8 @@ import {
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
-  ArrowLeft,
-  HardDrive
+  ArrowLeft
 } from 'lucide-react';
-import KaliLogo from './components/KaliLogo';
 import { tacticalAudio } from './utils/tacticalAudio';
 import UsernameSearch from './components/UsernameSearch';
 import IPSearch from './components/IPSearch';
@@ -47,8 +45,8 @@ import IntelWorkspace from './components/IntelWorkspace';
 import DeepProbers from './components/DeepProbers';
 import BatchEnrichment from './components/BatchEnrichment';
 import ForensicReportGenerator from './components/ForensicReportGenerator';
-import GoogleDriveBackup from './components/GoogleDriveBackup';
 import OsintFrameworkTree, { FrameworkExplorerSidebar } from './components/OsintFrameworkTree';
+import ErrorBoundary from './components/ErrorBoundary';
 import {
   FrameworkTargetSubTab,
   FrameworkTargetTab,
@@ -134,14 +132,19 @@ export default function App() {
   if (booting) {
     return (
       <div className="fixed inset-0 bg-cyber-bg flex flex-col items-center justify-center p-6 z-50">
-        <div className="relative mb-6">
-          <div className="absolute -inset-6 bg-cyber-red/20 rounded-full blur-2xl animate-pulse" />
+        <div className="relative mb-2">
+          <div className="absolute inset-x-10 inset-y-6 bg-cyber-red/20 rounded-full blur-2xl animate-pulse pointer-events-none" />
           <motion.div
-            initial={{ opacity: 0, scale: 0.8 }}
+            initial={{ opacity: 0, scale: 0.88 }}
             animate={{ opacity: 1, scale: 1 }}
-            className="text-cyber-red relative flex items-center justify-center"
+            transition={{ duration: 0.45, ease: 'easeOut' }}
+            className="relative flex items-center justify-center"
           >
-            <KaliLogo className="size-20 animate-pulse drop-shadow-[0_0_18px_rgba(239,68,68,0.7)] text-cyber-red" />
+            <img
+              src="/assets/aistudio/file_00000000b0e88211a035e9cd11b09bd8_a5abad73.png"
+              alt="JST OSINT - Open Source Intelligence"
+              className="w-[310px] sm:w-[400px] max-w-[90vw] h-auto object-contain mix-blend-lighten select-none pointer-events-none drop-shadow-[0_0_22px_rgba(239,68,68,0.45)]"
+            />
           </motion.div>
         </div>
 
@@ -198,8 +201,7 @@ export default function App() {
     { id: 'batch', label: 'Batch Enrich', icon: Layers },
     { id: 'report', label: 'Laporan CoC', icon: FileCheck2 },
     { id: 'about', label: 'Tentang', icon: Info },
-    { id: 'developer', label: 'Pengembang', icon: UserCheck },
-    { id: 'drive', label: 'GitHub / Drive', icon: HardDrive }
+    { id: 'developer', label: 'Pengembang', icon: UserCheck }
   ];
 
   return (
@@ -278,25 +280,6 @@ export default function App() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            {/* Mobile Direct Drive ZIP Shortcut */}
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('drive');
-                setIsMenuOpen(false);
-              }}
-              aria-label="Drive ZIP Backup"
-              className={cn(
-                'lg:hidden min-h-[40px] px-2.5 py-2 text-[11px] font-mono tracking-wider uppercase transition-all flex items-center gap-1.5 border cursor-pointer rounded-sm',
-                activeTab === 'drive'
-                  ? 'border-cyber-red bg-cyber-red text-black font-bold'
-                  : 'border-cyber-border text-gray-200 hover:text-white hover:border-cyber-red bg-black/60'
-              )}
-            >
-              <HardDrive className={cn('size-3.5', activeTab === 'drive' ? 'text-black' : 'text-cyber-red')} />
-              <span>Drive ZIP</span>
-            </button>
-
             {/* Tactical BGM Controller */}
             <button
               type="button"
@@ -368,11 +351,13 @@ export default function App() {
       <main className="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 py-6 sm:py-8">
         {/* Interactive OSINT Framework Tree View */}
         {activeTab === 'framework' ? (
-          <OsintFrameworkTree
-            activeTab={mountedTabs[mountedTabs.length - 1]}
-            activeSubTab={activeSubTab}
-            onSelectModule={handleSelectModule}
-          />
+          <ErrorBoundary moduleName="Pohon OSINT Framework">
+            <OsintFrameworkTree
+              activeTab={mountedTabs[mountedTabs.length - 1]}
+              activeSubTab={activeSubTab}
+              onSelectModule={handleSelectModule}
+            />
+          </ErrorBoundary>
         ) : (
           <div className="space-y-4">
             {/* Breadcrumb & Sidebar Toggle Strip */}
@@ -440,41 +425,45 @@ export default function App() {
               <div className="flex-1 min-w-0 w-full">
                 {mountedTabs.map((tabId) => (
                   <div key={tabId} className={activeTab === tabId ? 'block' : 'hidden'}>
-                    {tabId === 'username' && <UsernameSearch />}
-                    {tabId === 'social' && <SocialIntelligence onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'email' && <EmailSearch onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'probers' && (
-                      <DeepProbers
-                        initialSubTab={proberSubTab}
-                        onOpenWorkspace={openWorkspace}
-                      />
-                    )}
-                    {tabId === 'batch' && <BatchEnrichment onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'workspace' && (
-                      <IntelWorkspace
-                        initialSubTab={workspaceSubTab}
-                        onOpenReport={() => setActiveTab('report')}
-                      />
-                    )}
-                    {tabId === 'report' && (
-                      <ForensicReportGenerator onOpenWorkspace={openWorkspace} />
-                    )}
-                    {tabId === 'phone' && <PhoneSearch />}
-                    {tabId === 'url' && <UrlInspector />}
-                    {tabId === 'qris' && <QrisTracer />}
-                    {tabId === 'crypto' && <CryptoTracer onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'leak' && <LeakChecker />}
-                    {tabId === 'ip' && <IPSearch onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'network' && <NetworkTools />}
-                    {tabId === 'metadata' && <MetadataSearch onOpenWorkspace={openWorkspace} />}
-                    {tabId === 'hash' && <HashTools />}
-                    {tabId === 'dorker' && <GoogleDorker />}
-                    {tabId === 'vehicle' && <VehicleSearch />}
-                    {tabId === 'nik' && <NikSearch />}
-                    {tabId === 'sockpuppet' && <SockPuppetLab />}
-                    {tabId === 'about' && <About />}
-                    {tabId === 'developer' && <Developer />}
-                    {tabId === 'drive' && <GoogleDriveBackup />}
+                    <ErrorBoundary
+                      moduleName={tabId.toUpperCase()}
+                      onResetToHome={() => setActiveTab('framework')}
+                    >
+                      {tabId === 'username' && <UsernameSearch />}
+                      {tabId === 'social' && <SocialIntelligence onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'email' && <EmailSearch onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'probers' && (
+                        <DeepProbers
+                          initialSubTab={proberSubTab}
+                          onOpenWorkspace={openWorkspace}
+                        />
+                      )}
+                      {tabId === 'batch' && <BatchEnrichment onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'workspace' && (
+                        <IntelWorkspace
+                          initialSubTab={workspaceSubTab}
+                          onOpenReport={() => setActiveTab('report')}
+                        />
+                      )}
+                      {tabId === 'report' && (
+                        <ForensicReportGenerator onOpenWorkspace={openWorkspace} />
+                      )}
+                      {tabId === 'phone' && <PhoneSearch />}
+                      {tabId === 'url' && <UrlInspector />}
+                      {tabId === 'qris' && <QrisTracer />}
+                      {tabId === 'crypto' && <CryptoTracer onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'leak' && <LeakChecker />}
+                      {tabId === 'ip' && <IPSearch onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'network' && <NetworkTools />}
+                      {tabId === 'metadata' && <MetadataSearch onOpenWorkspace={openWorkspace} />}
+                      {tabId === 'hash' && <HashTools />}
+                      {tabId === 'dorker' && <GoogleDorker />}
+                      {tabId === 'vehicle' && <VehicleSearch />}
+                      {tabId === 'nik' && <NikSearch />}
+                      {tabId === 'sockpuppet' && <SockPuppetLab />}
+                      {tabId === 'about' && <About />}
+                      {tabId === 'developer' && <Developer />}
+                    </ErrorBoundary>
                   </div>
                 ))}
               </div>

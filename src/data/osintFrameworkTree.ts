@@ -20,8 +20,7 @@ export type FrameworkTargetTab =
   | 'nik'
   | 'sockpuppet'
   | 'about'
-  | 'developer'
-  | 'drive';
+  | 'developer';
 
 export type WorkspaceSubTab = 'graph' | 'map' | 'timeline' | 'gaia';
 export type ProberSubTab = 'telegram' | 'lifestyle';
@@ -352,14 +351,6 @@ export const OSINT_FRAMEWORK_TREE: OsintTreeNode = {
           description: 'Informasi tim pengembang Jakarta Sec Team dan kontak resmi.',
           tab: 'developer',
           keywords: ['pengembang', 'developer', 'jakarta sec team']
-        },
-        {
-          id: 'mod-drive-backup',
-          name: 'Backup Google Drive (.ZIP)',
-          description: 'Kemas seluruh source code, proyek Android, dan database offline ke ZIP lalu push ke Google Drive.',
-          tab: 'drive',
-          marker: 'B',
-          keywords: ['google drive', 'drive', 'zip', 'backup', 'export', 'database']
         }
       ]
     }

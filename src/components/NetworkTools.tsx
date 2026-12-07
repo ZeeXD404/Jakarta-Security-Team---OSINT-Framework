@@ -318,11 +318,11 @@ export default function NetworkTools() {
                       <span className="text-gray-400 shrink-0">PROTOKOL / CIPHER:</span>
                       <span className="text-white text-right">{domainIntel.ssl.protocol} // {domainIntel.ssl.cipher || "-"}</span>
                     </div>
-                    {domainIntel.ssl.sans.length > 0 && (
+                    {(domainIntel.ssl.sans?.length ?? 0) > 0 && (
                       <div className="pt-2">
                         <span className="text-gray-400 text-[11px] block mb-2 tabular-nums">SAN DOMAINS ({domainIntel.ssl.sans.length}):</span>
                         <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
-                          {domainIntel.ssl.sans.map((san) => (
+                          {(domainIntel.ssl.sans || []).map((san) => (
                             <span key={san} className="px-2.5 py-1 bg-black border border-cyber-border text-[11px] text-gray-300">
                               {san}
                             </span>
@@ -354,7 +354,7 @@ export default function NetworkTools() {
                       <span>SERVER: <strong className="text-white">{domainIntel.http.server || "HIDDEN"}</strong></span>
                     </div>
                     <div className="space-y-2">
-                      {domainIntel.http.securityHeaders.map((h) => (
+                      {(domainIntel.http.securityHeaders || []).map((h) => (
                         <div key={h.key} className="flex items-center justify-between bg-black/40 p-2.5 border border-cyber-border">
                           <span className="text-gray-200">{h.label}</span>
                           <span className={`flex items-center gap-1.5 font-bold text-[11px] ${h.present ? "text-emerald-400" : "text-cyber-red"}`}>
@@ -417,11 +417,11 @@ export default function NetworkTools() {
 
               <div className="space-y-2">
                 <div className="font-mono text-[11px] text-gray-400 uppercase">
-                  Certificate Transparency Log (crt.sh — {domainIntel?.subdomains.length ?? 0}):
+                  Certificate Transparency Log (crt.sh — {domainIntel?.subdomains?.length ?? 0}):
                 </div>
-                {domainIntel && domainIntel.subdomains.length > 0 ? (
+                {domainIntel && (domainIntel.subdomains?.length ?? 0) > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-[380px] overflow-y-auto pr-2 font-mono text-xs">
-                    {domainIntel.subdomains.map((sub) => (
+                    {(domainIntel.subdomains || []).map((sub) => (
                       <div key={sub} className="bg-black/50 border border-cyber-border p-3 text-gray-200 truncate hover:border-cyber-red/50">
                         {sub}
                       </div>
@@ -440,14 +440,14 @@ export default function NetworkTools() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div className="tactical-card space-y-4">
                 <h3 className="text-white font-sans text-lg uppercase tracking-widest">ROBOTS.TXT DISALLOW &amp; SITEMAPS</h3>
-                {domainIntel && (domainIntel.robotsDisallow.length > 0 || domainIntel.sitemaps.length > 0) ? (
+                {domainIntel && ((domainIntel.robotsDisallow?.length ?? 0) > 0 || (domainIntel.sitemaps?.length ?? 0) > 0) ? (
                   <div className="space-y-2 max-h-80 overflow-y-auto font-mono text-xs">
-                    {domainIntel.robotsDisallow.map((path, idx) => (
+                    {(domainIntel.robotsDisallow || []).map((path, idx) => (
                       <div key={idx} className="bg-black/50 border border-cyber-border p-2.5 text-cyber-red">
                         Disallow: {path}
                       </div>
                     ))}
-                    {domainIntel.sitemaps.map((sm, idx) => (
+                    {(domainIntel.sitemaps || []).map((sm, idx) => (
                       <div key={idx} className="bg-black/50 border border-cyber-border p-2.5 text-emerald-400 break-all">
                         Sitemap: {sm}
                       </div>

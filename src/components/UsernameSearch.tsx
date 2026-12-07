@@ -62,7 +62,7 @@ function buildPreviewVariants(raw: string, mode: "standard" | "deep"): string[] 
     .map((t) => t.replace(/[^a-z0-9]/g, ""))
     .filter(Boolean);
   if (tokens.length === 0) return [];
-  const base = [tokens.join(""), tokens.join("."), tokens.join("_")];
+  const base = [normalized, tokens.join("."), tokens.join("_"), tokens.join("")];
   if (mode === "deep") {
     base.push(tokens.join("-"));
   }
@@ -272,10 +272,10 @@ export default function UsernameSearch() {
     const urls = new Set<string>();
     const handles = new Set<string>();
     for (const r of results) {
-      if (!r.exists || !r.pivots) continue;
-      r.pivots.emails.forEach((m) => emails.add(m));
-      r.pivots.urls.forEach((u) => urls.add(u));
-      r.pivots.handles.forEach((h) => handles.add(h));
+      if (!r?.exists || !r.pivots) continue;
+      (r.pivots.emails || []).forEach((m) => emails.add(m));
+      (r.pivots.urls || []).forEach((u) => urls.add(u));
+      (r.pivots.handles || []).forEach((h) => handles.add(h));
     }
     return {
       emails: Array.from(emails).slice(0, 10),
@@ -519,12 +519,12 @@ export default function UsernameSearch() {
                     <p className="text-[11px] font-mono text-gray-400 mt-0.5">
                       {dossierLoading
                         ? "Sedang menarik halaman web, dokumen PDF & mengekstrak kontak..."
-                        : `${dossier?.hits.length ?? 0} Halaman Web · ${dossier?.discoveredPdfs.length ?? 0} Dokumen PDF · ${dossier?.extractedIntel.emails.length ?? 0} Email · ${dossier?.extractedIntel.phones.length ?? 0} No. HP`}
+                        : `${dossier?.hits?.length ?? 0} Halaman Web · ${dossier?.discoveredPdfs?.length ?? 0} Dokumen PDF · ${dossier?.extractedIntel?.emails?.length ?? 0} Email · ${dossier?.extractedIntel?.phones?.length ?? 0} No. HP`}
                     </p>
                   </div>
                 </div>
 
-                {dossier && dossier.discoveredPdfs.length > 0 && (
+                {dossier && (dossier.discoveredPdfs?.length ?? 0) > 0 && (
                   <button
                     type="button"
                     onClick={handleDownloadAllPdfs}
@@ -540,15 +540,15 @@ export default function UsernameSearch() {
               {dossier && (
                 <div className="space-y-5">
                   {/* Extracted Contacts & Intel Summary */}
-                  {(dossier.extractedIntel.emails.length > 0 ||
-                    dossier.extractedIntel.phones.length > 0 ||
-                    dossier.extractedIntel.handles.length > 0) && (
+                  {((dossier.extractedIntel?.emails?.length ?? 0) > 0 ||
+                    (dossier.extractedIntel?.phones?.length ?? 0) > 0 ||
+                    (dossier.extractedIntel?.handles?.length ?? 0) > 0) && (
                     <div className="p-3.5 bg-black/70 border border-emerald-500/30 rounded-sm space-y-2 font-mono text-xs">
                       <div className="text-emerald-400 font-bold uppercase text-[11px] tracking-wider">
                         Informasi Kontak &amp; Identitas Ditarik dari Web / PDF
                       </div>
                       <div className="flex flex-wrap gap-x-6 gap-y-2">
-                        {dossier.extractedIntel.emails.length > 0 && (
+                        {(dossier.extractedIntel?.emails?.length ?? 0) > 0 && (
                           <div className="flex flex-wrap items-center gap-2">
                             <Mail className="size-3.5 text-emerald-400" />
                             <span className="text-gray-400">Email:</span>
@@ -559,7 +559,7 @@ export default function UsernameSearch() {
                             ))}
                           </div>
                         )}
-                        {dossier.extractedIntel.phones.length > 0 && (
+                        {(dossier.extractedIntel?.phones?.length ?? 0) > 0 && (
                           <div className="flex flex-wrap items-center gap-2">
                             <Phone className="size-3.5 text-amber-400" />
                             <span className="text-gray-400">Telepon/WA:</span>
@@ -570,7 +570,7 @@ export default function UsernameSearch() {
                             ))}
                           </div>
                         )}
-                        {dossier.extractedIntel.handles.length > 0 && (
+                        {(dossier.extractedIntel?.handles?.length ?? 0) > 0 && (
                           <div className="flex flex-wrap items-center gap-2">
                             <AtSign className="size-3.5 text-cyan-400" />
                             <span className="text-gray-400">Handle:</span>
@@ -586,7 +586,7 @@ export default function UsernameSearch() {
                   )}
 
                   {/* Discovered PDFs */}
-                  {dossier.discoveredPdfs.length > 0 && (
+                  {(dossier.discoveredPdfs?.length ?? 0) > 0 && (
                     <div className="space-y-2.5">
                       <div className="text-xs font-mono font-bold text-cyber-red uppercase tracking-wider flex items-center gap-2">
                         <FileText className="size-4" />
@@ -660,12 +660,12 @@ export default function UsernameSearch() {
                               </div>
                             )}
 
-                            {(pdf.emails.length > 0 || pdf.phones.length > 0) && (
+                            {((pdf.emails?.length ?? 0) > 0 || (pdf.phones?.length ?? 0) > 0) && (
                               <div className="text-[11px] space-y-0.5">
-                                {pdf.emails.length > 0 && (
+                                {(pdf.emails?.length ?? 0) > 0 && (
                                   <div className="text-emerald-300 truncate">Email: {pdf.emails.join(", ")}</div>
                                 )}
-                                {pdf.phones.length > 0 && (
+                                {(pdf.phones?.length ?? 0) > 0 && (
                                   <div className="text-amber-300 truncate">No. HP: {pdf.phones.join(", ")}</div>
                                 )}
                               </div>
@@ -683,7 +683,7 @@ export default function UsernameSearch() {
                   )}
 
                   {/* Discovered Web Pages */}
-                  {dossier.hits.length > 0 && (
+                  {(dossier.hits?.length ?? 0) > 0 && (
                     <div className="space-y-2.5">
                       <div className="text-xs font-mono font-bold text-cyan-300 uppercase tracking-wider flex items-center gap-2">
                         <Globe className="size-4" />
@@ -714,15 +714,15 @@ export default function UsernameSearch() {
                               <p className="text-[11px] text-gray-400 line-clamp-3 leading-relaxed">{hit.snippet}</p>
                             )}
 
-                            {(hit.emails.length > 0 || hit.phones.length > 0 || hit.pdfLinks.length > 0) && (
+                            {((hit.emails?.length ?? 0) > 0 || (hit.phones?.length ?? 0) > 0 || (hit.pdfLinks?.length ?? 0) > 0) && (
                               <div className="text-[11px] space-y-0.5 pt-1 border-t border-cyber-border/40">
-                                {hit.emails.length > 0 && (
+                                {(hit.emails?.length ?? 0) > 0 && (
                                   <div className="text-emerald-300 truncate">Email: {hit.emails.join(", ")}</div>
                                 )}
-                                {hit.phones.length > 0 && (
+                                {(hit.phones?.length ?? 0) > 0 && (
                                   <div className="text-amber-300 truncate">No. HP: {hit.phones.join(", ")}</div>
                                 )}
-                                {hit.pdfLinks.length > 0 && (
+                                {(hit.pdfLinks?.length ?? 0) > 0 && (
                                   <div className="text-cyber-red truncate">PDF di halaman: {hit.pdfLinks.length} file</div>
                                 )}
                               </div>
@@ -733,7 +733,7 @@ export default function UsernameSearch() {
                     </div>
                   )}
 
-                  {dossier.hits.length === 0 && dossier.discoveredPdfs.length === 0 && (
+                  {(dossier.hits?.length ?? 0) === 0 && (dossier.discoveredPdfs?.length ?? 0) === 0 && (
                     <p className="text-xs font-mono text-gray-400">
                       Tidak ditemukan dokumen PDF atau artikel web terindeks yang cocok untuk target "{searchedTarget}". Gunakan tautan Google Index di atas untuk penelusuran manual lebih luas.
                     </p>
@@ -829,7 +829,7 @@ export default function UsernameSearch() {
                         )}
                       </div>
                       <span className="text-xs font-bold truncate text-white tracking-wider block mt-0.5">
-                        {result.exists || result.blocked ? result.matchedHandle || searchedTarget : "Tidak terdeteksi"}
+                        {result.exists ? result.matchedHandle || searchedTarget : result.blocked ? searchedTarget : "Tidak terdeteksi"}
                       </span>
                     </div>
                   </div>
@@ -872,14 +872,14 @@ export default function UsernameSearch() {
 
                 {result.exists &&
                   result.pivots &&
-                  (result.pivots.emails.length > 0 || result.pivots.urls.length > 0) && (
+                  ((result.pivots.emails?.length ?? 0) > 0 || (result.pivots.urls?.length ?? 0) > 0) && (
                     <div className="border-t border-cyber-border/50 pt-2.5 space-y-1 font-mono text-[11px]">
-                      {result.pivots.emails.slice(0, 2).map((em) => (
+                      {(result.pivots.emails || []).slice(0, 2).map((em) => (
                         <div key={em} className="text-emerald-300 truncate">
                           Email: {em}
                         </div>
                       ))}
-                      {result.pivots.urls.slice(0, 2).map((u) => (
+                      {(result.pivots.urls || []).slice(0, 2).map((u) => (
                         <a
                           key={u}
                           href={u}

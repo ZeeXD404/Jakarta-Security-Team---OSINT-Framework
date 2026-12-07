@@ -79,7 +79,7 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
       const data = await getSocialIntel(clean);
       setIntel(data);
     } catch (err: any) {
-      setError(err.response?.data?.error || "Gagal mengambil intelijen sosial.");
+      setError(err.response?.data?.error || err.message || "Gagal mengambil intelijen sosial.");
     } finally {
       setLoading(false);
     }
@@ -213,10 +213,10 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
 
           {/* Behavioral Profile & 24h UTC Activity Histogram */}
           {intel.behavioralProfile &&
-            (intel.behavioralProfile.sampleCount > 0 ||
-              intel.behavioralProfile.discoveredEmails.length > 0 ||
-              intel.behavioralProfile.discoveredDomains.length > 0 ||
-              intel.behavioralProfile.crossLinks.length > 0) && (
+            ((intel.behavioralProfile.sampleCount ?? 0) > 0 ||
+              (intel.behavioralProfile.discoveredEmails?.length ?? 0) > 0 ||
+              (intel.behavioralProfile.discoveredDomains?.length ?? 0) > 0 ||
+              (intel.behavioralProfile.crossLinks?.length ?? 0) > 0) && (
               <div className="tactical-card space-y-5">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-cyber-border pb-3">
                   <div className="flex items-center gap-2.5">
@@ -230,7 +230,7 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </div>
                 </div>
 
-                {intel.behavioralProfile.sampleCount > 0 && (
+                {(intel.behavioralProfile.sampleCount ?? 0) > 0 && (
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-gray-400 tabular-nums">
                       <span>Distribusi Aktivitas 24 Jam (UTC) · {intel.behavioralProfile.sampleCount} Event</span>
@@ -239,7 +239,7 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                       )}
                     </div>
                     <div className="grid grid-cols-[repeat(24,minmax(0,1fr))] gap-1 items-end h-20 bg-black/60 border border-cyber-border p-2.5">
-                      {intel.behavioralProfile.combinedHourlyUtc.map((count, hour) => {
+                      {(intel.behavioralProfile.combinedHourlyUtc || []).map((count, hour) => {
                         const pct = count === 0 ? 4 : Math.max(12, Math.round((count / maxHourly) * 100));
                         return (
                           <div
@@ -271,11 +271,11 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 font-mono text-xs pt-1">
                   <div className="bg-black/50 border border-cyber-border p-3.5 space-y-2">
                     <div className="text-[11px] text-emerald-400 uppercase flex items-center gap-1.5 font-semibold">
-                      <Mail className="size-3.5" /> Email Terungkap ({intel.behavioralProfile.discoveredEmails.length})
+                      <Mail className="size-3.5" /> Email Terungkap ({intel.behavioralProfile.discoveredEmails?.length ?? 0})
                     </div>
-                    {intel.behavioralProfile.discoveredEmails.length > 0 ? (
+                    {(intel.behavioralProfile.discoveredEmails?.length ?? 0) > 0 ? (
                       <div className="space-y-1">
-                        {intel.behavioralProfile.discoveredEmails.map((em) => (
+                        {(intel.behavioralProfile.discoveredEmails || []).map((em) => (
                           <div key={em} className="text-gray-200 break-all select-all text-xs">
                             {em}
                           </div>
@@ -288,11 +288,11 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
 
                   <div className="bg-black/50 border border-cyber-border p-3.5 space-y-2">
                     <div className="text-[11px] text-violet-400 uppercase flex items-center gap-1.5 font-semibold">
-                      <Link2 className="size-3.5" /> Domain Terkait ({intel.behavioralProfile.discoveredDomains.length})
+                      <Link2 className="size-3.5" /> Domain Terkait ({intel.behavioralProfile.discoveredDomains?.length ?? 0})
                     </div>
-                    {intel.behavioralProfile.discoveredDomains.length > 0 ? (
+                    {(intel.behavioralProfile.discoveredDomains?.length ?? 0) > 0 ? (
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
-                        {intel.behavioralProfile.discoveredDomains.map((dom) => (
+                        {(intel.behavioralProfile.discoveredDomains || []).map((dom) => (
                           <span key={dom} className="text-gray-200 text-xs">
                             {dom}
                           </span>
@@ -305,11 +305,11 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
 
                   <div className="bg-black/50 border border-cyber-border p-3.5 space-y-2">
                     <div className="text-[11px] text-cyan-400 uppercase flex items-center gap-1.5 font-semibold">
-                      <GitBranch className="size-3.5" /> Alias &amp; Nama ({intel.behavioralProfile.discoveredAliases.length})
+                      <GitBranch className="size-3.5" /> Alias &amp; Nama ({intel.behavioralProfile.discoveredAliases?.length ?? 0})
                     </div>
-                    {intel.behavioralProfile.discoveredAliases.length > 0 ? (
+                    {(intel.behavioralProfile.discoveredAliases?.length ?? 0) > 0 ? (
                       <div className="flex flex-wrap gap-x-3 gap-y-1">
-                        {intel.behavioralProfile.discoveredAliases.map((al) => (
+                        {(intel.behavioralProfile.discoveredAliases || []).map((al) => (
                           <span key={al} className="text-gray-200 text-xs">
                             {al}
                           </span>
@@ -409,10 +409,10 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </div>
                 )}
 
-                {intel.github.repos.length > 0 && (
+                {(intel.github.repos?.length ?? 0) > 0 && (
                   <div className="space-y-2 pt-1">
                     <span className="font-mono text-[11px] text-cyber-red uppercase font-semibold">Repositori Terbaru:</span>
-                    {intel.github.repos.slice(0, 5).map((r) => (
+                    {(intel.github.repos || []).slice(0, 5).map((r) => (
                       <div key={r.name} className="bg-black/50 border border-cyber-border p-3 font-mono text-xs flex justify-between gap-2">
                         <div className="min-w-0">
                           <a href={r.url} target="_blank" rel="noopener noreferrer" className="text-white hover:text-cyber-red font-bold truncate block">
@@ -448,7 +448,7 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                         <KeyRound className="size-4 text-emerald-400 shrink-0" /> Keybase: @{intel.keybase.username}
                       </h4>
                       <p className="font-mono text-[11px] text-gray-400 tabular-nums">
-                        {intel.keybase.fullName || "Tanpa Nama"} · {intel.keybase.proofs.length} Bukti Terverifikasi
+                        {intel.keybase.fullName || "Tanpa Nama"} · {intel.keybase.proofs?.length ?? 0} Bukti Terverifikasi
                       </p>
                     </div>
                   </div>
@@ -465,13 +465,13 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
 
                 {intel.keybase.bio && <p className="font-mono text-xs text-gray-300 leading-relaxed">{intel.keybase.bio}</p>}
 
-                {intel.keybase.proofs.length > 0 && (
+                {(intel.keybase.proofs?.length ?? 0) > 0 && (
                   <div className="space-y-1.5">
                     <span className="font-mono text-[11px] text-emerald-400 uppercase font-semibold">
                       Bukti Kriptografis Lintas Akun:
                     </span>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {intel.keybase.proofs.map((p, idx) => (
+                      {(intel.keybase.proofs || []).map((p, idx) => (
                         <a
                           key={idx}
                           href={p.humanUrl || p.serviceUrl || intel.keybase?.url}
@@ -489,13 +489,13 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </div>
                 )}
 
-                {intel.keybase.pgpFingerprints.length > 0 && (
+                {(intel.keybase.pgpFingerprints?.length ?? 0) > 0 && (
                   <div className="font-mono text-[11px] text-gray-300 break-all bg-black/50 border border-cyber-border p-3">
                     PGP Fingerprint: <span className="text-cyan-300">{intel.keybase.pgpFingerprints.join(", ")}</span>
                   </div>
                 )}
 
-                {intel.keybase.btcAddresses.length > 0 && (
+                {(intel.keybase.btcAddresses?.length ?? 0) > 0 && (
                   <div className="font-mono text-[11px] text-yellow-300 break-all bg-black/50 border border-cyber-border p-3">
                     BTC Terikat: {intel.keybase.btcAddresses.join(", ")}
                   </div>
@@ -547,10 +547,10 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </div>
                 )}
 
-                {intel.reddit.recentComments.length > 0 ? (
+                {(intel.reddit.recentComments?.length ?? 0) > 0 ? (
                   <div className="space-y-2">
                     <span className="font-mono text-[11px] text-cyber-red uppercase font-semibold">Komentar Publik Terbaru:</span>
-                    {intel.reddit.recentComments.slice(0, 5).map((c, idx) => (
+                    {(intel.reddit.recentComments || []).slice(0, 5).map((c, idx) => (
                       <div key={idx} className="bg-black/50 border border-cyber-border p-3 font-mono text-[11px] space-y-1">
                         <div className="flex justify-between text-gray-400 tabular-nums">
                           <span>r/{c.subreddit}</span>
@@ -584,7 +584,7 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                         Linktree: {intel.linktree.title || `@${intel.linktree.username}`}
                       </h4>
                       <p className="font-mono text-[11px] text-gray-400 tabular-nums">
-                        {intel.linktree.links.length} Tautan Keluar Diekstrak
+                        {intel.linktree.links?.length ?? 0} Tautan Keluar Diekstrak
                       </p>
                     </div>
                   </div>
@@ -601,9 +601,9 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                 {intel.linktree.description && (
                   <p className="font-mono text-xs text-gray-300 leading-relaxed">{intel.linktree.description}</p>
                 )}
-                {intel.linktree.links.length > 0 && (
+                {(intel.linktree.links?.length ?? 0) > 0 && (
                   <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {intel.linktree.links.map((lk, idx) => (
+                    {(intel.linktree.links || []).map((lk, idx) => (
                       <a
                         key={idx}
                         href={lk.url}
@@ -661,10 +661,10 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </a>
                 </div>
                 {intel.devto.summary && <p className="font-mono text-xs text-gray-300 leading-relaxed">{intel.devto.summary}</p>}
-                {intel.devto.articles.length > 0 && (
+                {(intel.devto.articles?.length ?? 0) > 0 && (
                   <div className="space-y-1.5">
                     <span className="font-mono text-[11px] text-cyan-400 uppercase font-semibold">Artikel Terbaru:</span>
-                    {intel.devto.articles.map((art, i) => (
+                    {(intel.devto.articles || []).map((art, i) => (
                       <a
                         key={i}
                         href={art.url}
@@ -704,9 +704,9 @@ const SocialIntelligence: React.FC<Props> = ({ onOpenWorkspace }) => {
                   </a>
                 </div>
                 {intel.mastodon.note && <p className="font-mono text-xs text-gray-300 leading-relaxed">{intel.mastodon.note}</p>}
-                {intel.mastodon.fields.length > 0 && (
+                {(intel.mastodon.fields?.length ?? 0) > 0 && (
                   <div className="space-y-1.5">
-                    {intel.mastodon.fields.map((f, i) => (
+                    {(intel.mastodon.fields || []).map((f, i) => (
                       <div key={i} className="bg-black/50 border border-cyber-border px-3 py-2 font-mono text-[11px] flex items-center justify-between gap-2">
                         <span className="text-gray-400">{f.name}</span>
                         <span className="text-cyan-300 truncate">

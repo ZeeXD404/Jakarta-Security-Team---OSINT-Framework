@@ -24,12 +24,13 @@ import {
   buildPlatformApiHeaders,
   pickStealthProfile
 } from "../src/shared/httpStealth";
+import { PLATFORM_KEYS } from "../src/shared/platformKeys";
 
 export type { UsernameScanResult, UsernameScanOptions };
 
 export function getServerGitHubHeaders(extraAccept?: string): Record<string, string> {
   const headers = buildPlatformApiHeaders("github", "web");
-  const token = (process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || "").trim();
+  const token = (process.env.GITHUB_TOKEN || process.env.GITHUB_PAT || PLATFORM_KEYS.GITHUB_PAT || "").trim();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -271,7 +272,6 @@ async function probeInstagramHandle(
         url: profileUrl,
         exists: false,
         blocked: true,
-        matchedHandle: handle,
         note: "Dibatasi login wall Instagram dari IP server — verifikasi manual atau via Google",
         category: "Social",
         status: res.status,
@@ -289,7 +289,6 @@ async function probeInstagramHandle(
     url: profileUrl,
     exists: false,
     blocked: true,
-    matchedHandle: handle,
     note: "Koneksi Instagram dibatasi/timeout — cek langsung atau via Google",
     category: "Social",
     latencyMs: Date.now() - start,
@@ -585,7 +584,6 @@ export async function scanUsernameSites(
         name: site.name,
         url: displayUrl,
         exists: false,
-        matchedHandle: handle,
         category: site.category,
         latencyMs: Date.now() - start,
         confidence: 0,
