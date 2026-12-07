@@ -1,0 +1,8 @@
+{
+  "name": "JST-OSINT V.1",
+  "description": "Platform Intelijen Sumber Terbuka (OSINT) & Forensik Digital JakartaSecTeam.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
