@@ -18,3 +18,4 @@ public/assets/ocr/*.gz
 public/assets/ocr/*.wasm
 public/assets/ocr/*.js
 android/app/src/main/assets/public/
+public/assets/discord-nameplates/

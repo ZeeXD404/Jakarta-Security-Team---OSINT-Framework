@@ -44,6 +44,8 @@ function formatMemberSince(ms: number): string {
   }
 }
 
+import { getNameplateItem } from '../../shared/discordNameplatesSystem';
+
 interface DiscordNameplateCardProps {
   profile: PublicProfile;
   /** Optional live overrides for previewing unsaved edits */
@@ -53,6 +55,7 @@ interface DiscordNameplateCardProps {
   overrideAvatarUrl?: string;
   overrideBannerUrl?: string;
   overrideFrameId?: string;
+  overrideNameplateId?: string;
   overrideActivityType?: 'none' | 'listen' | 'game';
   overrideActivityTitle?: string;
   overrideActivitySubtitle?: string;
@@ -62,7 +65,7 @@ interface DiscordNameplateCardProps {
 }
 
 /**
- * Profile Nameplate ported from https://github.com/lezzthanthree/Discord-Nameplate
+ * Profile Nameplate powered by official Discord Shop Nameplates (236 Animated WebM assets)
  * combined with SillyTavern-AvatarDecorations animated frames.
  */
 export default function DiscordNameplateCard({
@@ -73,6 +76,7 @@ export default function DiscordNameplateCard({
   overrideAvatarUrl,
   overrideBannerUrl,
   overrideFrameId,
+  overrideNameplateId,
   overrideActivityType,
   overrideActivityTitle,
   overrideActivitySubtitle,
@@ -86,6 +90,8 @@ export default function DiscordNameplateCard({
   const avatarUrl = overrideAvatarUrl ?? profile.avatarUrl;
   const safeBanner = sanitizeSafeMediaUrl(overrideBannerUrl ?? profile.bannerUrl, 65000);
   const frameId = overrideFrameId ?? profile.equippedFrame;
+  const nameplateId = overrideNameplateId ?? profile.equippedNameplate ?? (profile.isDaoSovereign ? '2035' : 'aurora');
+  const nameplateItem = getNameplateItem(nameplateId);
   const activityType = overrideActivityType ?? profile.activityType ?? 'none';
   const activityTitle = overrideActivityTitle ?? profile.activityTitle ?? '';
   const activitySubtitle = overrideActivitySubtitle ?? profile.activitySubtitle ?? '';
@@ -116,7 +122,7 @@ export default function DiscordNameplateCard({
         }
       />
 
-      {/* Overlapping Avatar on Top-Left (.avatar top: 20px; left: 20px; border: 8px solid #222328) */}
+      {/* Overlapping Avatar on Top-Left */}
       <div className="px-5 relative">
         <div className="-mt-[62px] inline-flex rounded-full bg-[#222328] p-1.5 border-[6px] border-[#222328] shadow-md">
           <LuxuryAvatarFrame
@@ -129,9 +135,54 @@ export default function DiscordNameplateCard({
         </div>
       </div>
 
-      {/* Inner Dark Nameplate Details Block (.details background-color: #111214; border-radius: 15px) */}
-      <div className="bg-[#111214] rounded-[15px] p-4 mx-4 mb-4 mt-2 space-y-3">
-        <div>
+      {/* Official Discord Shop Nameplate Banner (Animated 448x84 WebM Header) */}
+      {nameplateItem ? (
+        <div className="relative mx-4 mt-2 rounded-[12px] overflow-hidden border border-white/10 shadow-md">
+          <div className="relative w-full h-[72px] sm:h-[80px] bg-[#16171a] flex items-center px-4 overflow-hidden">
+            {nameplateItem.posterUrl && (
+              <img
+                src={nameplateItem.posterUrl}
+                alt=""
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+              />
+            )}
+            <video
+              key={nameplateItem.assetUrl}
+              src={nameplateItem.assetUrl}
+              poster={nameplateItem.posterUrl}
+              autoPlay
+              loop
+              muted
+              playsInline
+              className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+            />
+            {/* Subtle dark gradient overlay for text readability */}
+            <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-black/40 to-black/25 pointer-events-none" />
+
+            <div className="relative z-10 flex flex-col justify-center min-w-0 pr-2">
+              <div className="flex items-center gap-2">
+                <span className="text-[20px] sm:text-[22px] font-black text-white leading-tight break-words drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]">
+                  {displayName}
+                </span>
+                {profile.isDaoSovereign && (
+                  <Crown className="size-5 text-amber-300 shrink-0 drop-shadow-[0_2px_4px_rgba(0,0,0,0.9)]" />
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-white/95 drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] mt-0.5">
+                <span className="text-[#dbdee1]">@{username}</span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="px-1.5 py-0.5 rounded text-[11px] font-bold text-white shadow-xs"
+                  style={{ backgroundColor: progress.realmBadgeHex }}
+                >
+                  Lv. {progress.level} · {progress.realmName}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-[#111214] rounded-[15px] p-4 mx-4 mb-2 mt-2 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[22px] sm:text-[25px] font-bold text-white leading-tight break-words">
               {displayName}
@@ -141,13 +192,23 @@ export default function DiscordNameplateCard({
             )}
           </div>
           <div className="text-sm font-semibold text-[#b5bac1] flex flex-wrap items-center gap-1.5 mt-0.5">
-            <span>{username}</span>
+            <span>@{username}</span>
             <span aria-hidden="true">·</span>
             <span style={{ color: progress.realmBadgeHex }}>
               Lv. {progress.level} · {progress.realmName}
             </span>
           </div>
         </div>
+      )}
+
+      {/* Inner Dark Nameplate Details Block */}
+      <div className="bg-[#111214] rounded-[15px] p-4 mx-4 mb-4 mt-2 space-y-3">
+        {nameplateItem && (
+          <div className="text-[11px] font-semibold text-[#949ba4] flex items-center justify-between pb-1 border-b border-[#1d1e21]">
+            <span>Discord Nameplate</span>
+            <span className="text-white font-bold">{nameplateItem.name}</span>
+          </div>
+        )}
 
         <div className="border-b-[3px] border-[#1d1e21]" />
 

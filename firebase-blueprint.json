@@ -54,6 +54,7 @@
           "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
         },
         "unlockedFrames": { "type": "array" },
+        "equippedNameplate": { "type": "string", "minLength": 0, "maxLength": 64 },
         "activityType": { "type": "string", "enum": ["none", "listen", "game"] },
         "activityTitle": { "type": "string", "minLength": 0, "maxLength": 64 },
         "activitySubtitle": { "type": "string", "minLength": 0, "maxLength": 64 },

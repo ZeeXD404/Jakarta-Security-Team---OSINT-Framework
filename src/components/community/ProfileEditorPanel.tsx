@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DISCORD_NAMEPLATE_CATEGORIES, DISCORD_NAMEPLATES_CATALOG } from '../../shared/discordNameplatesSystem';
 import {
   Camera,
   Image as ImageIcon,
@@ -226,6 +227,13 @@ export default function ProfileEditorPanel({
   const [newRoleColor, setNewRoleColor] = useState('#ef3abc');
   const [newRoleName, setNewRoleName] = useState('');
 
+  const [equippedNameplate, setEquippedNameplate] = useState<string>(
+    myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora')
+  );
+  const [nameplateCatFilter, setNameplateCatFilter] = useState<string>('all');
+  const [nameplateSearch, setNameplateSearch] = useState<string>('');
+  const [hoveredNameplateId, setHoveredNameplateId] = useState<string | null>(null);
+
   const [frameSearch, setFrameSearch] = useState('');
   const [frameCatFilter, setFrameCatFilter] = useState<'all' | 'owned' | DcCategoryKey>('all');
 
@@ -247,6 +255,7 @@ export default function ProfileEditorPanel({
     setAvatarUrl(myProfile.avatarUrl);
     setBannerUrl(myProfile.bannerUrl);
     setEquippedFrame(myProfile.equippedFrame);
+    setEquippedNameplate(myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora'));
     setActivityType(myProfile.activityType || 'none');
     setActivityTitle(myProfile.activityTitle || '');
     setActivitySubtitle(myProfile.activitySubtitle || '');
@@ -262,6 +271,19 @@ export default function ProfileEditorPanel({
 
   const progress = calculateCultivationProgress(myProfile.exp, myProfile.isDaoSovereign);
   const parsedRoleTags = parseRoleTags(roles);
+
+  const filteredNameplates = useMemo(() => {
+    const q = nameplateSearch.trim().toLowerCase();
+    return DISCORD_NAMEPLATES_CATALOG.filter((item) => {
+      if (nameplateCatFilter !== 'all' && item.category !== nameplateCatFilter) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.categoryLabel.toLowerCase().includes(q) ||
+        item.id.toLowerCase().includes(q)
+      );
+    });
+  }, [nameplateCatFilter, nameplateSearch]);
 
   const handleUploadAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -327,6 +349,7 @@ export default function ProfileEditorPanel({
         avatarUrl,
         bannerUrl,
         equippedFrame,
+        equippedNameplate,
         activityType,
         activityTitle,
         activitySubtitle,
@@ -357,6 +380,7 @@ export default function ProfileEditorPanel({
             overrideAvatarUrl={avatarUrl}
             overrideBannerUrl={bannerUrl}
             overrideFrameId={equippedFrame}
+            overrideNameplateId={equippedNameplate}
             overrideActivityType={activityType}
             overrideActivityTitle={activityTitle}
             overrideActivitySubtitle={activitySubtitle}
@@ -623,6 +647,129 @@ export default function ProfileEditorPanel({
                 ))}
               </div>
             )}
+          </div>
+
+          {/* Official Discord Shop Nameplates Section (236 Animasi WebM) */}
+          <div className="border-t border-gray-100 pt-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-gray-700">
+                  Nameplate Discord Shop (236 Animasi WebM)
+                </label>
+                <p className="text-[11px] text-gray-500">
+                  Pilih banner nameplate animasi resmi untuk menghiasi nama tampilan profil Anda.
+                </p>
+              </div>
+              <input
+                type="text"
+                value={nameplateSearch}
+                onChange={(e) => setNameplateSearch(e.target.value)}
+                placeholder="Cari nama nameplate..."
+                className="w-full sm:w-48 min-h-[34px] px-3 py-1 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-lg text-xs text-gray-900 outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {DISCORD_NAMEPLATE_CATEGORIES.map((cat) => (
+                <button
+                  key={cat.key}
+                  type="button"
+                  onClick={() => setNameplateCatFilter(cat.key)}
+                  className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
+                    nameplateCatFilter === cat.key
+                      ? 'bg-gray-900 text-white'
+                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+              <button
+                type="button"
+                onClick={() => setEquippedNameplate('none')}
+                className={`min-h-[56px] p-3 border text-left rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
+                  equippedNameplate === 'none'
+                    ? 'border-gray-900 bg-gray-100 text-gray-900'
+                    : 'border-gray-200 bg-white text-gray-700'
+                }`}
+              >
+                <span className="text-xs font-semibold">Tanpa Nameplate (Standar)</span>
+                {equippedNameplate === 'none' && <Check className="size-4 text-gray-900" />}
+              </button>
+
+              {filteredNameplates.map((np) => {
+                const selected = equippedNameplate === np.id;
+                const isHovered = hoveredNameplateId === np.id;
+                const shouldPlayVideo = selected || isHovered;
+
+                return (
+                  <button
+                    key={np.id}
+                    type="button"
+                    onClick={() => setEquippedNameplate(np.id)}
+                    onMouseEnter={() => setHoveredNameplateId(np.id)}
+                    onMouseLeave={() => setHoveredNameplateId(null)}
+                    className={`relative min-h-[64px] rounded-xl overflow-hidden border p-2.5 text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${
+                      selected
+                        ? 'border-gray-900 ring-2 ring-gray-900 shadow-md'
+                        : 'border-gray-200 hover:border-gray-400 bg-gray-900'
+                    }`}
+                  >
+                    <div className="absolute inset-0 bg-[#16171a] overflow-hidden pointer-events-none">
+                      {/* Crisp Instant Static Poster Image (Never black, zero decode lag) */}
+                      {np.posterUrl && (
+                        <img
+                          src={np.posterUrl}
+                          alt={np.name}
+                          loading="lazy"
+                          className="absolute inset-0 w-full h-full object-cover"
+                        />
+                      )}
+
+                      {/* Smooth looping video when hovered or selected */}
+                      {shouldPlayVideo && (
+                        <video
+                          key={np.assetUrl}
+                          src={np.assetUrl}
+                          poster={np.posterUrl}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          className="absolute inset-0 w-full h-full object-cover opacity-90"
+                        />
+                      )}
+
+                      <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/45 to-transparent pointer-events-none" />
+                    </div>
+
+                    <div className="relative z-10 min-w-0 pr-2">
+                      <div className="text-xs font-extrabold text-white truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]">
+                        {np.name}
+                      </div>
+                      <div className="text-[10px] text-gray-200 truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]">
+                        {np.categoryLabel}
+                      </div>
+                    </div>
+
+                    <div className="relative z-10 shrink-0">
+                      {selected ? (
+                        <span className="px-2 py-0.5 rounded-md bg-white text-gray-900 text-[10px] font-bold shadow-xs">
+                          Dipilih
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md bg-black/60 text-white border border-white/20 text-[10px] font-medium">
+                          Pilih
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Frame Selector */}

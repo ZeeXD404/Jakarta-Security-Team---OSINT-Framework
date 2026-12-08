@@ -44,6 +44,7 @@ export interface PublicProfile {
   bannerUrl: string;
   equippedFrame: AnimatedFrameId;
   unlockedFrames: AnimatedFrameId[];
+  equippedNameplate: string;
   activityType: ActivityType;
   activityTitle: string;
   activitySubtitle: string;
@@ -302,6 +303,7 @@ function mapProfileDoc(uid: string, d: Record<string, any>): PublicProfile {
     bannerUrl: String(d.bannerUrl || ''),
     equippedFrame,
     unlockedFrames,
+    equippedNameplate: String(d.equippedNameplate || (d.isDaoSovereign ? '2035' : 'aurora')),
     activityType,
     activityTitle: String(d.activityTitle || ''),
     activitySubtitle: String(d.activitySubtitle || ''),
@@ -401,6 +403,7 @@ export async function ensureUserAccountAndProfile(user: User): Promise<PublicPro
         bannerUrl: '',
         equippedFrame: isOwnerDao ? 'dao_supreme' : 'none',
         unlockedFrames: isOwnerDao ? ALL_OWNER_FRAMES : ['none'],
+        equippedNameplate: isOwnerDao ? '2035' : 'aurora',
         activityType: 'none',
         activityTitle: '',
         activitySubtitle: '',
@@ -492,6 +495,7 @@ export async function updateMyCosmeticProfile(
     avatarUrl: string;
     bannerUrl: string;
     equippedFrame: AnimatedFrameId;
+    equippedNameplate?: string;
     activityType?: ActivityType;
     activityTitle?: string;
     activitySubtitle?: string;
@@ -536,6 +540,9 @@ export async function updateMyCosmeticProfile(
   const cleanActivityTitle = (patch.activityTitle ?? current.activityTitle ?? '').trim().slice(0, 64);
   const cleanActivitySubtitle = (patch.activitySubtitle ?? current.activitySubtitle ?? '').trim().slice(0, 64);
   const cleanActivityExtra = (patch.activityExtra ?? current.activityExtra ?? '').trim().slice(0, 64);
+  const cleanNameplate = (patch.equippedNameplate ?? current.equippedNameplate ?? 'aurora')
+    .trim()
+    .slice(0, 64);
   const cleanRoles = (patch.roles ?? current.roles ?? [])
     .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
     .map((r) => r.trim().slice(0, 40))
@@ -549,6 +556,7 @@ export async function updateMyCosmeticProfile(
       avatarUrl: cleanAvatar,
       bannerUrl: cleanBanner,
       equippedFrame: targetFrame,
+      equippedNameplate: cleanNameplate,
       activityType: cleanActivityType,
       activityTitle: cleanActivityTitle,
       activitySubtitle: cleanActivitySubtitle,
@@ -1655,3 +1663,31 @@ export async function updateMarketplaceOrderStatus(
     handleFirestoreError(err, OperationType.UPDATE, `marketplace_orders/${orderId}`);
   }
 }
+
+export async function adminUpdateUserRolesAndExp(
+  targetUid: string,
+  roles: string[],
+  exp: number,
+  isDaoSovereign?: boolean
+): Promise<void> {
+  const cleanRoles = roles
+    .filter((r) => typeof r === 'string' && r.trim().length > 0)
+    .map((r) => r.trim().slice(0, 40))
+    .slice(0, 8);
+  const cleanExp = Math.max(0, Math.min(999999999, Math.floor(exp)));
+
+  try {
+    const payload: Record<string, any> = {
+      roles: cleanRoles,
+      exp: cleanExp,
+      updatedAt: serverTimestamp()
+    };
+    if (typeof isDaoSovereign === 'boolean') {
+      payload.isDaoSovereign = isDaoSovereign;
+    }
+    await updateDoc(doc(db, 'profiles', targetUid), payload);
+  } catch (err: any) {
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${targetUid}`);
+  }
+}
+

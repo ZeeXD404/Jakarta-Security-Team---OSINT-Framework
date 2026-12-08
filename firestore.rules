@@ -110,7 +110,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-          'equippedFrame', 'unlockedFrames', 'activityType', 'activityTitle',
+          'equippedFrame', 'unlockedFrames', 'equippedNameplate', 'activityType', 'activityTitle',
           'activitySubtitle', 'activityExtra', 'roles', 'exp', 'messageCount',
           'isDaoSovereign', 'lastExpAt', 'createdAt', 'updatedAt'
         ]) &&
@@ -125,6 +125,7 @@ service cloud.firestore {
         data.unlockedFrames.size() >= 1 &&
         data.unlockedFrames.size() <= 100 &&
         data.unlockedFrames[0] is string &&
+        (!('equippedNameplate' in data) || (data.equippedNameplate is string && data.equippedNameplate.size() <= 64)) &&
         (!('activityType' in data) || (data.activityType in ['none', 'listen', 'game'])) &&
         (!('activityTitle' in data) || (data.activityTitle is string && data.activityTitle.size() <= 64)) &&
         (!('activitySubtitle' in data) || (data.activitySubtitle is string && data.activitySubtitle.size() <= 64)) &&
@@ -420,14 +421,14 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: Admin unlocks frames after QRIS verification
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'equippedFrame', 'isDaoSovereign', 'updatedAt'])) ||
+          // Tier 1: Admin manages user roles, EXP/levels, frames, and sovereign status
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'equippedFrame', 'equippedNameplate', 'roles', 'exp', 'messageCount', 'isDaoSovereign', 'updatedAt'])) ||
           // Tier 2A: Profile & Discord Nameplate cosmetic edits (cannot equip locked frames)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-              'equippedFrame', 'activityType', 'activityTitle',
+              'equippedFrame', 'equippedNameplate', 'activityType', 'activityTitle',
               'activitySubtitle', 'activityExtra', 'roles', 'updatedAt'
             ]) &&
             (incoming().equippedFrame == 'none' || incoming().equippedFrame in existing().unlockedFrames || isAdmin())
@@ -464,7 +465,7 @@ service cloud.firestore {
     // Group Chat & 5-Way WebRTC Call Rooms
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && isNotBanned();
-      allow list: if isNotBanned() && (existing().visibility == 'public' || existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isNotBanned() || isAdmin();
       allow create: if isValidId(groupId) && isVerifiedUser() && isNotBanned() &&
         isValidChatGroup(incoming()) &&
         incoming().id == groupId &&
@@ -510,10 +511,14 @@ service cloud.firestore {
           isValidGroupMember(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().joinedAt == request.time &&
-          exists(/databases/$(database)/documents/groups/$(groupId)) &&
           (
-            (get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid && incoming().role == 'owner') ||
             (
+              existsAfter(/databases/$(database)/documents/groups/$(groupId)) &&
+              incoming().role == 'owner' &&
+              getAfter(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
+            ) ||
+            (
+              exists(/databases/$(database)/documents/groups/$(groupId)) &&
               incoming().role == 'member' &&
               (
                 get(/databases/$(database)/documents/groups/$(groupId)).data.visibility == 'public' ||
@@ -525,8 +530,11 @@ service cloud.firestore {
         allow delete: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() &&
           (
             isOwner(memberId) ||
-            get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid ||
-            isAdmin()
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/groups/$(groupId)) &&
+              get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
+            )
           );
       }
 
@@ -548,8 +556,11 @@ service cloud.firestore {
         allow delete: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() &&
           (
             existing().senderUid == request.auth.uid ||
-            get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid ||
-            isAdmin()
+            isAdmin() ||
+            (
+              exists(/databases/$(database)/documents/groups/$(groupId)) &&
+              get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
+            )
           );
       }
 
