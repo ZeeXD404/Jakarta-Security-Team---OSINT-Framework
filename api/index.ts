@@ -36,11 +36,14 @@ import {
   buildGoogleEcosystemIntel,
   detectEmailProviderAdvanced,
   normalizeCanonicalEmail,
+  parseBloggerProfileHtml,
   parseGoogleCalendarIcs,
+  parseGoogleMapsContribHtml,
   parseHudsonRockEmailResponse,
   parsePksMachineReadable,
   parseSilentAccountProbes,
-  parseSpfAndDmarc
+  parseSpfAndDmarc,
+  parseYouTubeChannelHtml
 } from "../src/shared/emailForensics";
 import {
   buildTelegramBotInspectionResult,
@@ -708,12 +711,7 @@ app.get("/api/osint/domain-intel/:domain", async (req, res) => {
 });
 
 // Advanced OSINT Industries-Grade Reverse Email Lookup
-app.get("/api/osint/email/:email", async (req, res) => {
-  const email = req.params.email.trim();
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return res.status(400).json({ error: "Format email tidak valid." });
-  }
-
+async function runServerEmailIntel(email: string): Promise<EmailIntelResult> {
   const norm = normalizeCanonicalEmail(email);
   const domain = norm.domain;
   const encodedEmail = encodeURIComponent(norm.rawLower);
@@ -1250,8 +1248,75 @@ app.get("/api/osint/email/:email", async (req, res) => {
     }
   };
 
+  return payload;
+}
+
+app.get("/api/osint/email/:email", async (req, res) => {
+  const email = req.params.email.trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: "Format email tidak valid." });
+  }
+  const payload = await runServerEmailIntel(email);
   res.json(payload);
 });
+
+async function probeServerYouTubeChannel(localPart: string) {
+  const cleaned = localPart.replace(/[^a-zA-Z0-9._-]/g, "");
+  const stripped = cleaned.replace(/[._-]/g, "");
+  const candidates = Array.from(new Set([cleaned, stripped].filter((s) => s.length >= 3))).slice(0, 2);
+  for (const handle of candidates) {
+    try {
+      const resp = await axios.get(`https://www.youtube.com/@${encodeURIComponent(handle)}`, {
+        timeout: 6500,
+        responseType: "text",
+        validateStatus: () => true,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+          "Accept-Language": "en-US,en;q=0.9"
+        }
+      });
+      const parsed = parseYouTubeChannelHtml(String(resp.data || ""), handle, resp.status);
+      if (parsed.found) return parsed;
+    } catch {
+      // try next candidate
+    }
+  }
+  return { checked: true, found: false };
+}
+
+async function probeServerGoogleMapsContrib(gaiaId: string) {
+  try {
+    const resp = await axios.get(`https://www.google.com/maps/contrib/${encodeURIComponent(gaiaId)}?hl=en`, {
+      timeout: 7000,
+      responseType: "text",
+      validateStatus: () => true,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9",
+        Cookie: "CONSENT=YES+cb.20210720-07-p0.en+FX+410; SOCS=CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg"
+      }
+    });
+    return parseGoogleMapsContribHtml(String(resp.data || ""), gaiaId, resp.status);
+  } catch {
+    return { checked: true, found: false, profileUrl: `https://www.google.com/maps/contrib/${gaiaId}` };
+  }
+}
+
+async function probeServerBloggerProfile(gaiaId: string) {
+  try {
+    const resp = await axios.get(`https://www.blogger.com/profile/${encodeURIComponent(gaiaId)}`, {
+      timeout: 6000,
+      responseType: "text",
+      validateStatus: () => true,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36"
+      }
+    });
+    return parseBloggerProfileHtml(String(resp.data || ""), gaiaId, resp.status);
+  } catch {
+    return { checked: true, found: false, url: `https://www.blogger.com/profile/${gaiaId}` };
+  }
+}
 
 // Google GAIA ID & Ecosystem Forensics Endpoint
 app.post("/api/osint/google-gaia", async (req, res) => {
@@ -1267,15 +1332,21 @@ app.post("/api/osint/google-gaia", async (req, res) => {
   }
 
   if (isGaia) {
-    const [wbPlusRes, wbMapsRes] = await Promise.allSettled([
-      axios.get(
-        `https://web.archive.org/cdx/search/cdx?url=plus.google.com/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
-        { timeout: 6500, validateStatus: () => true }
-      ),
-      axios.get(
-        `https://web.archive.org/cdx/search/cdx?url=google.com/maps/contrib/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
-        { timeout: 6500, validateStatus: () => true }
-      )
+    const [mapsContrib, blogger, wbPlusRes, wbMapsRes] = await Promise.all([
+      probeServerGoogleMapsContrib(raw),
+      probeServerBloggerProfile(raw),
+      axios
+        .get(
+          `https://web.archive.org/cdx/search/cdx?url=plus.google.com/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
+          { timeout: 6500, validateStatus: () => true }
+        )
+        .catch(() => null),
+      axios
+        .get(
+          `https://web.archive.org/cdx/search/cdx?url=google.com/maps/contrib/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
+          { timeout: 6500, validateStatus: () => true }
+        )
+        .catch(() => null)
     ]);
 
     return res.json(
@@ -1284,16 +1355,18 @@ app.post("/api/osint/google-gaia", async (req, res) => {
         queryType: "gaia_id",
         email: null,
         gaiaId: raw,
+        googleMapsContrib: mapsContrib,
+        bloggerProfile: blogger,
         waybackResponses: [
           {
             label: "Wayback Google+ Legacy Profile",
             targetUrl: `https://plus.google.com/${raw}`,
-            data: wbPlusRes.status === "fulfilled" && wbPlusRes.value.status === 200 ? wbPlusRes.value.data : null
+            data: wbPlusRes && wbPlusRes.status === 200 ? wbPlusRes.data : null
           },
           {
             label: "Wayback Google Maps Contributor",
             targetUrl: `https://www.google.com/maps/contrib/${raw}`,
-            data: wbMapsRes.status === "fulfilled" && wbMapsRes.value.status === 200 ? wbMapsRes.value.data : null
+            data: wbMapsRes && wbMapsRes.status === 200 ? wbMapsRes.data : null
           }
         ]
       })
@@ -1301,49 +1374,49 @@ app.post("/api/osint/google-gaia", async (req, res) => {
   }
 
   const norm = normalizeCanonicalEmail(raw);
-  const encodedCanonical = encodeURIComponent(norm.canonicalEmail);
-  const canonicalMd5 = crypto.createHash("md5").update(norm.canonicalEmail).digest("hex");
-
-  const [mxRes, calRes, gravRes, ubuntuPksRes] = await Promise.allSettled([
-    resolveMxAsync(norm.domain).catch(() => []),
-    axios.get(`https://calendar.google.com/calendar/ical/${encodedCanonical}/public/basic.ics`, {
-      timeout: 5500,
-      responseType: "text",
-      validateStatus: () => true
-    }),
-    axios.get(`https://en.gravatar.com/${canonicalMd5}.json`, {
-      timeout: 5000,
-      validateStatus: () => true
-    }),
-    axios.get(`https://keyserver.ubuntu.com/pks/lookup?op=index&options=mr&search=${encodeURIComponent(norm.rawLower)}`, {
-      timeout: 5500,
-      responseType: "text",
-      validateStatus: () => true
-    })
+  const [emailIntel, ytChannel] = await Promise.all([
+    runServerEmailIntel(norm.rawLower),
+    probeServerYouTubeChannel(norm.localPart)
   ]);
 
-  const mxHosts = mxRes.status === "fulfilled" && Array.isArray(mxRes.value) ? mxRes.value.map((m) => m.exchange) : [];
-  const provider = detectEmailProviderAdvanced(norm.domain, mxHosts);
-  const calText = calRes.status === "fulfilled" && calRes.value.status === 200 ? String(calRes.value.data || "") : null;
-  const gravatar =
-    gravRes.status === "fulfilled" && gravRes.value.status === 200 && gravRes.value.data?.entry?.length > 0
-      ? gravRes.value.data.entry[0]
-      : null;
-  const pgpKeys =
-    ubuntuPksRes.status === "fulfilled" && ubuntuPksRes.value.status === 200 && typeof ubuntuPksRes.value.data === "string"
-      ? parsePksMachineReadable(ubuntuPksRes.value.data, "Ubuntu Keyserver")
-      : [];
+  const discoveredGaia = emailIntel.googleEcosystem?.gaiaId || null;
+  let mapsContrib = null;
+  let bloggerProfile = null;
+  if (discoveredGaia) {
+    [mapsContrib, bloggerProfile] = await Promise.all([
+      probeServerGoogleMapsContrib(discoveredGaia),
+      probeServerBloggerProfile(discoveredGaia)
+    ]);
+  }
 
   res.json(
     buildGoogleEcosystemIntel({
       query: norm.rawLower,
       queryType: "email",
       email: norm.canonicalEmail,
-      gaiaId: null,
-      isGoogleHosted: provider.includes("Google"),
-      calendarIcsText: calText,
-      gravatar,
-      pgpKeys
+      gaiaId: discoveredGaia,
+      isGoogleHosted: Boolean(emailIntel.validation?.provider?.includes("Google")),
+      providerLabel: emailIntel.validation?.provider,
+      calendarParsed: emailIntel.googleEcosystem
+        ? {
+            found: emailIntel.googleEcosystem.publicCalendarFound,
+            calendarName: emailIntel.googleEcosystem.calendarName || null,
+            calendarTimezone: emailIntel.googleEcosystem.calendarTimezone || null,
+            events: emailIntel.googleEcosystem.calendarEvents || []
+          }
+        : null,
+      gravatar: emailIntel.gravatar,
+      libravatarUrl: emailIntel.libravatarUrl,
+      pgpKeys: emailIntel.pgpKeys,
+      youtubeChannel: ytChannel,
+      googleMapsContrib: mapsContrib,
+      bloggerProfile,
+      githubProfile: emailIntel.githubProfile,
+      gitlabProfile: emailIntel.gitlabProfile,
+      duolingoProfile: emailIntel.duolingoProfile,
+      platformHits: emailIntel.accountChecks,
+      breaches: emailIntel.breaches,
+      infostealerCount: emailIntel.infostealerIntel?.totalLogs || 0
     })
   );
 });
@@ -2745,11 +2818,40 @@ const MAIL_PROVIDER_BASES: Record<"mail.tm" | "mail.gw", string> = {
   "mail.gw": "https://api.mail.gw"
 };
 
-function resolveMailProvider(raw?: unknown): { provider: "mail.tm" | "mail.gw"; baseUrl: string } {
+const GUERRILLA_API_BASE = "https://api.guerrillamail.com/ajax.php";
+
+type ResolvedMailProvider =
+  | { provider: "mail.tm" | "mail.gw"; baseUrl: string }
+  | { provider: "guerrillamail"; baseUrl: string };
+
+function resolveMailProvider(raw?: unknown): ResolvedMailProvider {
+  if (raw === "guerrillamail") {
+    return { provider: "guerrillamail", baseUrl: GUERRILLA_API_BASE };
+  }
   if (raw === "mail.gw") {
     return { provider: "mail.gw", baseUrl: MAIL_PROVIDER_BASES["mail.gw"] };
   }
   return { provider: "mail.tm", baseUrl: MAIL_PROVIDER_BASES["mail.tm"] };
+}
+
+function buildMailLoginCandidates(rawAddress: string, canonicalAddress?: string): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (val?: string) => {
+    const clean = (val || "").trim().toLowerCase();
+    if (clean && clean.includes("@") && !candidates.includes(clean)) {
+      candidates.push(clean);
+    }
+  };
+  pushUnique(canonicalAddress);
+  pushUnique(rawAddress);
+  const atIdx = rawAddress.indexOf("@");
+  if (atIdx > 0) {
+    const local = rawAddress.slice(0, atIdx);
+    const domain = rawAddress.slice(atIdx + 1);
+    // Mail.tm strips dots from local part upon registration (e.g. "a.b" -> "ab")
+    pushUnique(`${local.replace(/\./g, "")}@${domain}`);
+  }
+  return candidates;
 }
 
 function stripHtmlToPlainText(rawHtml: unknown): string {
@@ -2781,7 +2883,7 @@ function extractOtpCandidates(subject: string, text: string): string[] {
 async function fetchDomainsFromProvider(provider: "mail.tm" | "mail.gw") {
   const baseUrl = MAIL_PROVIDER_BASES[provider];
   const response = await axios.get(`${baseUrl}/domains`, {
-    timeout: 11000,
+    timeout: 7000,
     headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" }
   });
   const list = response.data?.["hydra:member"] ?? (Array.isArray(response.data) ? response.data : []);
@@ -2802,22 +2904,67 @@ async function fetchDomainsFromProvider(provider: "mail.tm" | "mail.gw") {
   return active;
 }
 
+const GUERRILLA_BACKUP_DOMAINS = [
+  { id: "guerrillamail:guerrillamailblock.com", domain: "guerrillamailblock.com", isActive: true, provider: "guerrillamail" as const },
+  { id: "guerrillamail:sharklasers.com", domain: "sharklasers.com", isActive: true, provider: "guerrillamail" as const }
+];
+
 app.get("/api/osint/burner-mail/domains", async (_req, res) => {
-  try {
-    const active = await Promise.any([
-      fetchDomainsFromProvider("mail.tm"),
-      fetchDomainsFromProvider("mail.gw")
-    ]);
-    res.json(active);
-  } catch {
-    res.status(502).json({ error: "Server layanan email sementara (Mail.tm & Mail.gw) sedang lambat atau tidak merespons." });
+  const settled = await Promise.allSettled([
+    fetchDomainsFromProvider("mail.tm"),
+    fetchDomainsFromProvider("mail.gw")
+  ]);
+  const combined: Array<{ id: string; domain: string; isActive: boolean; provider: "mail.tm" | "mail.gw" | "guerrillamail" }> = [];
+  for (const r of settled) {
+    if (r.status === "fulfilled" && Array.isArray(r.value)) {
+      combined.push(...r.value);
+    }
   }
+  combined.push(...GUERRILLA_BACKUP_DOMAINS);
+  res.json(combined);
 });
+
+async function attemptMailTmTokenLogin(baseUrl: string, candidates: string[], password: string) {
+  const retryDelays = [350, 750, 1400];
+  let lastStatus = 0;
+  for (const delay of retryDelays) {
+    await new Promise((r) => setTimeout(r, delay));
+    for (const candidateAddr of candidates) {
+      try {
+        const tokenRes = await axios.post(
+          `${baseUrl}/token`,
+          { address: candidateAddr, password },
+          {
+            timeout: 8000,
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            validateStatus: () => true
+          }
+        );
+        lastStatus = tokenRes.status;
+        if (tokenRes.status >= 200 && tokenRes.status < 300 && tokenRes.data?.token) {
+          return {
+            token: String(tokenRes.data.token),
+            id: String(tokenRes.data?.id || ""),
+            loginAddress: candidateAddr,
+            lastStatus
+          };
+        }
+        // Only try next candidate immediately on 401; otherwise break inner loop to back off
+        if (tokenRes.status !== 401) {
+          break;
+        }
+      } catch {
+        // retry on transient error
+      }
+    }
+  }
+  return { token: "", id: "", loginAddress: candidates[0] || "", lastStatus };
+}
 
 app.post("/api/osint/burner-mail/create", async (req, res) => {
   const address = typeof req.body?.address === "string" ? req.body.address.trim().toLowerCase() : "";
   const password = typeof req.body?.password === "string" ? req.body.password : "";
-  const { provider, baseUrl } = resolveMailProvider(req.body?.provider);
+  const resolved = resolveMailProvider(req.body?.provider);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) {
     return res.status(400).json({ error: "Format alamat email burner tidak valid." });
@@ -2826,51 +2973,123 @@ app.post("/api/osint/burner-mail/create", async (req, res) => {
     return res.status(400).json({ error: "Password mailbox harus 8-128 karakter." });
   }
 
-  try {
-    const accRes = await axios.post(
-      `${baseUrl}/accounts`,
-      { address, password },
-      { timeout: 11000, headers: { "Content-Type": "application/json", Accept: "application/json" } }
-    );
-    const tokenRes = await axios.post(
-      `${baseUrl}/token`,
-      { address, password },
-      { timeout: 11000, headers: { "Content-Type": "application/json", Accept: "application/json" } }
-    );
+  if (resolved.provider === "guerrillamail") {
+    const localUser = address.split("@")[0].replace(/[^a-z0-9._-]/g, "") || `jst${Date.now().toString().slice(-6)}`;
+    try {
+      const initRes = await axios.get(`${GUERRILLA_API_BASE}?f=get_email_address`, {
+        timeout: 9000,
+        headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" }
+      });
+      const sidToken = String(initRes.data?.sid_token || "").trim();
+      if (!sidToken) {
+        return res.status(502).json({ error: "Gagal menginisialisasi sesi GuerrillaMail." });
+      }
+      const setRes = await axios.get(
+        `${GUERRILLA_API_BASE}?f=set_email_user&email_user=${encodeURIComponent(localUser)}&lang=en&sid_token=${encodeURIComponent(sidToken)}`,
+        {
+          timeout: 9000,
+          headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" }
+        }
+      );
+      const finalToken = String(setRes.data?.sid_token || sidToken);
+      const finalEmail = String(setRes.data?.email_addr || `${localUser}@guerrillamailblock.com`);
+      return res.json({
+        accountId: finalToken,
+        address: finalEmail,
+        password,
+        token: finalToken,
+        provider: "guerrillamail",
+        createdAt: new Date().toISOString()
+      });
+    } catch {
+      return res.status(502).json({ error: "Gagal terhubung ke server GuerrillaMail. Coba domain lain atau ulangi." });
+    }
+  }
 
-    if (!tokenRes.data?.token) {
-      return res.status(502).json({ error: "Mailbox dibuat, tetapi gagal mendapatkan token sesi." });
+  const { provider, baseUrl } = resolved;
+  try {
+    let accData: any = null;
+    try {
+      const accRes = await axios.post(
+        `${baseUrl}/accounts`,
+        { address, password },
+        { timeout: 10000, headers: { "Content-Type": "application/json", Accept: "application/json" } }
+      );
+      accData = accRes.data;
+    } catch (accErr: any) {
+      if (accErr?.response?.status !== 422) {
+        throw accErr;
+      }
     }
 
-    res.json({
-      accountId: String(accRes.data?.id || tokenRes.data?.id || ""),
-      address: String(accRes.data?.address || address),
-      password,
-      token: String(tokenRes.data.token),
-      provider,
-      createdAt: new Date().toISOString()
-    });
+    const candidates = buildMailLoginCandidates(address, accData?.address);
+    const loginRes = await attemptMailTmTokenLogin(baseUrl, candidates, password);
+    if (loginRes.token) {
+      return res.json({
+        accountId: String(accData?.id || loginRes.id || ""),
+        address: String(accData?.address || loginRes.loginAddress || address),
+        password,
+        token: loginRes.token,
+        provider,
+        createdAt: new Date().toISOString()
+      });
+    }
+
+    if (!accData) {
+      return res.status(422).json({ error: "Alamat email sudah digunakan atau domain tidak tersedia. Gunakan nama alias lain." });
+    }
+    return res.status(502).json({ error: `Mailbox dibuat, tetapi gagal mengambil token sesi (HTTP ${loginRes.lastStatus || "ERR"}).` });
   } catch (err: any) {
     const status = err?.response?.status;
     if (status === 422) {
-      return res.status(422).json({ error: "Alamat email sudah digunakan atau domain tidak valid. Gunakan nama alias lain." });
+      return res.status(422).json({ error: "Alamat email sudah digunakan atau domain tidak tersedia. Gunakan nama alias lain." });
     }
     if (status === 429) {
-      return res.status(429).json({ error: "Terlalu banyak permintaan pembuatan email. Tunggu beberapa detik." });
+      return res.status(429).json({ error: `Batas permintaan ${provider} tercapai (maks 2/menit). Pilih domain @guerrillamailblock.com untuk langsung membuat email.` });
     }
-    return res.status(502).json({ error: `Gagal membuat burner mailbox di ${provider} (timeout atau gangguan jaringan).` });
+    return res.status(502).json({ error: `Gagal membuat burner mailbox di ${provider}. Pilih domain @guerrillamailblock.com sebagai alternatif.` });
   }
 });
 
 app.post("/api/osint/burner-mail/messages", async (req, res) => {
   const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
-  const { baseUrl } = resolveMailProvider(req.body?.provider);
-  if (!token || token.length < 20) {
+  const resolved = resolveMailProvider(req.body?.provider);
+  if (!token || token.length < 8) {
     return res.status(400).json({ error: "Token sesi mailbox tidak valid." });
   }
 
+  if (resolved.provider === "guerrillamail") {
+    try {
+      const response = await axios.get(
+        `${GUERRILLA_API_BASE}?f=get_email_list&offset=0&sid_token=${encodeURIComponent(token)}`,
+        { timeout: 10000, headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" } }
+      );
+      const list = Array.isArray(response.data?.list) ? response.data.list : [];
+      const messages = list.map((m: any) => {
+        const tsNum = Number(m.mail_timestamp);
+        const createdAt =
+          Number.isFinite(tsNum) && tsNum > 0
+            ? new Date(tsNum * 1000).toISOString()
+            : String(m.mail_date || new Date().toISOString());
+        return {
+          id: String(m.mail_id || ""),
+          fromAddress: String(m.mail_from || ""),
+          fromName: String(m.mail_from || "Unknown"),
+          subject: String(m.mail_subject || "(Tanpa Subjek)"),
+          intro: stripHtmlToPlainText(m.mail_excerpt || "").slice(0, 140),
+          seen: Number(m.mail_read) === 1,
+          hasAttachments: false,
+          createdAt
+        };
+      });
+      return res.json(messages);
+    } catch {
+      return res.status(502).json({ error: "Gagal menyinkronkan kotak masuk GuerrillaMail." });
+    }
+  }
+
   try {
-    const response = await axios.get(`${baseUrl}/messages?page=1`, {
+    const response = await axios.get(`${resolved.baseUrl}/messages?page=1`, {
       timeout: 11000,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
     });
@@ -2899,16 +3118,41 @@ app.post("/api/osint/burner-mail/messages", async (req, res) => {
 app.post("/api/osint/burner-mail/message/:id", async (req, res) => {
   const msgId = String(req.params.id || "").trim();
   const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
-  const { baseUrl } = resolveMailProvider(req.body?.provider);
-  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(msgId)) {
+  const resolved = resolveMailProvider(req.body?.provider);
+  if (!/^[a-zA-Z0-9_-]{1,80}$/.test(msgId)) {
     return res.status(400).json({ error: "ID pesan tidak valid." });
   }
-  if (!token || token.length < 20) {
+  if (!token || token.length < 8) {
     return res.status(400).json({ error: "Token sesi mailbox tidak valid." });
   }
 
+  if (resolved.provider === "guerrillamail") {
+    try {
+      const response = await axios.get(
+        `${GUERRILLA_API_BASE}?f=fetch_email&email_id=${encodeURIComponent(msgId)}&sid_token=${encodeURIComponent(token)}`,
+        { timeout: 10000, headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" } }
+      );
+      const m = response.data || {};
+      const subject = String(m.mail_subject || "(Tanpa Subjek)");
+      const plain = stripHtmlToPlainText(m.mail_body || m.mail_excerpt || "");
+      const tsNum = Number(m.mail_timestamp);
+      return res.json({
+        id: String(m.mail_id || msgId),
+        fromAddress: String(m.mail_from || ""),
+        fromName: String(m.mail_from || "Unknown"),
+        toAddress: String(m.mail_recipient || ""),
+        subject,
+        text: plain || "(Isi pesan kosong)",
+        createdAt: Number.isFinite(tsNum) && tsNum > 0 ? new Date(tsNum * 1000).toISOString() : String(m.mail_date || ""),
+        detectedCodes: extractOtpCandidates(subject, plain)
+      });
+    } catch {
+      return res.status(502).json({ error: "Gagal memuat detail pesan masuk GuerrillaMail." });
+    }
+  }
+
   try {
-    const response = await axios.get(`${baseUrl}/messages/${encodeURIComponent(msgId)}`, {
+    const response = await axios.get(`${resolved.baseUrl}/messages/${encodeURIComponent(msgId)}`, {
       timeout: 11000,
       headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
     });
@@ -2938,13 +3182,29 @@ app.post("/api/osint/burner-mail/message/:id", async (req, res) => {
 app.post("/api/osint/burner-mail/burn", async (req, res) => {
   const accountId = typeof req.body?.accountId === "string" ? req.body.accountId.trim() : "";
   const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
-  const { baseUrl } = resolveMailProvider(req.body?.provider);
-  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(accountId) || !token || token.length < 20) {
+  const resolved = resolveMailProvider(req.body?.provider);
+  if (!token || token.length < 8) {
+    return res.status(400).json({ error: "Token sesi tidak valid." });
+  }
+
+  if (resolved.provider === "guerrillamail") {
+    try {
+      await axios.get(`${GUERRILLA_API_BASE}?f=forget_me&sid_token=${encodeURIComponent(token)}`, {
+        timeout: 9000,
+        headers: { Accept: "application/json", "User-Agent": "JST-OSINT/1.0" }
+      });
+    } catch {
+      // session already forgotten/expired
+    }
+    return res.json({ burned: true });
+  }
+
+  if (!/^[a-zA-Z0-9_-]{4,80}$/.test(accountId) || token.length < 20) {
     return res.status(400).json({ error: "Parameter akun atau token tidak valid." });
   }
 
   try {
-    await axios.delete(`${baseUrl}/accounts/${encodeURIComponent(accountId)}`, {
+    await axios.delete(`${resolved.baseUrl}/accounts/${encodeURIComponent(accountId)}`, {
       timeout: 10000,
       headers: { Authorization: `Bearer ${token}` }
     });

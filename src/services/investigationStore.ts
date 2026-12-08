@@ -840,6 +840,31 @@ export function ingestGaiaIntel(gaia: GoogleGaiaIntelResult) {
     upsertEdge(draft, root.id, pNode.id, "LINKED_REAL_NAME", 95);
   }
 
+  if (gaia.youtubeChannel?.found) {
+    const ytNode = upsertNode(draft, {
+      type: "platform",
+      label: `YouTube: ${gaia.youtubeChannel.title || gaia.youtubeChannel.handle}`,
+      sublabel: gaia.youtubeChannel.channelId || "Channel Terverifikasi",
+      source: "Google GAIA Forensics",
+      url: gaia.youtubeChannel.url || undefined,
+      anchor: { x: root.x, y: root.y }
+    });
+    upsertEdge(draft, root.id, ytNode.id, "YOUTUBE_CHANNEL", 94);
+  }
+
+  for (const hit of gaia.platformHits || []) {
+    if (hit.status !== "found" || hit.id === "youtube-channel") continue;
+    const hNode = upsertNode(draft, {
+      type: "platform",
+      label: hit.platform,
+      sublabel: hit.detail.slice(0, 60),
+      source: "OSINT Live Probe",
+      url: hit.url,
+      anchor: { x: root.x, y: root.y }
+    });
+    upsertEdge(draft, root.id, hNode.id, "VERIFIED_ACCOUNT", 92);
+  }
+
   for (const ev of gaia.calendarEvents) {
     upsertTimeline(draft, {
       timestamp: ev.start,

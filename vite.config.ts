@@ -19,7 +19,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         workbox: {
           navigateFallbackDenylist: [/^\/api\//],
-          globIgnores: ['**/*.mmdb', '**/assets/db/**', '**/assets/ocr/**', '**/assets/pdf/**'],
+          globIgnores: ['**/*.mmdb', '**/assets/db/**', '**/assets/ocr/**', '**/assets/pdf/**', '**/assets/dc-decorations/**'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024
         },
         manifest: {
@@ -46,7 +46,19 @@ export default defineConfig(() => {
     ],
     build: {
       minify: false,
-      sourcemap: false
+      sourcemap: false,
+      chunkSizeWarningLimit: 2000,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('/firebase/') || id.includes('/@firebase/')) return 'vendor-firebase';
+            if (id.includes('/pdfjs-dist/')) return 'vendor-pdfjs';
+            if (id.includes('/tesseract.js/')) return 'vendor-tesseract';
+            return undefined;
+          }
+        }
+      }
     },
     resolve: {
       alias: {

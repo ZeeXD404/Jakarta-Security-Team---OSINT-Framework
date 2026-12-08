@@ -35,11 +35,14 @@ import {
   buildGoogleEcosystemIntel,
   detectEmailProviderAdvanced,
   normalizeCanonicalEmail,
+  parseBloggerProfileHtml,
   parseGoogleCalendarIcs,
+  parseGoogleMapsContribHtml,
   parseHudsonRockEmailResponse,
   parsePksMachineReadable,
   parseSilentAccountProbes,
-  parseSpfAndDmarc
+  parseSpfAndDmarc,
+  parseYouTubeChannelHtml
 } from "../shared/emailForensics";
 import {
   buildTelegramBotInspectionResult,
@@ -1712,6 +1715,62 @@ export async function nativeGetEmailIntel(rawEmail: string): Promise<EmailIntelR
   };
 }
 
+async function nativeProbeYouTubeChannel(localPart: string) {
+  const cleaned = localPart.replace(/[^a-zA-Z0-9._-]/g, "");
+  const stripped = cleaned.replace(/[._-]/g, "");
+  const candidates = Array.from(new Set([cleaned, stripped].filter((s) => s.length >= 3))).slice(0, 2);
+  for (const handle of candidates) {
+    try {
+      const resp = await nativeRequest({
+        url: `https://www.youtube.com/@${encodeURIComponent(handle)}`,
+        method: "GET",
+        readTimeout: 7500,
+        headers: {
+          "User-Agent": BROWSER_UA,
+          "Accept-Language": "en-US,en;q=0.9"
+        }
+      });
+      const parsed = parseYouTubeChannelHtml(asText(resp.data), handle, resp.status);
+      if (parsed.found) return parsed;
+    } catch {
+      // try next candidate
+    }
+  }
+  return { checked: true, found: false };
+}
+
+async function nativeProbeGoogleMapsContrib(gaiaId: string) {
+  try {
+    const resp = await nativeRequest({
+      url: `https://www.google.com/maps/contrib/${encodeURIComponent(gaiaId)}?hl=en`,
+      method: "GET",
+      readTimeout: 8000,
+      headers: {
+        "User-Agent": BROWSER_UA,
+        "Accept-Language": "en-US,en;q=0.9",
+        Cookie: "CONSENT=YES+cb.20210720-07-p0.en+FX+410; SOCS=CAISHAgBEhJnd3NfMjAyMzA4MTAtMF9SQzIaAmVuIAEaBgiA_LyaBg"
+      }
+    });
+    return parseGoogleMapsContribHtml(asText(resp.data), gaiaId, resp.status);
+  } catch {
+    return { checked: true, found: false, profileUrl: `https://www.google.com/maps/contrib/${gaiaId}` };
+  }
+}
+
+async function nativeProbeBloggerProfile(gaiaId: string) {
+  try {
+    const resp = await nativeRequest({
+      url: `https://www.blogger.com/profile/${encodeURIComponent(gaiaId)}`,
+      method: "GET",
+      readTimeout: 7000,
+      headers: { "User-Agent": BROWSER_UA }
+    });
+    return parseBloggerProfileHtml(asText(resp.data), gaiaId, resp.status);
+  } catch {
+    return { checked: true, found: false, url: `https://www.blogger.com/profile/${gaiaId}` };
+  }
+}
+
 export async function nativeResolveGoogleGaia(rawQuery: string): Promise<GoogleGaiaIntelResult> {
   const raw = rawQuery.trim();
   const isGaia = /^\d{18,23}$/.test(raw);
@@ -1721,15 +1780,17 @@ export async function nativeResolveGoogleGaia(rawQuery: string): Promise<GoogleG
   }
 
   if (isGaia) {
-    const [wbPlusRes, wbMapsRes] = await Promise.allSettled([
+    const [mapsContrib, blogger, wbPlusRes, wbMapsRes] = await Promise.all([
+      nativeProbeGoogleMapsContrib(raw),
+      nativeProbeBloggerProfile(raw),
       nativeRequest({
         url: `https://web.archive.org/cdx/search/cdx?url=plus.google.com/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
         method: "GET"
-      }),
+      }).catch(() => null),
       nativeRequest({
         url: `https://web.archive.org/cdx/search/cdx?url=google.com/maps/contrib/${encodeURIComponent(raw)}*&output=json&fl=timestamp,original&limit=10`,
         method: "GET"
-      })
+      }).catch(() => null)
     ]);
 
     return buildGoogleEcosystemIntel({
@@ -1737,51 +1798,66 @@ export async function nativeResolveGoogleGaia(rawQuery: string): Promise<GoogleG
       queryType: "gaia_id",
       email: null,
       gaiaId: raw,
+      googleMapsContrib: mapsContrib,
+      bloggerProfile: blogger,
       waybackResponses: [
         {
           label: "Wayback Google+ Legacy Profile",
           targetUrl: `https://plus.google.com/${raw}`,
-          data: wbPlusRes.status === "fulfilled" && wbPlusRes.value.status === 200 ? asJson(wbPlusRes.value.data) : null
+          data: wbPlusRes && wbPlusRes.status === 200 ? asJson(wbPlusRes.data) : null
         },
         {
           label: "Wayback Google Maps Contributor",
           targetUrl: `https://www.google.com/maps/contrib/${raw}`,
-          data: wbMapsRes.status === "fulfilled" && wbMapsRes.value.status === 200 ? asJson(wbMapsRes.value.data) : null
+          data: wbMapsRes && wbMapsRes.status === 200 ? asJson(wbMapsRes.data) : null
         }
       ]
     });
   }
 
   const norm = normalizeCanonicalEmail(raw);
-  const encodedCanonical = encodeURIComponent(norm.canonicalEmail);
-  const canonicalMd5 = CryptoJS.MD5(norm.canonicalEmail).toString();
-
-  const [mxRes, calRes, gravRes, ubuntuPksRes] = await Promise.allSettled([
-    dohQuery(norm.domain, "MX"),
-    nativeRequest({ url: `https://calendar.google.com/calendar/ical/${encodedCanonical}/public/basic.ics`, method: "GET" }),
-    nativeRequest({ url: `https://en.gravatar.com/${canonicalMd5}.json`, method: "GET" }),
-    nativeRequest({ url: `https://keyserver.ubuntu.com/pks/lookup?op=index&options=mr&search=${encodeURIComponent(norm.rawLower)}`, method: "GET" })
+  const [emailIntel, ytChannel] = await Promise.all([
+    nativeGetEmailIntel(norm.rawLower),
+    nativeProbeYouTubeChannel(norm.localPart)
   ]);
 
-  const mxHosts = (mxRes.status === "fulfilled" ? mxRes.value : []).map((a) => String(a.data || "").split(/\s+/).pop()?.replace(/\.$/, "") || "");
-  const provider = detectEmailProviderAdvanced(norm.domain, mxHosts);
-  const calText = calRes.status === "fulfilled" && calRes.value.status === 200 ? asText(calRes.value.data) : null;
-  const gravJson = gravRes.status === "fulfilled" && gravRes.value.status === 200 ? asJson<any>(gravRes.value.data) : null;
-  const gravatar = gravJson?.entry?.length > 0 ? gravJson.entry[0] : null;
-  const pgpKeys =
-    ubuntuPksRes.status === "fulfilled" && ubuntuPksRes.value.status === 200
-      ? parsePksMachineReadable(asText(ubuntuPksRes.value.data), "Ubuntu Keyserver")
-      : [];
+  const discoveredGaia = emailIntel.googleEcosystem?.gaiaId || null;
+  let mapsContrib = null;
+  let bloggerProfile = null;
+  if (discoveredGaia) {
+    [mapsContrib, bloggerProfile] = await Promise.all([
+      nativeProbeGoogleMapsContrib(discoveredGaia),
+      nativeProbeBloggerProfile(discoveredGaia)
+    ]);
+  }
 
   return buildGoogleEcosystemIntel({
     query: norm.rawLower,
     queryType: "email",
     email: norm.canonicalEmail,
-    gaiaId: null,
-    isGoogleHosted: provider.includes("Google"),
-    calendarIcsText: calText,
-    gravatar,
-    pgpKeys
+    gaiaId: discoveredGaia,
+    isGoogleHosted: Boolean(emailIntel.validation?.provider?.includes("Google")),
+    providerLabel: emailIntel.validation?.provider,
+    calendarParsed: emailIntel.googleEcosystem
+      ? {
+          found: emailIntel.googleEcosystem.publicCalendarFound,
+          calendarName: emailIntel.googleEcosystem.calendarName || null,
+          calendarTimezone: emailIntel.googleEcosystem.calendarTimezone || null,
+          events: emailIntel.googleEcosystem.calendarEvents || []
+        }
+      : null,
+    gravatar: emailIntel.gravatar,
+    libravatarUrl: emailIntel.libravatarUrl,
+    pgpKeys: emailIntel.pgpKeys,
+    youtubeChannel: ytChannel,
+    googleMapsContrib: mapsContrib,
+    bloggerProfile,
+    githubProfile: emailIntel.githubProfile,
+    gitlabProfile: emailIntel.gitlabProfile,
+    duolingoProfile: emailIntel.duolingoProfile,
+    platformHits: emailIntel.accountChecks,
+    breaches: emailIntel.breaches,
+    infostealerCount: emailIntel.infostealerIntel?.totalLogs || 0
   });
 }
 
@@ -2883,18 +2959,45 @@ export async function nativeFetchPwnedRange(rawPrefix: string): Promise<PwnedRan
   return { prefix, rangeText: asText(res.data) };
 }
 
-// ==================== 11. BURNER EMAIL (MAIL.TM + MAIL.GW NATIVE) ====================
+// ==================== 11. BURNER EMAIL (MAIL.TM + MAIL.GW + GUERRILLAMAIL NATIVE) ====================
 
-const NATIVE_MAIL_BASES: Record<BurnerProvider, string> = {
+const NATIVE_MAIL_BASES: Record<"mail.tm" | "mail.gw", string> = {
   "mail.tm": "https://api.mail.tm",
   "mail.gw": "https://api.mail.gw"
 };
+const NATIVE_GUERRILLA_BASE = "https://api.guerrillamail.com/ajax.php";
 
-function resolveNativeMailProvider(provider?: BurnerProvider): { provider: BurnerProvider; baseUrl: string } {
+type NativeResolvedProvider =
+  | { provider: "mail.tm" | "mail.gw"; baseUrl: string }
+  | { provider: "guerrillamail"; baseUrl: string };
+
+function resolveNativeMailProvider(provider?: BurnerProvider): NativeResolvedProvider {
+  if (provider === "guerrillamail") {
+    return { provider: "guerrillamail", baseUrl: NATIVE_GUERRILLA_BASE };
+  }
   if (provider === "mail.gw") {
     return { provider: "mail.gw", baseUrl: NATIVE_MAIL_BASES["mail.gw"] };
   }
   return { provider: "mail.tm", baseUrl: NATIVE_MAIL_BASES["mail.tm"] };
+}
+
+function buildNativeMailLoginCandidates(rawAddress: string, canonicalAddress?: string): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (val?: string) => {
+    const clean = (val || "").trim().toLowerCase();
+    if (clean && clean.includes("@") && !candidates.includes(clean)) {
+      candidates.push(clean);
+    }
+  };
+  pushUnique(canonicalAddress);
+  pushUnique(rawAddress);
+  const atIdx = rawAddress.indexOf("@");
+  if (atIdx > 0) {
+    const local = rawAddress.slice(0, atIdx);
+    const domain = rawAddress.slice(atIdx + 1);
+    pushUnique(`${local.replace(/\./g, "")}@${domain}`);
+  }
+  return candidates;
 }
 
 function stripHtmlPlain(rawHtml: unknown): string {
@@ -2922,12 +3025,12 @@ function extractCodes(subject: string, text: string): string[] {
   return Array.from(new Set(filtered)).slice(0, 6);
 }
 
-async function nativeFetchDomainsFromProvider(provider: BurnerProvider): Promise<BurnerDomain[]> {
+async function nativeFetchDomainsFromProvider(provider: "mail.tm" | "mail.gw"): Promise<BurnerDomain[]> {
   const res = await nativeRequest({
     url: `${NATIVE_MAIL_BASES[provider]}/domains`,
     method: "GET",
-    connectTimeout: 10000,
-    readTimeout: 12000,
+    connectTimeout: 7000,
+    readTimeout: 8000,
     headers: { Accept: "application/json" }
   });
   if (res.status !== 200) {
@@ -2952,14 +3055,83 @@ async function nativeFetchDomainsFromProvider(provider: BurnerProvider): Promise
 }
 
 export async function nativeGetBurnerDomains(): Promise<BurnerDomain[]> {
-  try {
-    return await Promise.any([
-      nativeFetchDomainsFromProvider("mail.tm"),
-      nativeFetchDomainsFromProvider("mail.gw")
-    ]);
-  } catch {
-    throw new Error("Server Mail.tm & Mail.gw sedang lambat atau tidak merespons. Coba klik Muat Domain lagi.");
+  const settled = await Promise.allSettled([
+    nativeFetchDomainsFromProvider("mail.tm"),
+    nativeFetchDomainsFromProvider("mail.gw")
+  ]);
+  const combined: BurnerDomain[] = [];
+  for (const r of settled) {
+    if (r.status === "fulfilled" && Array.isArray(r.value)) {
+      combined.push(...r.value);
+    }
   }
+  combined.push(
+    { id: "guerrillamail:guerrillamailblock.com", domain: "guerrillamailblock.com", isActive: true, provider: "guerrillamail" },
+    { id: "guerrillamail:sharklasers.com", domain: "sharklasers.com", isActive: true, provider: "guerrillamail" }
+  );
+  return combined;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function requestNativeBurnerToken(
+  baseUrl: string,
+  candidates: string[],
+  password: string
+): Promise<{ token: string; id: string; loginAddress: string }> {
+  const retryDelays = [350, 750, 1400];
+  let lastStatus = 0;
+  let lastDetail = "";
+
+  for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+    if (retryDelays[attempt] > 0) {
+      await sleepMs(retryDelays[attempt]);
+    }
+    for (const candidateAddr of candidates) {
+      try {
+        const tokenRes = await nativeRequest({
+          url: `${baseUrl}/token`,
+          method: "POST",
+          connectTimeout: 8000,
+          readTimeout: 10000,
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          data: { address: candidateAddr, password }
+        });
+        lastStatus = tokenRes.status || 0;
+        const rawData =
+          typeof tokenRes.data === "string" ? tokenRes.data.replace(/^\uFEFF/, "").trim() : tokenRes.data;
+        const tokenJson = asJson<any>(rawData) || {};
+        if (lastStatus >= 200 && lastStatus < 300 && typeof tokenJson.token === "string" && tokenJson.token.trim()) {
+          return {
+            token: tokenJson.token.trim(),
+            id: String(tokenJson.id || ""),
+            loginAddress: candidateAddr
+          };
+        }
+        lastDetail = String(tokenJson?.detail || tokenJson?.message || tokenJson?.error || "").trim();
+        if (lastStatus === 429) {
+          const retryAfter = Number(getHeader(tokenRes.headers, "retry-after") || "0");
+          if (Number.isFinite(retryAfter) && retryAfter > 0 && retryAfter <= 4) {
+            await sleepMs(retryAfter * 1000);
+          }
+          break;
+        }
+        if (lastStatus !== 401) {
+          break;
+        }
+      } catch (err: any) {
+        lastDetail = err?.message || "Network timeout";
+      }
+    }
+  }
+
+  throw new Error(
+    `Mailbox dibuat tetapi gagal mengambil token sesi (${lastStatus ? `HTTP ${lastStatus}` : "timeout"}${
+      lastDetail ? `: ${lastDetail}` : ""
+    }).`
+  );
 }
 
 export async function nativeCreateBurnerMailbox(
@@ -2967,9 +3139,45 @@ export async function nativeCreateBurnerMailbox(
   password: string,
   requestedProvider?: BurnerProvider
 ): Promise<BurnerMailboxSession> {
-  const { provider, baseUrl } = resolveNativeMailProvider(requestedProvider);
+  const resolved = resolveNativeMailProvider(requestedProvider);
   const cleanAddr = address.trim().toLowerCase();
-  const accRes = await nativeRequest({
+
+  if (resolved.provider === "guerrillamail") {
+    const localUser = cleanAddr.split("@")[0].replace(/[^a-z0-9._-]/g, "") || `jst${Date.now().toString().slice(-6)}`;
+    const initRes = await nativeRequest({
+      url: `${NATIVE_GUERRILLA_BASE}?f=get_email_address`,
+      method: "GET",
+      connectTimeout: 8000,
+      readTimeout: 10000,
+      headers: { Accept: "application/json" }
+    });
+    const initJson = asJson<any>(initRes.data) || {};
+    const sidToken = String(initJson.sid_token || "").trim();
+    if (initRes.status !== 200 || !sidToken) {
+      throw new Error("Gagal menginisialisasi sesi GuerrillaMail.");
+    }
+    const setRes = await nativeRequest({
+      url: `${NATIVE_GUERRILLA_BASE}?f=set_email_user&email_user=${encodeURIComponent(localUser)}&lang=en&sid_token=${encodeURIComponent(sidToken)}`,
+      method: "GET",
+      connectTimeout: 8000,
+      readTimeout: 10000,
+      headers: { Accept: "application/json" }
+    });
+    const setJson = asJson<any>(setRes.data) || {};
+    const finalToken = String(setJson.sid_token || sidToken);
+    const finalAddr = String(setJson.email_addr || `${localUser}@guerrillamailblock.com`);
+    return {
+      accountId: finalToken,
+      address: finalAddr,
+      password,
+      token: finalToken,
+      provider: "guerrillamail",
+      createdAt: new Date().toISOString()
+    };
+  }
+
+  const { provider, baseUrl } = resolved;
+  let accRes = await nativeRequest({
     url: `${baseUrl}/accounts`,
     method: "POST",
     connectTimeout: 10000,
@@ -2978,35 +3186,49 @@ export async function nativeCreateBurnerMailbox(
     data: { address: cleanAddr, password }
   });
 
+  if (accRes.status === 429) {
+    await sleepMs(1200);
+    accRes = await nativeRequest({
+      url: `${baseUrl}/accounts`,
+      method: "POST",
+      connectTimeout: 10000,
+      readTimeout: 12000,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      data: { address: cleanAddr, password }
+    });
+  }
+
   if (accRes.status === 422) {
-    throw new Error("Alamat email sudah dipakai atau domain tidak tersedia. Coba varian alias lain.");
+    try {
+      const recovered = await requestNativeBurnerToken(baseUrl, buildNativeMailLoginCandidates(cleanAddr), password);
+      return {
+        accountId: recovered.id,
+        address: recovered.loginAddress || cleanAddr,
+        password,
+        token: recovered.token,
+        provider,
+        createdAt: new Date().toISOString()
+      };
+    } catch {
+      throw new Error("Alamat email sudah dipakai atau domain tidak tersedia. Coba varian alias lain.");
+    }
   }
   if (accRes.status === 429) {
-    throw new Error(`Terlalu banyak permintaan ke ${provider}. Tunggu beberapa detik.`);
+    throw new Error(`Batas permintaan ${provider} tercapai (maks 2/menit). Pilih domain @guerrillamailblock.com untuk langsung membuat email.`);
   }
   if (accRes.status < 200 || accRes.status >= 300) {
-    throw new Error(`Gagal membuat burner mailbox di ${provider}.`);
+    throw new Error(`Gagal membuat burner mailbox di ${provider} (HTTP ${accRes.status || "ERR"}).`);
   }
 
   const accJson = asJson<any>(accRes.data) || {};
-  const tokenRes = await nativeRequest({
-    url: `${baseUrl}/token`,
-    method: "POST",
-    connectTimeout: 10000,
-    readTimeout: 12000,
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    data: { address: cleanAddr, password }
-  });
-  const tokenJson = asJson<any>(tokenRes.data) || {};
-  if (tokenRes.status !== 200 || !tokenJson.token) {
-    throw new Error("Mailbox dibuat tetapi gagal mengambil token sesi.");
-  }
+  const candidates = buildNativeMailLoginCandidates(cleanAddr, accJson.address);
+  const tokenOut = await requestNativeBurnerToken(baseUrl, candidates, password);
 
   return {
-    accountId: String(accJson.id || tokenJson.id || ""),
-    address: String(accJson.address || cleanAddr),
+    accountId: String(accJson.id || tokenOut.id || ""),
+    address: String(accJson.address || tokenOut.loginAddress || cleanAddr),
     password,
-    token: String(tokenJson.token),
+    token: tokenOut.token,
     provider,
     createdAt: new Date().toISOString()
   };
@@ -3016,9 +3238,37 @@ export async function nativeFetchBurnerMessages(
   token: string,
   requestedProvider?: BurnerProvider
 ): Promise<BurnerMessageSummary[]> {
-  const { baseUrl } = resolveNativeMailProvider(requestedProvider);
+  const resolved = resolveNativeMailProvider(requestedProvider);
+  if (resolved.provider === "guerrillamail") {
+    const res = await nativeRequest({
+      url: `${NATIVE_GUERRILLA_BASE}?f=get_email_list&offset=0&sid_token=${encodeURIComponent(token)}`,
+      method: "GET",
+      connectTimeout: 10000,
+      readTimeout: 12000,
+      headers: { Accept: "application/json" }
+    });
+    if (res.status !== 200) {
+      throw new Error("Gagal memuat kotak masuk GuerrillaMail.");
+    }
+    const json = asJson<any>(res.data) || {};
+    const list = Array.isArray(json.list) ? json.list : [];
+    return list.map((m: any) => {
+      const tsNum = Number(m.mail_timestamp);
+      return {
+        id: String(m.mail_id || ""),
+        fromAddress: String(m.mail_from || ""),
+        fromName: String(m.mail_from || "Unknown"),
+        subject: String(m.mail_subject || "(Tanpa Subjek)"),
+        intro: stripHtmlPlain(m.mail_excerpt || "").slice(0, 140),
+        seen: Number(m.mail_read) === 1,
+        hasAttachments: false,
+        createdAt: Number.isFinite(tsNum) && tsNum > 0 ? new Date(tsNum * 1000).toISOString() : String(m.mail_date || "")
+      };
+    });
+  }
+
   const res = await nativeRequest({
-    url: `${baseUrl}/messages?page=1`,
+    url: `${resolved.baseUrl}/messages?page=1`,
     method: "GET",
     connectTimeout: 10000,
     readTimeout: 12000,
@@ -3051,9 +3301,36 @@ export async function nativeFetchBurnerMessageDetail(
   messageId: string,
   requestedProvider?: BurnerProvider
 ): Promise<BurnerMessageDetail> {
-  const { baseUrl } = resolveNativeMailProvider(requestedProvider);
+  const resolved = resolveNativeMailProvider(requestedProvider);
+  if (resolved.provider === "guerrillamail") {
+    const res = await nativeRequest({
+      url: `${NATIVE_GUERRILLA_BASE}?f=fetch_email&email_id=${encodeURIComponent(messageId)}&sid_token=${encodeURIComponent(token)}`,
+      method: "GET",
+      connectTimeout: 10000,
+      readTimeout: 12000,
+      headers: { Accept: "application/json" }
+    });
+    if (res.status !== 200) {
+      throw new Error("Gagal memuat detail pesan GuerrillaMail.");
+    }
+    const m = asJson<any>(res.data) || {};
+    const subject = String(m.mail_subject || "(Tanpa Subjek)");
+    const plain = stripHtmlPlain(m.mail_body || m.mail_excerpt || "");
+    const tsNum = Number(m.mail_timestamp);
+    return {
+      id: String(m.mail_id || messageId),
+      fromAddress: String(m.mail_from || ""),
+      fromName: String(m.mail_from || "Unknown"),
+      toAddress: String(m.mail_recipient || ""),
+      subject,
+      text: plain || "(Isi pesan kosong)",
+      createdAt: Number.isFinite(tsNum) && tsNum > 0 ? new Date(tsNum * 1000).toISOString() : String(m.mail_date || ""),
+      detectedCodes: extractCodes(subject, plain)
+    };
+  }
+
   const res = await nativeRequest({
-    url: `${baseUrl}/messages/${encodeURIComponent(messageId)}`,
+    url: `${resolved.baseUrl}/messages/${encodeURIComponent(messageId)}`,
     method: "GET",
     connectTimeout: 10000,
     readTimeout: 12000,
@@ -3083,9 +3360,24 @@ export async function nativeBurnMailbox(
   token: string,
   requestedProvider?: BurnerProvider
 ): Promise<void> {
-  const { baseUrl } = resolveNativeMailProvider(requestedProvider);
+  const resolved = resolveNativeMailProvider(requestedProvider);
+  if (resolved.provider === "guerrillamail") {
+    try {
+      await nativeRequest({
+        url: `${NATIVE_GUERRILLA_BASE}?f=forget_me&sid_token=${encodeURIComponent(token)}`,
+        method: "GET",
+        connectTimeout: 8000,
+        readTimeout: 8000,
+        headers: { Accept: "application/json" }
+      });
+    } catch {
+      // session disposed
+    }
+    return;
+  }
+
   const res = await nativeRequest({
-    url: `${baseUrl}/accounts/${encodeURIComponent(accountId)}`,
+    url: `${resolved.baseUrl}/accounts/${encodeURIComponent(accountId)}`,
     method: "DELETE",
     connectTimeout: 10000,
     readTimeout: 12000,

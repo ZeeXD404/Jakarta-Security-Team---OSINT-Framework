@@ -1,0 +1,707 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedOwner() {
+      return isVerifiedUser() && request.auth.token.email == 'lolzedever@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedOwner() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isNotBanned() {
+      return isSignedIn() && (
+        isAdmin() ||
+        !exists(/databases/$(database)/documents/banned_users/$(request.auth.uid))
+      );
+    }
+
+    function isValidMediaUrl(url, maxLen) {
+      return url is string &&
+        url.size() <= maxLen &&
+        (
+          url == '' ||
+          url.matches('^https://.*') ||
+          url.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidFrame(frameId) {
+      return frameId is string &&
+        frameId.size() >= 1 &&
+        frameId.size() <= 64 &&
+        frameId.matches('^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$');
+    }
+
+    function isValidPaidFrame(frameId) {
+      return frameId is string &&
+        frameId.size() >= 4 &&
+        frameId.size() <= 64 &&
+        frameId.matches('^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$');
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() <= 160 &&
+        data.role in ['user', 'admin'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminSentinel(data) {
+      return data.keys().hasAll(['email', 'grantedAt']) &&
+        data.keys().hasOnly(['email', 'grantedAt']) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidBannedUser(data) {
+      return data.keys().hasAll(['uid', 'username', 'reason', 'bannedByUid', 'bannedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'reason', 'bannedByUid', 'bannedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        data.bannedByUid is string && data.bannedByUid.size() >= 1 && data.bannedByUid.size() <= 128 &&
+        data.bannedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'bio', 'avatarUrl', 'bannerUrl',
+          'equippedFrame', 'unlockedFrames', 'exp', 'messageCount',
+          'isDaoSovereign', 'lastExpAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
+          'equippedFrame', 'unlockedFrames', 'activityType', 'activityTitle',
+          'activitySubtitle', 'activityExtra', 'roles', 'exp', 'messageCount',
+          'isDaoSovereign', 'lastExpAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 2 && data.username.size() <= 32 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 32)) &&
+        data.bio is string && data.bio.size() <= 180 &&
+        isValidMediaUrl(data.avatarUrl, 28000) &&
+        isValidMediaUrl(data.bannerUrl, 65000) &&
+        isValidFrame(data.equippedFrame) &&
+        data.unlockedFrames is list &&
+        data.unlockedFrames.size() >= 1 &&
+        data.unlockedFrames.size() <= 100 &&
+        data.unlockedFrames[0] is string &&
+        (!('activityType' in data) || (data.activityType in ['none', 'listen', 'game'])) &&
+        (!('activityTitle' in data) || (data.activityTitle is string && data.activityTitle.size() <= 64)) &&
+        (!('activitySubtitle' in data) || (data.activitySubtitle is string && data.activitySubtitle.size() <= 64)) &&
+        (!('activityExtra' in data) || (data.activityExtra is string && data.activityExtra.size() <= 64)) &&
+        (!('roles' in data) || (data.roles is list && data.roles.size() <= 8 && (data.roles.size() == 0 || data.roles[0] is string))) &&
+        data.exp is int && data.exp >= 0 &&
+        data.messageCount is int && data.messageCount >= 0 &&
+        data.isDaoSovereign is bool &&
+        data.lastExpAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicMessage(data) {
+      return data.keys().hasAll([
+          'id', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
+          'senderRealm', 'isDaoSovereign', 'messageType', 'text',
+          'imageUrl', 'stickerId', 'replyToName', 'replyToSnippet', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
+          'senderRealm', 'isDaoSovereign', 'messageType', 'text',
+          'imageUrl', 'stickerId', 'replyToName', 'replyToSnippet', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32 &&
+        isValidFrame(data.senderFrame) &&
+        data.senderLevel is int && data.senderLevel >= 1 && data.senderLevel <= 99999 &&
+        data.senderRealm is string && data.senderRealm.size() >= 1 && data.senderRealm.size() <= 48 &&
+        data.isDaoSovereign is bool &&
+        data.messageType in ['text', 'image', 'sticker'] &&
+        data.text is string && data.text.size() <= 1000 &&
+        isValidMediaUrl(data.imageUrl, 140000) &&
+        data.stickerId is string && data.stickerId.size() <= 32 &&
+        (data.text.size() >= 1 || data.imageUrl != '' || data.stickerId != '') &&
+        data.replyToName is string && data.replyToName.size() <= 32 &&
+        data.replyToSnippet is string && data.replyToSnippet.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatGroup(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'ownerUid', 'visibility',
+          'inviteCodeHash', 'activeCallUids', 'activeCallHeartbeats',
+          'memberCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'description', 'ownerUid', 'visibility',
+          'inviteCodeHash', 'activeCallUids', 'activeCallHeartbeats',
+          'memberCount', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 48 &&
+        data.description is string && data.description.size() <= 160 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.visibility in ['public', 'private'] &&
+        data.inviteCodeHash is string && data.inviteCodeHash.size() <= 64 &&
+        data.activeCallUids is list &&
+        data.activeCallUids.size() <= 5 &&
+        (data.activeCallUids.size() == 0 || data.activeCallUids[0] is string) &&
+        data.activeCallHeartbeats is map &&
+        data.activeCallHeartbeats.size() <= 5 &&
+        data.memberCount is int && data.memberCount >= 1 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data) {
+      return data.keys().hasAll(['uid', 'username', 'role', 'inviteCodeProof', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'role', 'inviteCodeProof', 'joinedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.role in ['owner', 'member'] &&
+        data.inviteCodeProof is string && data.inviteCodeProof.size() <= 64 &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll([
+          'id', 'groupId', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
+          'senderRealm', 'isDaoSovereign', 'messageType', 'text',
+          'imageUrl', 'stickerId', 'replyToName', 'replyToSnippet', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'groupId', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
+          'senderRealm', 'isDaoSovereign', 'messageType', 'text',
+          'imageUrl', 'stickerId', 'replyToName', 'replyToSnippet', 'createdAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.groupId is string && data.groupId.size() >= 1 && data.groupId.size() <= 128 &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 32 &&
+        isValidFrame(data.senderFrame) &&
+        data.senderLevel is int && data.senderLevel >= 1 && data.senderLevel <= 99999 &&
+        data.senderRealm is string && data.senderRealm.size() >= 1 && data.senderRealm.size() <= 48 &&
+        data.isDaoSovereign is bool &&
+        data.messageType in ['text', 'image', 'sticker'] &&
+        data.text is string && data.text.size() <= 1000 &&
+        isValidMediaUrl(data.imageUrl, 140000) &&
+        data.stickerId is string && data.stickerId.size() <= 32 &&
+        (data.text.size() >= 1 || data.imageUrl != '' || data.stickerId != '') &&
+        data.replyToName is string && data.replyToName.size() <= 32 &&
+        data.replyToSnippet is string && data.replyToSnippet.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCallParticipant(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'level',
+          'isDaoSovereign', 'audioEnabled', 'videoEnabled', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'level',
+          'isDaoSovereign', 'audioEnabled', 'videoEnabled', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        isValidMediaUrl(data.avatarUrl, 28000) &&
+        isValidFrame(data.equippedFrame) &&
+        data.level is int && data.level >= 1 && data.level <= 99999 &&
+        data.isDaoSovereign is bool &&
+        data.audioEnabled is bool &&
+        data.videoEnabled is bool &&
+        data.joinedAt is timestamp &&
+        data.lastSeenAt is timestamp;
+    }
+
+    function isValidCallSignal(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'type', 'payload', 'createdAt']) &&
+        data.keys().hasOnly(['fromUid', 'toUid', 'type', 'payload', 'createdAt']) &&
+        data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+        data.type in ['offer', 'answer', 'ice'] &&
+        data.payload is string && data.payload.size() >= 2 && data.payload.size() <= 12000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFrameOrder(data) {
+      return data.keys().hasAll([
+          'id', 'buyerUid', 'buyerName', 'frameId', 'frameName',
+          'amountIdr', 'paymentCode', 'payerAccountName', 'txReference',
+          'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'buyerUid', 'buyerName', 'frameId', 'frameName',
+          'amountIdr', 'paymentCode', 'payerAccountName', 'txReference',
+          'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.buyerUid is string && data.buyerUid.size() >= 1 && data.buyerUid.size() <= 128 &&
+        data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 32 &&
+        isValidPaidFrame(data.frameId) &&
+        data.frameName is string && data.frameName.size() >= 1 && data.frameName.size() <= 64 &&
+        data.amountIdr is int && data.amountIdr == 15000 &&
+        data.paymentCode is string && data.paymentCode.size() >= 4 && data.paymentCode.size() <= 24 &&
+        data.payerAccountName is string && data.payerAccountName.size() >= 2 && data.payerAccountName.size() <= 64 &&
+        data.txReference is string && data.txReference.size() <= 64 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 160 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMarketplaceItem(data) {
+      return data.keys().hasAll([
+          'id', 'sellerUid', 'sellerName', 'sellerFrame', 'sellerLevel',
+          'sellerIsDao', 'title', 'description', 'category', 'condition',
+          'priceIdr', 'imageUrl', 'contactInfo', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'sellerUid', 'sellerName', 'sellerFrame', 'sellerLevel',
+          'sellerIsDao', 'title', 'description', 'category', 'condition',
+          'priceIdr', 'imageUrl', 'contactInfo', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 32 &&
+        isValidFrame(data.sellerFrame) &&
+        data.sellerLevel is int && data.sellerLevel >= 1 && data.sellerLevel <= 99999 &&
+        data.sellerIsDao is bool &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 80 &&
+        data.description is string && data.description.size() >= 5 && data.description.size() <= 800 &&
+        data.category in ['Elektronik', 'Digital & Akun', 'Jasa & Freelance', 'Fashion', 'Hobi & Koleksi', 'Lainnya'] &&
+        data.condition in ['Baru', 'Bekas'] &&
+        data.priceIdr is int && data.priceIdr >= 1000 && data.priceIdr <= 1000000000 &&
+        isValidMediaUrl(data.imageUrl, 125000) &&
+        data.contactInfo is string && data.contactInfo.size() >= 3 && data.contactInfo.size() <= 80 &&
+        data.status in ['available', 'sold'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMarketplaceOrder(data) {
+      return data.keys().hasAll([
+          'id', 'itemId', 'itemTitle', 'sellerUid', 'sellerName',
+          'buyerUid', 'buyerName', 'buyerContact', 'shippingNote',
+          'quantity', 'totalIdr', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'itemId', 'itemTitle', 'sellerUid', 'sellerName',
+          'buyerUid', 'buyerName', 'buyerContact', 'shippingNote',
+          'quantity', 'totalIdr', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.itemId is string && data.itemId.size() >= 1 && data.itemId.size() <= 128 &&
+        data.itemTitle is string && data.itemTitle.size() >= 1 && data.itemTitle.size() <= 80 &&
+        data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 &&
+        data.sellerName is string && data.sellerName.size() >= 1 && data.sellerName.size() <= 32 &&
+        data.buyerUid is string && data.buyerUid.size() >= 1 && data.buyerUid.size() <= 128 &&
+        data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 32 &&
+        data.buyerContact is string && data.buyerContact.size() >= 3 && data.buyerContact.size() <= 80 &&
+        data.shippingNote is string && data.shippingNote.size() <= 240 &&
+        data.quantity is int && data.quantity >= 1 && data.quantity <= 99 &&
+        data.totalIdr is int && data.totalIdr >= 1000 && data.totalIdr <= 99000000000 &&
+        data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Private User PII & Account Doc
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == userId &&
+        (incoming().role == 'user' || (isBootstrappedOwner() && incoming().role == 'admin')) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() &&
+        isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Trusted Admin Registry
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isValidAdminSentinel(incoming()) &&
+        incoming().grantedAt == request.time &&
+        ((isBootstrappedOwner() && isOwner(userId)) || isAdmin());
+      allow update, delete: if false;
+    }
+
+    // Banned Users Registry (Admin-managed, globally blocks app access)
+    match /banned_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(userId) && isAdmin() &&
+        userId != request.auth.uid &&
+        !exists(/databases/$(database)/documents/admins/$(userId)) &&
+        isValidBannedUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().bannedByUid == request.auth.uid &&
+        incoming().bannedAt == request.time;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Public Cultivation & Discord Nameplate Profiles (PII-free)
+    match /profiles/{userId} {
+      allow get: if isValidId(userId) && (isNotBanned() || isAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
+      allow create: if isValidId(userId) && isVerifiedUser() && isNotBanned() && isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastExpAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().isDaoSovereign == false &&
+            incoming().exp == 0 &&
+            incoming().messageCount == 0 &&
+            incoming().equippedFrame == 'none' &&
+            incoming().unlockedFrames == ['none']
+          )
+        );
+      allow update: if isValidId(userId) && isVerifiedUser() && isNotBanned() &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin unlocks frames after QRIS verification
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'equippedFrame', 'isDaoSovereign', 'updatedAt'])) ||
+          // Tier 2A: Profile & Discord Nameplate cosmetic edits (cannot equip locked frames)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
+              'equippedFrame', 'activityType', 'activityTitle',
+              'activitySubtitle', 'activityExtra', 'roles', 'updatedAt'
+            ]) &&
+            (incoming().equippedFrame == 'none' || incoming().equippedFrame in existing().unlockedFrames || isAdmin())
+          ) ||
+          // Tier 2B: Fixed +25 EXP increment per message with 2s anti-spam cooldown
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['exp', 'messageCount', 'lastExpAt', 'updatedAt']) &&
+            incoming().exp == existing().exp + 25 &&
+            incoming().messageCount == existing().messageCount + 1 &&
+            incoming().lastExpAt == request.time &&
+            request.time >= existing().lastExpAt + duration.value(2, 's')
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Public Chat Room (Latest 50 query in client)
+    match /public_messages/{messageId} {
+      allow get: if isValidId(messageId) && isNotBanned();
+      allow list: if isNotBanned() || isAdmin();
+      allow create: if isValidId(messageId) && isVerifiedUser() && isNotBanned() &&
+        isValidPublicMessage(incoming()) &&
+        incoming().id == messageId &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        (incoming().isDaoSovereign == false || isAdmin()) &&
+        (incoming().senderLevel <= 100 || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isVerifiedUser() &&
+        (existing().senderUid == request.auth.uid || isAdmin());
+    }
+
+    // Group Chat & 5-Way WebRTC Call Rooms
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isNotBanned();
+      allow list: if isNotBanned() && (existing().visibility == 'public' || existing().ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(groupId) && isVerifiedUser() && isNotBanned() &&
+        isValidChatGroup(incoming()) &&
+        incoming().id == groupId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().activeCallUids.size() == 0 &&
+        incoming().activeCallHeartbeats.size() == 0 &&
+        incoming().memberCount == 1 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(groupId) && isVerifiedUser() && isNotBanned() &&
+        isValidChatGroup(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (existing().ownerUid == request.auth.uid || isAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'visibility', 'inviteCodeHash', 'updatedAt'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            (
+              (incoming().memberCount == existing().memberCount + 1 && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))) ||
+              (incoming().memberCount == existing().memberCount - 1 && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)))
+            )
+          ) ||
+          (
+            (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['activeCallUids', 'activeCallHeartbeats', 'updatedAt']) &&
+            incoming().activeCallUids.size() <= 5 &&
+            incoming().activeCallHeartbeats.size() <= 5
+          )
+        );
+      allow delete: if isValidId(groupId) && isVerifiedUser() &&
+        (existing().ownerUid == request.auth.uid || isAdmin());
+
+      match /members/{memberId} {
+        allow get: if isValidId(groupId) && isValidId(memberId) && isNotBanned();
+        allow list: if isValidId(groupId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() && isNotBanned() && isOwner(memberId) &&
+          isValidGroupMember(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().joinedAt == request.time &&
+          exists(/databases/$(database)/documents/groups/$(groupId)) &&
+          (
+            (get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid && incoming().role == 'owner') ||
+            (
+              incoming().role == 'member' &&
+              (
+                get(/databases/$(database)/documents/groups/$(groupId)).data.visibility == 'public' ||
+                incoming().inviteCodeProof == get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCodeHash
+              )
+            )
+          );
+        allow update: if false;
+        allow delete: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() &&
+          (
+            isOwner(memberId) ||
+            get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid ||
+            isAdmin()
+          );
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(groupId) && isValidId(messageId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow list: if isValidId(groupId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() && isNotBanned() &&
+          isValidGroupMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().groupId == groupId &&
+          incoming().senderUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          (incoming().isDaoSovereign == false || isAdmin()) &&
+          (incoming().senderLevel <= 100 || isAdmin()) &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow update: if false;
+        allow delete: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() &&
+          (
+            existing().senderUid == request.auth.uid ||
+            get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid ||
+            isAdmin()
+          );
+      }
+
+      match /call_participants/{participantId} {
+        allow get: if isValidId(groupId) && isValidId(participantId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow list: if isValidId(groupId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isOwner(participantId) &&
+          isValidCallParticipant(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().joinedAt == request.time &&
+          incoming().lastSeenAt == request.time &&
+          (incoming().isDaoSovereign == false || isAdmin()) &&
+          (incoming().level <= 100 || isAdmin()) &&
+          exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/groups/$(groupId)).data.activeCallUids.size() <= 5;
+        allow update: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isOwner(participantId) &&
+          isValidCallParticipant(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().lastSeenAt == request.time &&
+          (incoming().isDaoSovereign == false || isAdmin()) &&
+          (incoming().level <= 100 || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['audioEnabled', 'videoEnabled', 'lastSeenAt']);
+        allow delete: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() &&
+          (
+            isOwner(participantId) ||
+            exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
+            isAdmin()
+          );
+      }
+
+      match /call_signals/{signalId} {
+        allow get: if isValidId(groupId) && isValidId(signalId) && isNotBanned() &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+        allow list: if isValidId(groupId) && isNotBanned() &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+        allow create: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() && isNotBanned() &&
+          isValidCallSignal(incoming()) &&
+          incoming().fromUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+        allow update: if false;
+        allow delete: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      }
+    }
+
+    // QRIS Frame Purchase Orders (Rp 15.000)
+    match /frame_orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
+      allow create: if isValidId(orderId) && isVerifiedUser() && isNotBanned() &&
+        isValidFrameOrder(incoming()) &&
+        incoming().id == orderId &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().amountIdr == 15000 &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) && isAdmin() &&
+        isValidFrameOrder(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().frameId == existing().frameId &&
+        incoming().amountIdr == existing().amountIdr &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // JST Online Marketplace Listings
+    match /marketplace_items/{itemId} {
+      allow get: if isValidId(itemId) && (isNotBanned() || isAdmin());
+      allow list: if isNotBanned() || isAdmin();
+      allow create: if isValidId(itemId) && isVerifiedUser() && isNotBanned() &&
+        isValidMarketplaceItem(incoming()) &&
+        incoming().id == itemId &&
+        incoming().sellerUid == request.auth.uid &&
+        incoming().status == 'available' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (incoming().sellerIsDao == false || isAdmin()) &&
+        (incoming().sellerLevel <= 100 || isAdmin());
+      allow update: if isValidId(itemId) && isVerifiedUser() && isNotBanned() &&
+        isValidMarketplaceItem(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().sellerUid == existing().sellerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().sellerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'condition',
+              'priceIdr', 'imageUrl', 'contactInfo', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(itemId) && isVerifiedUser() &&
+        (existing().sellerUid == request.auth.uid || isAdmin());
+    }
+
+    // JST Marketplace Buyer Orders
+    match /marketplace_orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() &&
+        (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() &&
+        (existing().buyerUid == request.auth.uid || existing().sellerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(orderId) && isVerifiedUser() && isNotBanned() &&
+        isValidMarketplaceOrder(incoming()) &&
+        incoming().id == orderId &&
+        incoming().buyerUid == request.auth.uid &&
+        incoming().buyerUid != incoming().sellerUid &&
+        incoming().status == 'pending' &&
+        exists(/databases/$(database)/documents/marketplace_items/$(incoming().itemId)) &&
+        get(/databases/$(database)/documents/marketplace_items/$(incoming().itemId)).data.status == 'available' &&
+        get(/databases/$(database)/documents/marketplace_items/$(incoming().itemId)).data.sellerUid == incoming().sellerUid &&
+        incoming().totalIdr == get(/databases/$(database)/documents/marketplace_items/$(incoming().itemId)).data.priceIdr * incoming().quantity &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(orderId) && isVerifiedUser() && isNotBanned() &&
+        isValidMarketplaceOrder(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().itemId == existing().itemId &&
+        incoming().sellerUid == existing().sellerUid &&
+        incoming().buyerUid == existing().buyerUid &&
+        incoming().quantity == existing().quantity &&
+        incoming().totalIdr == existing().totalIdr &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+        (
+          isAdmin() ||
+          (
+            existing().sellerUid == request.auth.uid &&
+            existing().status in ['pending', 'confirmed'] &&
+            incoming().status in ['confirmed', 'completed', 'cancelled']
+          ) ||
+          (
+            existing().buyerUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'cancelled'
+          )
+        );
+      allow delete: if false;
+    }
+  }
+}

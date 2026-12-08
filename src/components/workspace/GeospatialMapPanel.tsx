@@ -67,7 +67,7 @@ export default function GeospatialMapPanel({ locations }: Props) {
   const [zoom, setZoom] = useState<number>(4);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showTrajectory, setShowTrajectory] = useState(true);
-  const [tileMode, setTileMode] = useState<"dark" | "osm">("dark");
+  const [tileMode, setTileMode] = useState<"dark" | "osm" | "satellite">("dark");
 
   const [queryInput, setQueryInput] = useState("");
   const [queryType, setQueryType] = useState<"place" | "ip" | "coords">("place");
@@ -163,7 +163,7 @@ export default function GeospatialMapPanel({ locations }: Props) {
     const minTy = Math.max(0, Math.floor(minWorldY / scaledTileSize));
     const maxTy = Math.min(numTiles - 1, Math.floor(maxWorldY / scaledTileSize));
 
-    const tiles: { key: string; url: string; left: number; top: number; size: number }[] = [];
+    const tiles: { key: string; url: string; overlayUrl?: string; left: number; top: number; size: number }[] = [];
     for (let ty = minTy; ty <= maxTy; ty++) {
       for (let tx = minTx; tx <= maxTx; tx++) {
         const wrappedTx = ((tx % numTiles) + numTiles) % numTiles;
@@ -171,9 +171,15 @@ export default function GeospatialMapPanel({ locations }: Props) {
         const top = ty * scaledTileSize - minWorldY;
         const url =
           tileMode === "dark"
-            ? `https://basemaps.cartocdn.com/dark_all/${tileZoom}/${wrappedTx}/${ty}.png`
+            ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${tileZoom}/${ty}/${wrappedTx}`
+            : tileMode === "satellite"
+            ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tileZoom}/${ty}/${wrappedTx}`
             : `https://tile.openstreetmap.org/${tileZoom}/${wrappedTx}/${ty}.png`;
-        tiles.push({ key: `${tileMode}-${tileZoom}-${tx}-${ty}`, url, left, top, size: scaledTileSize + 0.6 });
+        const overlayUrl =
+          tileMode === "dark"
+            ? `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/${tileZoom}/${ty}/${wrappedTx}`
+            : undefined;
+        tiles.push({ key: `${tileMode}-${tileZoom}-${tx}-${ty}`, url, overlayUrl, left, top, size: scaledTileSize + 0.6 });
       }
     }
     return tiles;
@@ -440,10 +446,12 @@ export default function GeospatialMapPanel({ locations }: Props) {
           </button>
           <button
             type="button"
-            onClick={() => setTileMode((m) => (m === "dark" ? "osm" : "dark"))}
+            onClick={() =>
+              setTileMode((m) => (m === "dark" ? "osm" : m === "osm" ? "satellite" : "dark"))
+            }
             className="min-h-[36px] px-3 py-1.5 border border-cyber-border bg-black text-gray-200 hover:border-cyber-red cursor-pointer"
           >
-            Layer: {tileMode === "dark" ? "Tactical Dark" : "OSM Standard"}
+            Layer: {tileMode === "dark" ? "Tactical Dark" : tileMode === "osm" ? "OSM Standard" : "Satelit"}
           </button>
           <button
             type="button"
@@ -518,15 +526,26 @@ export default function GeospatialMapPanel({ locations }: Props) {
             {/* Real Web Mercator Tile Layer */}
             <svg viewBox={`0 0 ${VIEW_W} ${VIEW_H}`} className="absolute inset-0 w-full h-full">
               {visibleTiles.map((tile) => (
-                <image
-                  key={tile.key}
-                  href={tile.url}
-                  x={tile.left}
-                  y={tile.top}
-                  width={tile.size}
-                  height={tile.size}
-                  preserveAspectRatio="none"
-                />
+                <React.Fragment key={tile.key}>
+                  <image
+                    href={tile.url}
+                    x={tile.left}
+                    y={tile.top}
+                    width={tile.size}
+                    height={tile.size}
+                    preserveAspectRatio="none"
+                  />
+                  {tile.overlayUrl && (
+                    <image
+                      href={tile.overlayUrl}
+                      x={tile.left}
+                      y={tile.top}
+                      width={tile.size}
+                      height={tile.size}
+                      preserveAspectRatio="none"
+                    />
+                  )}
+                </React.Fragment>
               ))}
 
               {/* Trajectory Polyline */}
@@ -594,7 +613,7 @@ export default function GeospatialMapPanel({ locations }: Props) {
 
           <div className="border-t border-cyber-border bg-black/80 px-3 py-2 flex justify-between font-mono text-[11px] text-gray-400 tabular-nums">
             <span>Pusat Peta: {center.lat.toFixed(4)}, {center.lon.toFixed(4)}</span>
-            <span>OpenStreetMap / CartoDB Web Mercator</span>
+            <span>Esri Dark / Satelit &amp; OpenStreetMap Web Mercator</span>
           </div>
         </div>
 

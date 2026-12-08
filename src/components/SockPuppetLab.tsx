@@ -990,7 +990,7 @@ export default function SockPuppetLab() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-cyber-border pb-4">
               <div>
                 <h3 className="text-lg font-bold text-white uppercase tracking-wider">
-                  Burner Email &amp; Live Inbox (Mail.tm API)
+                  Burner Email &amp; Live Inbox
                 </h3>
                 <p className="font-mono text-xs text-gray-400 mt-1">
                   Alamat email sementara nyata yang terisolasi untuk registrasi &amp; penerimaan OTP verifikasi.
@@ -1022,7 +1022,7 @@ export default function SockPuppetLab() {
                   </label>
 
                   <label className="space-y-1.5">
-                    <span className="text-gray-300 text-[11px] uppercase block">Domain Aktif (Mail.tm / Mail.gw)</span>
+                    <span className="text-gray-300 text-[11px] uppercase block">Domain Aktif (Mail.tm / GuerrillaMail)</span>
                     <select
                       value={selectedDomain}
                       onChange={(e) => setSelectedDomain(e.target.value)}

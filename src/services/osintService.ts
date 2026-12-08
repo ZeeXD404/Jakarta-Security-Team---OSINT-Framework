@@ -397,63 +397,17 @@ export const fetchPwnedRange = async (prefix5: string): Promise<PwnedRangeResult
   }
 };
 
-const MAIL_PROVIDER_PUBLIC: Record<BurnerProvider, string> = {
-  "mail.tm": "https://api.mail.tm",
-  "mail.gw": "https://api.mail.gw"
-};
-
-function resolvePublicMailBase(provider?: BurnerProvider): { provider: BurnerProvider; baseUrl: string } {
-  if (provider === "mail.gw") {
-    return { provider: "mail.gw", baseUrl: MAIL_PROVIDER_PUBLIC["mail.gw"] };
+function unwrapBurnerError(err: any, fallbackMessage: string): Error {
+  if (typeof err?.response?.data?.error === "string" && err.response.data.error.trim()) {
+    return buildNormalizedApiError(err, err.response.data.error.trim());
   }
-  return { provider: "mail.tm", baseUrl: MAIL_PROVIDER_PUBLIC["mail.tm"] };
-}
-
-function stripHtmlClient(rawHtml: unknown): string {
-  const joined = Array.isArray(rawHtml) ? rawHtml.join("\n") : typeof rawHtml === "string" ? rawHtml : "";
-  return joined
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function extractOtpClient(subject: string, text: string): string[] {
-  const matches: string[] = `${subject}\n${text}`.match(/\b\d{4,8}\b/g) || [];
-  const filtered = matches.filter((m) => !(m.length === 4 && (m.startsWith("19") || m.startsWith("20"))));
-  return Array.from(new Set(filtered)).slice(0, 6);
-}
-
-async function fetchDirectProviderDomains(provider: BurnerProvider): Promise<BurnerDomain[]> {
-  const direct = await axios.get(`${MAIL_PROVIDER_PUBLIC[provider]}/domains`, {
-    timeout: 12000,
-    headers: { Accept: "application/json" }
-  });
-  const list = direct.data?.["hydra:member"] ?? (Array.isArray(direct.data) ? direct.data : []);
-  const active = Array.isArray(list)
-    ? list
-        .filter((d: any) => d && d.domain && d.isActive !== false)
-        .map((d: any) => ({
-          id: `${provider}:${String(d.id || d.domain)}`,
-          domain: String(d.domain),
-          isActive: Boolean(d.isActive ?? true),
-          provider
-        }))
-    : [];
-  if (active.length === 0) {
-    throw new Error(`No domains from ${provider}`);
+  if (!err?.response) {
+    if (err?.code === "ECONNABORTED" || /timeout/i.test(String(err?.message || ""))) {
+      return new Error("Server burner email lambat merespons (timeout). Coba klik ulang dalam beberapa detik.");
+    }
+    return new Error("Koneksi ke server proxy burner email terputus. Periksa jaringan lalu coba lagi.");
   }
-  return active;
+  return buildNormalizedApiError(err, fallbackMessage);
 }
 
 export const getBurnerDomains = async (): Promise<BurnerDomain[]> => {
@@ -461,21 +415,13 @@ export const getBurnerDomains = async (): Promise<BurnerDomain[]> => {
     return nativeGetBurnerDomains();
   }
   try {
-    const response = await axios.get(`${getApiBaseUrl()}/api/osint/burner-mail/domains`, { timeout: 13000 });
+    const response = await axios.get(`${getApiBaseUrl()}/api/osint/burner-mail/domains`, { timeout: 15000 });
     if (Array.isArray(response.data) && response.data.length > 0) {
       return response.data;
     }
-  } catch {
-    // Fall back to direct Mail.tm / Mail.gw API race below
-  }
-
-  try {
-    return await Promise.any([
-      fetchDirectProviderDomains("mail.tm"),
-      fetchDirectProviderDomains("mail.gw")
-    ]);
-  } catch {
-    throw new Error("Server Mail.tm & Mail.gw sedang lambat atau tidak merespons. Coba klik Muat Domain lagi.");
+    throw new Error("Daftar domain burner email kosong.");
+  } catch (err: any) {
+    throw unwrapBurnerError(err, "Server layanan email sementara sedang lambat atau tidak merespons. Coba klik Muat Domain lagi.");
   }
 };
 
@@ -487,45 +433,21 @@ export const createBurnerMailbox = async (
   if (Capacitor.isNativePlatform()) {
     return nativeCreateBurnerMailbox(address, password, requestedProvider);
   }
-  const { provider, baseUrl } = resolvePublicMailBase(requestedProvider);
+  const provider: BurnerProvider =
+    requestedProvider === "mail.gw" || requestedProvider === "guerrillamail" ? requestedProvider : "mail.tm";
   try {
     const response = await axios.post(
       `${getApiBaseUrl()}/api/osint/burner-mail/create`,
       { address, password, provider },
-      { timeout: 14000 }
+      { timeout: 24000 }
     );
     if (response.data && typeof response.data === "object" && typeof response.data.token === "string") {
       return response.data;
     }
+    throw new Error("Respons pembuatan burner mailbox tidak valid.");
   } catch (err: any) {
-    const st = err?.response?.status;
-    if (st === 400 || st === 422 || st === 429) {
-      throw err;
-    }
+    throw unwrapBurnerError(err, "Gagal mengaktifkan burner mailbox.");
   }
-
-  const cleanAddr = address.trim().toLowerCase();
-  const accRes = await axios.post(
-    `${baseUrl}/accounts`,
-    { address: cleanAddr, password },
-    { timeout: 12000, headers: { "Content-Type": "application/json", Accept: "application/json" } }
-  );
-  const tokenRes = await axios.post(
-    `${baseUrl}/token`,
-    { address: cleanAddr, password },
-    { timeout: 12000, headers: { "Content-Type": "application/json", Accept: "application/json" } }
-  );
-  if (!tokenRes.data?.token) {
-    throw new Error("Mailbox dibuat tetapi gagal mendapatkan token sesi.");
-  }
-  return {
-    accountId: String(accRes.data?.id || tokenRes.data?.id || ""),
-    address: String(accRes.data?.address || cleanAddr),
-    password,
-    token: String(tokenRes.data.token),
-    provider,
-    createdAt: new Date().toISOString()
-  };
 };
 
 export const fetchBurnerMessages = async (
@@ -535,37 +457,21 @@ export const fetchBurnerMessages = async (
   if (Capacitor.isNativePlatform()) {
     return nativeFetchBurnerMessages(token, requestedProvider);
   }
-  const { provider, baseUrl } = resolvePublicMailBase(requestedProvider);
+  const provider: BurnerProvider =
+    requestedProvider === "mail.gw" || requestedProvider === "guerrillamail" ? requestedProvider : "mail.tm";
   try {
     const response = await axios.post(
       `${getApiBaseUrl()}/api/osint/burner-mail/messages`,
       { token, provider },
-      { timeout: 13000 }
+      { timeout: 15000 }
     );
     if (Array.isArray(response.data)) {
       return response.data;
     }
+    return [];
   } catch (err: any) {
-    if (err?.response?.status === 401) throw err;
+    throw unwrapBurnerError(err, "Gagal menyinkronkan kotak masuk burner email.");
   }
-
-  const direct = await axios.get(`${baseUrl}/messages?page=1`, {
-    timeout: 12000,
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
-  });
-  const list = direct.data?.["hydra:member"] ?? (Array.isArray(direct.data) ? direct.data : []);
-  return Array.isArray(list)
-    ? list.map((m: any) => ({
-        id: String(m.id || ""),
-        fromAddress: String(m.from?.address || ""),
-        fromName: String(m.from?.name || m.from?.address || "Unknown"),
-        subject: String(m.subject || "(Tanpa Subjek)"),
-        intro: String(m.intro || ""),
-        seen: Boolean(m.seen),
-        hasAttachments: Boolean(m.hasAttachments),
-        createdAt: String(m.createdAt || "")
-      }))
-    : [];
 };
 
 export const fetchBurnerMessageDetail = async (
@@ -576,38 +482,21 @@ export const fetchBurnerMessageDetail = async (
   if (Capacitor.isNativePlatform()) {
     return nativeFetchBurnerMessageDetail(token, messageId, requestedProvider);
   }
-  const { provider, baseUrl } = resolvePublicMailBase(requestedProvider);
+  const provider: BurnerProvider =
+    requestedProvider === "mail.gw" || requestedProvider === "guerrillamail" ? requestedProvider : "mail.tm";
   try {
     const response = await axios.post(
       `${getApiBaseUrl()}/api/osint/burner-mail/message/${encodeURIComponent(messageId)}`,
       { token, provider },
-      { timeout: 13000 }
+      { timeout: 15000 }
     );
     if (response.data && typeof response.data === "object" && typeof response.data.text === "string") {
       return response.data;
     }
-  } catch {
-    // fallback below
+    throw new Error("Format pesan masuk tidak valid.");
+  } catch (err: any) {
+    throw unwrapBurnerError(err, "Gagal membuka detail pesan masuk.");
   }
-
-  const direct = await axios.get(`${baseUrl}/messages/${encodeURIComponent(messageId)}`, {
-    timeout: 12000,
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
-  });
-  const m = direct.data || {};
-  const subject = String(m.subject || "(Tanpa Subjek)");
-  const plain = typeof m.text === "string" && m.text.trim() ? m.text.trim() : stripHtmlClient(m.html);
-  const toList = Array.isArray(m.to) ? m.to.map((t: any) => t?.address).filter(Boolean).join(", ") : "";
-  return {
-    id: String(m.id || messageId),
-    fromAddress: String(m.from?.address || ""),
-    fromName: String(m.from?.name || m.from?.address || "Unknown"),
-    toAddress: toList,
-    subject,
-    text: plain || "(Isi pesan kosong)",
-    createdAt: String(m.createdAt || ""),
-    detectedCodes: extractOtpClient(subject, plain)
-  };
 };
 
 export const burnMailbox = async (
@@ -618,21 +507,17 @@ export const burnMailbox = async (
   if (Capacitor.isNativePlatform()) {
     return nativeBurnMailbox(accountId, token, requestedProvider);
   }
-  const { provider, baseUrl } = resolvePublicMailBase(requestedProvider);
+  const provider: BurnerProvider =
+    requestedProvider === "mail.gw" || requestedProvider === "guerrillamail" ? requestedProvider : "mail.tm";
   try {
-    const res = await axios.post(
+    await axios.post(
       `${getApiBaseUrl()}/api/osint/burner-mail/burn`,
       { accountId, token, provider },
-      { timeout: 12000 }
+      { timeout: 14000 }
     );
-    if (res.data && typeof res.data === "object" && res.data.burned) return;
-  } catch {
-    // fallback below
+  } catch (err: any) {
+    throw unwrapBurnerError(err, "Gagal menghapus akun burner dari server email.");
   }
-  await axios.delete(`${baseUrl}/accounts/${encodeURIComponent(accountId)}`, {
-    timeout: 12000,
-    headers: { Authorization: `Bearer ${token}` }
-  });
 };
 
 export function downloadExportFile(filename: string, content: string, mimeType: string) {

@@ -1,10 +1,13 @@
 import type {
+  BloggerProfileSummary,
   EmailIntelResult,
   EmailPlatformProbe,
   GoogleCalendarEventSummary,
   GoogleGaiaIntelResult,
+  GoogleMapsContribSummary,
   InfostealerRecord,
-  PgpKeyRecord
+  PgpKeyRecord,
+  YouTubeChannelProbeSummary
 } from "../types";
 
 export const EXPANDED_DISPOSABLE_DOMAINS = new Set<string>([
@@ -331,18 +334,190 @@ export function parseHudsonRockEmailResponse(raw: any): {
   };
 }
 
+function decodeBasicHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'")
+    .replace(/\\u0026/g, "&")
+    .replace(/\\u003d/g, "=")
+    .trim();
+}
+
+export function parseGoogleMapsContribHtml(
+  html: string,
+  gaiaId: string,
+  status = 200
+): GoogleMapsContribSummary {
+  const profileUrl = `https://www.google.com/maps/contrib/${gaiaId}`;
+  if (status === 429 || status === 403 || html.includes("/sorry/index")) {
+    return { checked: true, found: false, rateLimited: true, profileUrl };
+  }
+  if (status < 200 || status >= 400 || !html) {
+    return { checked: true, found: false, profileUrl };
+  }
+
+  let name: string | null = null;
+  const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const titleTag = html.match(/<title>([^<]+)<\/title>/i)?.[1];
+  const rawTitle = decodeBasicHtmlEntities(ogTitle || titleTag || "");
+  const cleanedTitle = rawTitle
+    .replace(/^Contributions by\s+/i, "")
+    .replace(/^Kontribusi oleh\s+/i, "")
+    .replace(/\s*-\s*Google Maps$/i, "")
+    .trim();
+  if (cleanedTitle && !/^google maps$/i.test(cleanedTitle)) {
+    name = cleanedTitle;
+  }
+
+  const avatarMatch =
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["'](https:\/\/lh\d+\.googleusercontent\.com\/[^"']+)["']/i)?.[1] ||
+    html.match(/(https:\/\/lh\d+\.googleusercontent\.com\/a\/[A-Za-z0-9_=-]+)/i)?.[1] ||
+    null;
+
+  const levelMatch = html.match(/Local Guide Level\s*(\d+)/i)?.[1] || html.match(/Local Guide Tingkat\s*(\d+)/i)?.[1];
+  const reviewsRaw = html.match(/(\d[\d,\.]*)\s+(?:reviews?|ulasan)\b/i)?.[1];
+  const photosRaw = html.match(/(\d[\d,\.]*)\s+(?:photos?|foto)\b/i)?.[1];
+  const pointsRaw = html.match(/(\d[\d,\.]*)\s+(?:points?|poin)\b/i)?.[1];
+
+  const toInt = (val?: string) => {
+    if (!val) return null;
+    const n = parseInt(val.replace(/[.,]/g, ""), 10);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const reviewsCount = toInt(reviewsRaw);
+  const photosCount = toInt(photosRaw);
+  const points = toInt(pointsRaw);
+  const found = Boolean(name || avatarMatch || levelMatch || reviewsCount !== null || photosCount !== null);
+
+  return {
+    checked: true,
+    found,
+    profileUrl,
+    name,
+    avatarUrl: avatarMatch ? decodeBasicHtmlEntities(avatarMatch) : null,
+    localGuideLevel: levelMatch ? `Level ${levelMatch}` : null,
+    reviewsCount,
+    photosCount,
+    points
+  };
+}
+
+export function parseYouTubeChannelHtml(
+  html: string,
+  handleCandidate: string,
+  status = 200
+): YouTubeChannelProbeSummary {
+  if (status !== 200 || !html) {
+    return { checked: true, found: false };
+  }
+  const channelId =
+    html.match(/"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{18,30})"/)?.[1] ||
+    html.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']https:\/\/www\.youtube\.com\/channel\/(UC[A-Za-z0-9_-]+)["']/i)?.[1] ||
+    null;
+  if (!channelId) {
+    return { checked: true, found: false };
+  }
+
+  const ogTitle = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const pageTitle = html.match(/<title>([^<]+)<\/title>/i)?.[1];
+  const title = decodeBasicHtmlEntities((ogTitle || pageTitle || "").replace(/\s*-\s*YouTube$/i, "").trim()) || null;
+
+  const vanity = html.match(/"canonicalBaseUrl"\s*:\s*"(\/@[^"]+)"/)?.[1];
+  const handle = vanity ? vanity.slice(1) : handleCandidate.startsWith("@") ? handleCandidate : `@${handleCandidate}`;
+  const url = `https://www.youtube.com/${handle}`;
+
+  const ogImage = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const ytAvatar = html.match(/"url"\s*:\s*"(https:\/\/yt3\.googleusercontent\.com\/[^"]+)"/)?.[1];
+  const avatarUrl = decodeBasicHtmlEntities(ogImage || ytAvatar || "") || null;
+
+  const subText =
+    html.match(/"subscriberCountText"\s*:\s*\{\s*"simpleText"\s*:\s*"([^"]+)"/)?.[1] ||
+    html.match(/"text"\s*:\s*"([\d.,]+\s*(?:rb|jt|K|M|subscribers?|subscriber))"/i)?.[1] ||
+    null;
+
+  const ogDesc = html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1];
+  const description = ogDesc ? decodeBasicHtmlEntities(ogDesc).slice(0, 220) : null;
+
+  return {
+    checked: true,
+    found: true,
+    channelId,
+    title,
+    handle,
+    url,
+    avatarUrl,
+    subscribers: subText ? decodeBasicHtmlEntities(subText) : null,
+    description
+  };
+}
+
+export function parseBloggerProfileHtml(html: string, gaiaId: string, status = 200): BloggerProfileSummary {
+  const url = `https://www.blogger.com/profile/${gaiaId}`;
+  if (status !== 200 || !html || /Error 404/i.test(html)) {
+    return { checked: true, found: false, url };
+  }
+  const h1 = html.match(/<h1[^>]*>([^<]+)<\/h1>/i)?.[1];
+  const title = html.match(/<title>([^<]+)<\/title>/i)?.[1];
+  const rawName = decodeBasicHtmlEntities((h1 || title || "").replace(/^Blogger:\s*User Profile:\s*/i, "").trim());
+  const name = rawName && !/^(Blogger|User Profile)$/i.test(rawName) ? rawName : null;
+
+  const blogs: { title: string; url: string }[] = [];
+  const blogMatches = html.matchAll(/<a[^>]+href=["'](https?:\/\/[^"']+\.blogspot\.com[^"']*)["'][^>]*>([^<]+)<\/a>/gi);
+  const seenUrls = new Set<string>();
+  for (const m of blogMatches) {
+    const bUrl = m[1];
+    const bTitle = decodeBasicHtmlEntities(m[2]);
+    if (bUrl && bTitle && !seenUrls.has(bUrl) && blogs.length < 6) {
+      seenUrls.add(bUrl);
+      blogs.push({ title: bTitle, url: bUrl });
+    }
+  }
+
+  return {
+    checked: true,
+    found: Boolean(name || blogs.length > 0),
+    url,
+    name,
+    blogs
+  };
+}
+
 export function buildGoogleEcosystemIntel(params: {
   query: string;
   queryType: "email" | "gaia_id";
   email: string | null;
   gaiaId: string | null;
   isGoogleHosted?: boolean;
+  providerLabel?: string;
   calendarIcsText?: string | null;
+  calendarParsed?: {
+    found: boolean;
+    calendarName: string | null;
+    calendarTimezone: string | null;
+    events: GoogleCalendarEventSummary[];
+  } | null;
   gravatar?: any;
+  libravatarUrl?: string | null;
   pgpKeys?: PgpKeyRecord[];
   waybackResponses?: { label: string; targetUrl: string; data: any }[];
+  youtubeChannel?: YouTubeChannelProbeSummary | null;
+  googleMapsContrib?: GoogleMapsContribSummary | null;
+  bloggerProfile?: BloggerProfileSummary | null;
+  githubProfile?: EmailIntelResult["githubProfile"];
+  gitlabProfile?: EmailIntelResult["gitlabProfile"];
+  duolingoProfile?: EmailIntelResult["duolingoProfile"];
+  platformHits?: EmailPlatformProbe[];
+  breaches?: string[];
+  infostealerCount?: number;
 }): GoogleGaiaIntelResult {
-  const cal = params.calendarIcsText
+  const cal = params.calendarParsed
+    ? params.calendarParsed
+    : params.calendarIcsText
     ? parseGoogleCalendarIcs(params.calendarIcsText)
     : { found: false, calendarName: null, calendarTimezone: null, events: [] };
 
@@ -383,65 +558,163 @@ export function buildGoogleEcosystemIntel(params: {
     }
   }
 
-  const pivotLinks: GoogleGaiaIntelResult["pivotLinks"] = [];
-  if (detectedGaia) {
-    pivotLinks.push(
-      {
-        label: "Google Maps Contributor Profile",
-        description: `Ulasan, foto lokasi fisik, dan tempat favorit untuk GAIA ID ${detectedGaia}`,
-        url: `https://www.google.com/maps/contrib/${detectedGaia}`,
-        category: "Maps"
-      },
-      {
-        label: "Google Maps Contributor Photos",
-        description: "Galeri foto lokasi publik yang pernah diunggah ke Google Maps",
-        url: `https://www.google.com/maps/contrib/${detectedGaia}/photos`,
-        category: "Maps"
-      },
-      {
-        label: "Wayback Legacy Google+ Archive",
-        description: "Arsip profil historis Google+ berdasarkan GAIA ID numerik",
-        url: `https://web.archive.org/web/*/plus.google.com/${detectedGaia}`,
-        category: "Profile"
-      },
-      {
-        label: "Google Search Index GAIA ID",
-        description: "Cari kemunculan GAIA ID pada web terindeks, forum, dan dataset",
-        url: `https://www.google.com/search?q=${encodeURIComponent(`"${detectedGaia}"`)}`,
-        category: "Search"
-      }
-    );
+  // Synthesize primary identity profile from real verified hits (zero dorks, zero synthetic values)
+  const aliasesSet = new Set<string>();
+  const addAlias = (v?: string | null) => {
+    const clean = (v || "").trim();
+    if (clean) aliasesSet.add(clean);
+  };
+  addAlias(params.googleMapsContrib?.name);
+  addAlias(params.gravatar?.displayName);
+  addAlias(params.gravatar?.preferredUsername);
+  addAlias(params.githubProfile?.name);
+  addAlias(params.githubProfile?.login);
+  addAlias(params.gitlabProfile?.name);
+  addAlias(params.gitlabProfile?.username);
+  addAlias(params.duolingoProfile?.name);
+  addAlias(params.duolingoProfile?.username);
+  addAlias(params.youtubeChannel?.title);
+  addAlias(params.bloggerProfile?.name);
+  for (const n of pgpNames) addAlias(n);
+
+  const displayName =
+    params.googleMapsContrib?.name ||
+    params.gravatar?.displayName ||
+    params.githubProfile?.name ||
+    params.gitlabProfile?.name ||
+    params.duolingoProfile?.name ||
+    params.bloggerProfile?.name ||
+    Array.from(pgpNames)[0] ||
+    (cal.found && cal.calendarName && cal.calendarName !== params.email ? cal.calendarName : null) ||
+    params.youtubeChannel?.title ||
+    null;
+
+  const avatarUrl =
+    params.googleMapsContrib?.avatarUrl ||
+    params.gravatar?.thumbnailUrl ||
+    params.githubProfile?.avatarUrl ||
+    params.gitlabProfile?.avatarUrl ||
+    params.duolingoProfile?.avatarUrl ||
+    params.youtubeChannel?.avatarUrl ||
+    params.libravatarUrl ||
+    null;
+
+  const location = params.gravatar?.currentLocation || params.bloggerProfile?.location || null;
+  const bio = params.gravatar?.aboutMe || params.youtubeChannel?.description || params.bloggerProfile?.bio || null;
+
+  const combinedPlatformHits: EmailPlatformProbe[] = [...(params.platformHits || [])];
+  if (params.youtubeChannel?.checked && !combinedPlatformHits.some((p) => p.id === "youtube-channel")) {
+    combinedPlatformHits.unshift({
+      id: "youtube-channel",
+      platform: "YouTube Channel & Handle",
+      category: "Google",
+      status: params.youtubeChannel.found ? "found" : "not_found",
+      detail: params.youtubeChannel.found
+        ? `${params.youtubeChannel.title || params.youtubeChannel.handle} (${params.youtubeChannel.channelId})${
+            params.youtubeChannel.subscribers ? ` · ${params.youtubeChannel.subscribers}` : ""
+          }`
+        : "Tidak ada channel YouTube publik yang cocok langsung dengan local-part email",
+      url: params.youtubeChannel.url || undefined,
+      avatar: params.youtubeChannel.avatarUrl || undefined
+    });
   }
 
-  if (params.email) {
-    const encoded = encodeURIComponent(params.email);
-    const localPart = params.email.split("@")[0] || "";
-    pivotLinks.push(
-      {
-        label: "Google Calendar Public ICS Feed",
-        description: "Akses langsung umpan kalender publik (.ics) jika pengguna membuka privasi kalender",
-        url: `https://calendar.google.com/calendar/ical/${encoded}/public/basic.ics`,
-        category: "Calendar"
-      },
-      {
-        label: "Google Docs / Drive Public Leak Dork",
-        description: "Pencarian dokumen Google Docs/Sheets publik yang menyebut alamat email",
-        url: `https://www.google.com/search?q=${encodeURIComponent(`site:docs.google.com "${params.email}"`)}`,
-        category: "Search"
-      },
-      {
-        label: "YouTube Handle & Channel Search",
-        description: `Pencarian channel YouTube dengan alias "${localPart}"`,
-        url: `https://www.youtube.com/results?search_query=${encodeURIComponent(localPart)}`,
-        category: "Profile"
-      },
-      {
-        label: "Exact Email Index Dork",
-        description: "Pencarian eksak alamat email di halaman publik, pastebin, dan PDF",
-        url: `https://www.google.com/search?q=${encodeURIComponent(`"${params.email}"`)}`,
-        category: "Search"
-      }
-    );
+  if (params.googleMapsContrib?.checked && !combinedPlatformHits.some((p) => p.id === "google-maps-contrib")) {
+    combinedPlatformHits.unshift({
+      id: "google-maps-contrib",
+      platform: "Google Maps Contributor",
+      category: "Google",
+      status: params.googleMapsContrib.rateLimited
+        ? "rate_limited"
+        : params.googleMapsContrib.found
+        ? "found"
+        : "not_found",
+      detail: params.googleMapsContrib.rateLimited
+        ? "Google Maps membatasi scraping sementara (429); buka tautan profil langsung jika diperlukan"
+        : params.googleMapsContrib.found
+        ? `${params.googleMapsContrib.name || `GAIA ${detectedGaia}`}${
+            params.googleMapsContrib.localGuideLevel ? ` · ${params.googleMapsContrib.localGuideLevel}` : ""
+          }${
+            typeof params.googleMapsContrib.reviewsCount === "number"
+              ? ` · ${params.googleMapsContrib.reviewsCount} ulasan`
+              : ""
+          }`
+        : "Profil kontributor Google Maps privat atau kosong",
+      url: params.googleMapsContrib.profileUrl,
+      avatar: params.googleMapsContrib.avatarUrl || undefined
+    });
+  }
+
+  if (params.bloggerProfile?.checked && !combinedPlatformHits.some((p) => p.id === "blogger")) {
+    combinedPlatformHits.push({
+      id: "blogger",
+      platform: "Google Blogger Profile",
+      category: "Google",
+      status: params.bloggerProfile.found ? "found" : "not_found",
+      detail: params.bloggerProfile.found
+        ? `${params.bloggerProfile.name || "Profil aktif"} · ${params.bloggerProfile.blogs?.length || 0} blog`
+        : "Tidak ada profil Blogger publik untuk GAIA ID ini",
+      url: params.bloggerProfile.url
+    });
+  }
+
+  // Verified live artifact links ONLY (zero generic Google Search dorks!)
+  const pivotLinks: GoogleGaiaIntelResult["pivotLinks"] = [];
+  if (detectedGaia) {
+    pivotLinks.push({
+      label: "Google Maps Contributor Profile",
+      description: `Profil langsung kontributor Google Maps untuk GAIA ID ${detectedGaia}`,
+      url: `https://www.google.com/maps/contrib/${detectedGaia}`,
+      category: "Maps"
+    });
+  }
+  if (cal.found && params.email) {
+    pivotLinks.push({
+      label: "Google Calendar Public ICS Feed",
+      description: `Umpan kalender publik aktif (${cal.events.length} agenda)`,
+      url: `https://calendar.google.com/calendar/ical/${encodeURIComponent(params.email)}/public/basic.ics`,
+      category: "Calendar"
+    });
+  }
+  if (params.youtubeChannel?.found && params.youtubeChannel.url) {
+    pivotLinks.push({
+      label: `YouTube: ${params.youtubeChannel.title || params.youtubeChannel.handle}`,
+      description: `Channel terverifikasi (${params.youtubeChannel.channelId})`,
+      url: params.youtubeChannel.url,
+      category: "Profile"
+    });
+  }
+  if (params.gravatar?.profileUrl) {
+    pivotLinks.push({
+      label: `Gravatar: ${params.gravatar.displayName || params.gravatar.preferredUsername || "Profil"}`,
+      description: "Profil identitas Gravatar terverifikasi dari hash MD5 email",
+      url: params.gravatar.profileUrl,
+      category: "Profile"
+    });
+  }
+  if (params.githubProfile?.profileUrl) {
+    pivotLinks.push({
+      label: `GitHub: @${params.githubProfile.login}`,
+      description: "Akun & riwayat commit terverifikasi dengan alamat email ini",
+      url: params.githubProfile.profileUrl,
+      category: "Profile"
+    });
+  }
+  if (params.gitlabProfile?.profileUrl) {
+    pivotLinks.push({
+      label: `GitLab: @${params.gitlabProfile.username}`,
+      description: "Profil developer publik GitLab yang cocok dengan email",
+      url: params.gitlabProfile.profileUrl,
+      category: "Profile"
+    });
+  }
+  if (params.bloggerProfile?.found) {
+    pivotLinks.push({
+      label: `Blogger: ${params.bloggerProfile.name || detectedGaia}`,
+      description: "Profil Blogger publik terkait GAIA ID",
+      url: params.bloggerProfile.url,
+      category: "Profile"
+    });
   }
 
   return {
@@ -450,6 +723,7 @@ export function buildGoogleEcosystemIntel(params: {
     gaiaId: detectedGaia,
     email: params.email,
     isGoogleHosted: params.isGoogleHosted,
+    providerLabel: params.providerLabel,
     publicCalendarFound: cal.found,
     calendarName: cal.calendarName,
     calendarTimezone: cal.calendarTimezone,
@@ -462,6 +736,22 @@ export function buildGoogleEcosystemIntel(params: {
           profileUrl: params.gravatar.profileUrl
         }
       : null,
+    resolvedProfile:
+      displayName || avatarUrl || aliasesSet.size > 0 || location || bio
+        ? {
+            displayName,
+            avatarUrl,
+            location,
+            bio,
+            aliases: Array.from(aliasesSet)
+          }
+        : null,
+    youtubeChannel: params.youtubeChannel || null,
+    googleMapsContrib: params.googleMapsContrib || null,
+    bloggerProfile: params.bloggerProfile || null,
+    platformHits: combinedPlatformHits,
+    breaches: params.breaches || [],
+    infostealerCount: params.infostealerCount || 0,
     pgpLinkedNames: Array.from(pgpNames),
     pgpLinkedEmails: Array.from(pgpEmails),
     waybackSnapshots,

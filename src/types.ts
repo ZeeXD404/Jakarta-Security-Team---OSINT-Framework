@@ -199,12 +199,49 @@ export interface GoogleCalendarEventSummary {
   organizer?: string;
 }
 
+export interface GoogleMapsContribSummary {
+  checked: boolean;
+  found: boolean;
+  rateLimited?: boolean;
+  profileUrl: string;
+  name?: string | null;
+  avatarUrl?: string | null;
+  localGuideLevel?: string | null;
+  reviewsCount?: number | null;
+  photosCount?: number | null;
+  points?: number | null;
+  places?: string[];
+}
+
+export interface YouTubeChannelProbeSummary {
+  checked: boolean;
+  found: boolean;
+  channelId?: string | null;
+  title?: string | null;
+  handle?: string | null;
+  url?: string | null;
+  avatarUrl?: string | null;
+  subscribers?: string | null;
+  description?: string | null;
+}
+
+export interface BloggerProfileSummary {
+  checked: boolean;
+  found: boolean;
+  url: string;
+  name?: string | null;
+  location?: string | null;
+  bio?: string | null;
+  blogs?: { title: string; url: string }[];
+}
+
 export interface GoogleGaiaIntelResult {
   query: string;
   queryType: "email" | "gaia_id";
   gaiaId: string | null;
   email: string | null;
   isGoogleHosted?: boolean;
+  providerLabel?: string;
   publicCalendarFound: boolean;
   calendarName?: string | null;
   calendarTimezone?: string | null;
@@ -215,6 +252,19 @@ export interface GoogleGaiaIntelResult {
     thumbnailUrl?: string;
     profileUrl?: string;
   } | null;
+  resolvedProfile?: {
+    displayName?: string | null;
+    avatarUrl?: string | null;
+    location?: string | null;
+    bio?: string | null;
+    aliases?: string[];
+  } | null;
+  youtubeChannel?: YouTubeChannelProbeSummary | null;
+  googleMapsContrib?: GoogleMapsContribSummary | null;
+  bloggerProfile?: BloggerProfileSummary | null;
+  platformHits?: EmailPlatformProbe[];
+  breaches?: string[];
+  infostealerCount?: number;
   pgpLinkedNames: string[];
   pgpLinkedEmails: string[];
   waybackSnapshots: {
@@ -648,7 +698,7 @@ export interface PwnedRangeResult {
   rangeText: string;
 }
 
-export type BurnerProvider = "mail.tm" | "mail.gw";
+export type BurnerProvider = "mail.tm" | "mail.gw" | "guerrillamail";
 
 export interface BurnerDomain {
   id: string;

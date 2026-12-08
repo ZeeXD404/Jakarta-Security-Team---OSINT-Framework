@@ -20,8 +20,18 @@ import {
   ChevronRight,
   PanelLeftClose,
   PanelLeftOpen,
-  ArrowLeft
+  ArrowLeft,
+  MessageSquare,
+  Ban,
+  LogOut
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, signOutAccount } from './services/firebaseClient';
+import {
+  BannedUserRecord,
+  isVerifiedOwnerDaoUser,
+  subscribeMyBanStatus
+} from './services/communityService';
 import { tacticalAudio } from './utils/tacticalAudio';
 import UsernameSearch from './components/UsernameSearch';
 import IPSearch from './components/IPSearch';
@@ -45,6 +55,7 @@ import IntelWorkspace from './components/IntelWorkspace';
 import DeepProbers from './components/DeepProbers';
 import BatchEnrichment from './components/BatchEnrichment';
 import ForensicReportGenerator from './components/ForensicReportGenerator';
+import CommunityHub from './components/CommunityHub';
 import OsintFrameworkTree, { FrameworkExplorerSidebar } from './components/OsintFrameworkTree';
 import ErrorBoundary from './components/ErrorBoundary';
 import {
@@ -68,6 +79,8 @@ export default function App() {
   const [booting, setBooting] = useState(true);
   const [bootReady, setBootReady] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [isRoomChatOpen, setIsRoomChatOpen] = useState(false);
+  const [appBanRecord, setAppBanRecord] = useState<BannedUserRecord | null>(null);
 
   const openWorkspace = (subTab: WorkspaceSubTab = 'graph') => {
     setWorkspaceSubTab(subTab);
@@ -117,6 +130,27 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let unsubBan: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubBan) {
+        unsubBan();
+        unsubBan = null;
+      }
+      if (!user || isVerifiedOwnerDaoUser(user)) {
+        setAppBanRecord(null);
+        return;
+      }
+      unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
+        setAppBanRecord(ban);
+      });
+    });
+    return () => {
+      unsubAuth();
+      if (unsubBan) unsubBan();
+    };
+  }, []);
+
   const activeSubTab: FrameworkTargetSubTab | undefined =
     activeTab === 'workspace'
       ? workspaceSubTab
@@ -128,6 +162,37 @@ export default function App() {
     if (activeTab === 'framework') return [];
     return findTreePathForTarget(activeTab, activeSubTab);
   }, [activeTab, activeSubTab]);
+
+  if (appBanRecord) {
+    return (
+      <div className="fixed inset-0 bg-cyber-bg flex items-center justify-center p-6 z-50">
+        <div className="w-full max-w-md bg-black border border-cyber-red/60 p-6 sm:p-8 text-center space-y-5 shadow-[0_0_40px_rgba(239,68,68,0.25)]">
+          <div className="w-14 h-14 mx-auto rounded-full bg-cyber-red/15 border border-cyber-red flex items-center justify-center text-cyber-red">
+            <Ban className="size-7" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-mono text-lg sm:text-xl font-bold tracking-wider uppercase text-white">
+              AKSES APK JST DIBLOKIR
+            </h1>
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Akun <strong className="text-white">{appBanRecord.username}</strong> telah di-banned dari aplikasi JST-OSINT, Room Chat, dan Marketplace oleh Admin.
+            </p>
+            <div className="p-3 bg-cyber-red/10 border border-cyber-red/30 text-xs font-mono text-red-300 break-words">
+              ALASAN: {appBanRecord.reason}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void signOutAccount()}
+            className="w-full min-h-[44px] px-5 py-2.5 bg-cyber-red hover:bg-white text-black font-mono font-bold text-xs uppercase tracking-widest flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <LogOut className="size-4" />
+            <span>Keluar Akun Google</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (booting) {
     return (
@@ -208,18 +273,18 @@ export default function App() {
     <div className="min-h-screen bg-cyber-bg flex flex-col selection:bg-cyber-red selection:text-white">
       {/* Header */}
       <header className="border-b border-cyber-border bg-black/95 backdrop-blur-xl sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-20 flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-20 flex items-center justify-between gap-2 sm:gap-4">
           <button
             type="button"
             onClick={() => {
               setActiveTab('framework');
               setIsMenuOpen(false);
             }}
-            className="flex items-center gap-3 sm:gap-4 shrink-0 cursor-pointer text-left"
+            className="flex items-center gap-2 sm:gap-4 shrink-0 cursor-pointer text-left"
           >
             <div className="relative group">
               <div className="absolute -inset-2 bg-cyber-red/20 rounded-full blur-xl group-hover:bg-cyber-red/40 transition-all duration-700" />
-              <div className="size-11 sm:size-12 bg-black border border-cyber-red/30 rounded-full overflow-hidden flex items-center justify-center relative">
+              <div className="size-10 sm:size-12 bg-black border border-cyber-red/30 rounded-full overflow-hidden flex items-center justify-center relative">
                 <img
                   src="https://i.pinimg.com/736x/3e/e8/65/3ee8658d8afa81d9048a46e2771fb9fc.jpg"
                   alt="Garuda"
@@ -232,7 +297,7 @@ export default function App() {
                 />
               </div>
             </div>
-            <h1 className="text-xl sm:text-2xl font-sans font-bold uppercase tracking-[0.2em] sm:tracking-[0.25em] text-white">
+            <h1 className="text-lg sm:text-2xl font-sans font-bold uppercase tracking-[0.12em] sm:tracking-[0.25em] text-white">
               JS<span className="text-cyber-red">TEAM</span>
             </h1>
           </button>
@@ -309,6 +374,21 @@ export default function App() {
                   <span className="hidden sm:inline">BGM OFF</span>
                 </>
               )}
+            </button>
+
+            {/* Room Chat Button beside Voice BGM & 3-line Menu */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsMenuOpen(false);
+                setIsRoomChatOpen(true);
+              }}
+              aria-label="Buka Room Chat"
+              title="Buka JST Room Chat"
+              className="min-h-[40px] px-2.5 sm:px-3 py-2 text-[11px] font-mono tracking-wide sm:tracking-wider uppercase transition-all duration-200 flex items-center gap-1.5 border border-cyber-border hover:border-cyber-red bg-black/70 text-white hover:text-cyber-red cursor-pointer rounded-sm shrink-0"
+            >
+              <MessageSquare className="size-4 text-cyber-red shrink-0" />
+              <span className="whitespace-nowrap">Room Chat</span>
             </button>
 
             <div className="flex items-center lg:hidden">
@@ -483,6 +563,15 @@ export default function App() {
           </p>
         </div>
       </footer>
+
+      {isRoomChatOpen && (
+        <ErrorBoundary
+          moduleName="Room Chat"
+          onResetToHome={() => setIsRoomChatOpen(false)}
+        >
+          <CommunityHub onClose={() => setIsRoomChatOpen(false)} />
+        </ErrorBoundary>
+      )}
     </div>
   );
 }

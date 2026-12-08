@@ -1,0 +1,443 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account metadata including verified email and RBAC role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt", "updatedAt"]
+    },
+    "AdminSentinel": {
+      "title": "AdminSentinel",
+      "description": "Trusted RBAC sentinel document marking verified DAO SURGAWI administrators.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedAt"]
+    },
+    "BannedUser": {
+      "title": "BannedUser",
+      "description": "Admin moderation registry of banned accounts blocked from accessing JST services.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "bannedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "bannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "reason", "bannedByUid", "bannedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public cultivation and Discord Nameplate profile containing display name, roles, activity, avatar, banner, frame, and EXP.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "bio": { "type": "string", "minLength": 0, "maxLength": 180 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 28000 },
+        "bannerUrl": { "type": "string", "minLength": 0, "maxLength": 65000 },
+        "equippedFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "unlockedFrames": { "type": "array" },
+        "activityType": { "type": "string", "enum": ["none", "listen", "game"] },
+        "activityTitle": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "activitySubtitle": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "activityExtra": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "roles": { "type": "array" },
+        "exp": { "type": "integer" },
+        "messageCount": { "type": "integer" },
+        "isDaoSovereign": { "type": "boolean" },
+        "lastExpAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "bio",
+        "avatarUrl",
+        "bannerUrl",
+        "equippedFrame",
+        "unlockedFrames",
+        "exp",
+        "messageCount",
+        "isDaoSovereign",
+        "lastExpAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicChatMessage": {
+      "title": "PublicChatMessage",
+      "description": "Real-time message in the public chat room (bounded client query to latest 50).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "senderLevel": { "type": "integer" },
+        "senderRealm": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "isDaoSovereign": { "type": "boolean" },
+        "messageType": { "type": "string", "enum": ["text", "image", "sticker"] },
+        "text": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "imageUrl": { "type": "string", "minLength": 0, "maxLength": 140000 },
+        "stickerId": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "replyToName": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "replyToSnippet": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "senderUid",
+        "senderName",
+        "senderFrame",
+        "senderLevel",
+        "senderRealm",
+        "isDaoSovereign",
+        "messageType",
+        "text",
+        "imageUrl",
+        "stickerId",
+        "replyToName",
+        "replyToSnippet",
+        "createdAt"
+      ]
+    },
+    "ChatGroup": {
+      "title": "ChatGroup",
+      "description": "Group chat and 5-slot WebRTC call room metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "inviteCodeHash": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "activeCallUids": { "type": "array" },
+        "activeCallHeartbeats": { "type": "object" },
+        "memberCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "description",
+        "ownerUid",
+        "visibility",
+        "inviteCodeHash",
+        "activeCallUids",
+        "activeCallHeartbeats",
+        "memberCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Group membership record granting access to group messages and 5-way call slots.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "role": { "type": "string", "enum": ["owner", "member"] },
+        "inviteCodeProof": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "inviteCodeProof", "joinedAt"]
+    },
+    "GroupChatMessage": {
+      "title": "GroupChatMessage",
+      "description": "Real-time message inside a chat group (bounded to latest 50).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "groupId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "senderFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "senderLevel": { "type": "integer" },
+        "senderRealm": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "isDaoSovereign": { "type": "boolean" },
+        "messageType": { "type": "string", "enum": ["text", "image", "sticker"] },
+        "text": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "imageUrl": { "type": "string", "minLength": 0, "maxLength": 140000 },
+        "stickerId": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "replyToName": { "type": "string", "minLength": 0, "maxLength": 32 },
+        "replyToSnippet": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "senderUid",
+        "senderName",
+        "senderFrame",
+        "senderLevel",
+        "senderRealm",
+        "isDaoSovereign",
+        "messageType",
+        "text",
+        "imageUrl",
+        "stickerId",
+        "replyToName",
+        "replyToSnippet",
+        "createdAt"
+      ]
+    },
+    "CallParticipant": {
+      "title": "CallParticipant",
+      "description": "Active WebRTC voice/video participant inside a group call (strictly max 5).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 28000 },
+        "equippedFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "level": { "type": "integer" },
+        "isDaoSovereign": { "type": "boolean" },
+        "audioEnabled": { "type": "boolean" },
+        "videoEnabled": { "type": "boolean" },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "avatarUrl",
+        "equippedFrame",
+        "level",
+        "isDaoSovereign",
+        "audioEnabled",
+        "videoEnabled",
+        "joinedAt",
+        "lastSeenAt"
+      ]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "Targeted WebRTC SDP or ICE signaling payload between two group call peers.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "toUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "minLength": 2, "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "type", "payload", "createdAt"]
+    },
+    "FrameOrder": {
+      "title": "FrameOrder",
+      "description": "QRIS Rp 15.000 purchase order for unlocking a luxury animated profile frame.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "frameId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "frameName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "amountIdr": { "type": "integer" },
+        "paymentCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "payerAccountName": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "txReference": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "buyerUid",
+        "buyerName",
+        "frameId",
+        "frameName",
+        "amountIdr",
+        "paymentCode",
+        "payerAccountName",
+        "txReference",
+        "status",
+        "adminNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarketplaceItem": {
+      "title": "MarketplaceItem",
+      "description": "User-listed item or service for sale on the JST online marketplace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "sellerFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "sellerLevel": { "type": "integer" },
+        "sellerIsDao": { "type": "boolean" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 5, "maxLength": 800 },
+        "category": {
+          "type": "string",
+          "enum": ["Elektronik", "Digital & Akun", "Jasa & Freelance", "Fashion", "Hobi & Koleksi", "Lainnya"]
+        },
+        "condition": { "type": "string", "enum": ["Baru", "Bekas"] },
+        "priceIdr": { "type": "integer" },
+        "imageUrl": { "type": "string", "minLength": 0, "maxLength": 125000 },
+        "contactInfo": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["available", "sold"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "sellerUid",
+        "sellerName",
+        "sellerFrame",
+        "sellerLevel",
+        "sellerIsDao",
+        "title",
+        "description",
+        "category",
+        "condition",
+        "priceIdr",
+        "imageUrl",
+        "contactInfo",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarketplaceOrder": {
+      "title": "MarketplaceOrder",
+      "description": "Buyer purchase request/order placed for a marketplace listing.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "itemTitle": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "sellerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "buyerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "buyerName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "buyerContact": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "shippingNote": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "quantity": { "type": "integer" },
+        "totalIdr": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "itemId",
+        "itemTitle",
+        "sellerUid",
+        "sellerName",
+        "buyerUid",
+        "buyerName",
+        "buyerContact",
+        "shippingNote",
+        "quantity",
+        "totalIdr",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account metadata with PII isolation."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminSentinel" },
+      "description": "Admin authorization registry."
+    },
+    "/banned_users/{userId}": {
+      "schema": { "$ref": "#/entities/BannedUser" },
+      "description": "Banned accounts blocked across the JST application."
+    },
+    "/profiles/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public cultivation & Discord Nameplate profiles, frames, banners, and EXP progression."
+    },
+    "/public_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/PublicChatMessage" },
+      "description": "Global public chat room feed (latest 50 messages)."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ChatGroup" },
+      "description": "Chat groups with active call slot tracking (max 5 participants)."
+    },
+    "/groups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Membership registry for each chat group."
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupChatMessage" },
+      "description": "Messages within a specific chat group (latest 50)."
+    },
+    "/groups/{groupId}/call_participants/{participantId}": {
+      "schema": { "$ref": "#/entities/CallParticipant" },
+      "description": "Active voice/video participants in a group call (max 5)."
+    },
+    "/groups/{groupId}/call_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "Peer-to-peer WebRTC signaling messages for active group calls."
+    },
+    "/frame_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/FrameOrder" },
+      "description": "QRIS payment submissions for animated profile frames."
+    },
+    "/marketplace_items/{itemId}": {
+      "schema": { "$ref": "#/entities/MarketplaceItem" },
+      "description": "User product and service listings on the JST online marketplace."
+    },
+    "/marketplace_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/MarketplaceOrder" },
+      "description": "Purchase orders placed between buyers and sellers on the JST marketplace."
+    }
+  }
+}

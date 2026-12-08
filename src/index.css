@@ -152,3 +152,110 @@
     transform: scale(0.99);
   }
 }
+
+@keyframes jst-orbit-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes jst-orbit-ccw {
+  from { transform: rotate(360deg); }
+  to { transform: rotate(0deg); }
+}
+
+@keyframes jst-aura-pulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes jst-spark-float {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translateY(0px) scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1.2);
+  }
+}
+
+.jst-spin-slow {
+  animation: jst-orbit-cw 11s linear infinite;
+  will-change: transform;
+}
+
+.jst-spin-medium {
+  animation: jst-orbit-cw 6.5s linear infinite;
+  will-change: transform;
+}
+
+.jst-spin-ccw {
+  animation: jst-orbit-ccw 8.5s linear infinite;
+  will-change: transform;
+}
+
+.jst-aura-breathe {
+  animation: jst-aura-pulse 2.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.jst-spark-bob {
+  animation: jst-spark-float 2.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jst-spin-slow,
+  .jst-spin-medium,
+  .jst-spin-ccw,
+  .jst-aura-breathe,
+  .jst-spark-bob {
+    animation: none !important;
+  }
+}
+
+/* Clean WhatsApp + Discord Hybrid Light Surface for JST Room Chat */
+.jst-room-surface {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  background-color: #ffffff;
+  color: #111827;
+}
+
+.jst-room-surface h1,
+.jst-room-surface h2,
+.jst-room-surface h3,
+.jst-room-surface h4 {
+  color: inherit;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* SillyTavern-AvatarDecorations-CSS overlay positioning rules */
+.jst-dc-avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.jst-dc-decoration-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 10;
+  transform: scale(1.04);
+  transform-origin: center center;
+}
+
+

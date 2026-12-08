@@ -1,6 +1,6 @@
 import * as acorn from "acorn";
 import crypto from "crypto";
-import { minify as terserMinify } from "terser";
+import { transform as esbuildTransform } from "esbuild";
 import type { Plugin } from "vite";
 
 interface TextSpan {
@@ -258,11 +258,12 @@ async function obfuscateChunk(code: string): Promise<string> {
   });
 
   if (uniqueStrings.length === 0) {
-    const minOnly = await terserMinify(code, {
-      module: true,
-      compress: { passes: 2, drop_debugger: true, pure_funcs: ["console.log", "console.debug", "console.info"] },
-      mangle: { toplevel: true, safari10: true },
-      format: { comments: false }
+    const minOnly = await esbuildTransform(code, {
+      loader: "js",
+      minify: true,
+      legalComments: "none",
+      drop: ["debugger"],
+      pure: ["console.log", "console.debug", "console.info"]
     });
     return minOnly.code || code;
   }
@@ -359,23 +360,15 @@ async function obfuscateChunk(code: string): Promise<string> {
   const withPreamble =
     transformedBody.slice(0, insertAt) + preamble + transformedBody.slice(insertAt);
 
-  const terserOut = await terserMinify(withPreamble, {
-    module: true,
-    compress: {
-      passes: 2,
-      drop_debugger: true,
-      pure_funcs: ["console.log", "console.debug", "console.info"]
-    },
-    mangle: {
-      toplevel: true,
-      safari10: true
-    },
-    format: {
-      comments: false
-    }
+  const minOut = await esbuildTransform(withPreamble, {
+    loader: "js",
+    minify: true,
+    legalComments: "none",
+    drop: ["debugger"],
+    pure: ["console.log", "console.debug", "console.info"]
   });
 
-  const resultCode = terserOut.code || withPreamble;
+  const resultCode = minOut.code || withPreamble;
   acorn.parse(resultCode, { ecmaVersion: "latest", sourceType: "module" });
   return resultCode;
 }
@@ -391,6 +384,15 @@ export function jstObfuscatorPlugin(): Plugin {
     async renderChunk(code, chunk) {
       if (!isBuild) return null;
       if (!chunk.fileName.endsWith(".js")) return null;
+      if (chunk.fileName.includes("vendor-")) {
+        const minVendor = await esbuildTransform(code, {
+          loader: "js",
+          minify: true,
+          legalComments: "none",
+          drop: ["debugger"]
+        });
+        return { code: minVendor.code || code, map: null };
+      }
       const obfuscated = await obfuscateChunk(code);
       return { code: obfuscated, map: null };
     }
