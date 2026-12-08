@@ -25,6 +25,7 @@ import {
   FrameOrderRecord,
   PublicProfile,
   createQrisFrameOrder,
+  formatFriendlyError,
   reviewQrisFrameOrder,
   subscribeAllFrameOrdersAdmin,
   subscribeMyFrameOrders,
@@ -34,6 +35,7 @@ import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 
 interface FrameStoreQrisPanelProps {
   myProfile: PublicProfile;
+  isVerifiedAdmin?: boolean;
   preselectedFrameId?: PaidFrameId | null;
   onClearPreselected?: () => void;
 }
@@ -44,6 +46,7 @@ function formatRupiah(amount: number): string {
 
 export default function FrameStoreQrisPanel({
   myProfile,
+  isVerifiedAdmin = false,
   preselectedFrameId,
   onClearPreselected
 }: FrameStoreQrisPanelProps) {
@@ -86,10 +89,13 @@ export default function FrameStoreQrisPanel({
   }, [myProfile.uid]);
 
   useEffect(() => {
-    if (!myProfile.isDaoSovereign) return;
+    if (!isVerifiedAdmin) {
+      setAdminOrders([]);
+      return;
+    }
     const unsub = subscribeAllFrameOrdersAdmin(setAdminOrders);
     return () => unsub();
-  }, [myProfile.isDaoSovereign]);
+  }, [isVerifiedAdmin]);
 
   const filteredFrames = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -111,23 +117,38 @@ export default function FrameStoreQrisPanel({
     setActionError(null);
     setEquippingId(frameId);
     try {
-      await updateMyCosmeticProfile(myProfile.uid, myProfile, {
-        username: myProfile.username,
-        bio: myProfile.bio,
-        avatarUrl: myProfile.avatarUrl,
-        bannerUrl: myProfile.bannerUrl,
-        equippedFrame: frameId
-      });
+      await updateMyCosmeticProfile(
+        myProfile.uid,
+        myProfile,
+        {
+          username: myProfile.username,
+          bio: myProfile.bio,
+          avatarUrl: myProfile.avatarUrl,
+          bannerUrl: myProfile.bannerUrl,
+          equippedFrame: frameId
+        },
+        isVerifiedAdmin
+      );
     } catch (err: any) {
-      setActionError(err?.message || 'Gagal memasang bingkai.');
+      setActionError(formatFriendlyError(err, 'Gagal memasang bingkai.'));
     } finally {
       setEquippingId(null);
     }
   };
 
+  const existingPendingForCheckout = checkoutFrame
+    ? myOrders.find((o) => o.frameId === checkoutFrame.id && o.status === 'pending') || null
+    : null;
+
   const handleSubmitQrisOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!checkoutFrame) return;
+    if (existingPendingForCheckout) {
+      setActionError(
+        `Pesanan bingkai ini (${existingPendingForCheckout.paymentCode}) masih menunggu verifikasi admin.`
+      );
+      return;
+    }
     setActionError(null);
     setSubmitting(true);
     try {
@@ -141,7 +162,7 @@ export default function FrameStoreQrisPanel({
       setPayerAccountName('');
       setTxReference('');
     } catch (err: any) {
-      setActionError(err?.message || 'Gagal mengirim konfirmasi pembayaran QRIS.');
+      setActionError(formatFriendlyError(err, 'Gagal mengirim konfirmasi pembayaran QRIS.'));
     } finally {
       setSubmitting(false);
     }
@@ -157,7 +178,7 @@ export default function FrameStoreQrisPanel({
         adminNote: adminNotesByOrder[order.id]
       });
     } catch (err: any) {
-      setActionError(err?.message || 'Gagal memproses verifikasi pesanan QRIS.');
+      setActionError(formatFriendlyError(err, 'Gagal memproses verifikasi pesanan QRIS.'));
     } finally {
       setReviewingOrderId(null);
     }
@@ -264,18 +285,35 @@ export default function FrameStoreQrisPanel({
               </div>
             )}
 
-            {lastCreatedOrder ? (
+            {lastCreatedOrder || existingPendingForCheckout ? (
               <div className="border border-emerald-200 bg-emerald-50 p-4 rounded-xl space-y-2.5">
                 <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
-                  <CheckCircle2 className="size-5 shrink-0" />
-                  <span>Konfirmasi Pembayaran QRIS Terkirim</span>
+                  {lastCreatedOrder ? (
+                    <CheckCircle2 className="size-5 shrink-0" />
+                  ) : (
+                    <Clock className="size-5 shrink-0 text-amber-600" />
+                  )}
+                  <span>
+                    {lastCreatedOrder
+                      ? 'Konfirmasi Pembayaran QRIS Terkirim'
+                      : 'Pesanan Sedang Menunggu Verifikasi'}
+                  </span>
                 </div>
                 <div className="text-xs text-gray-700 space-y-1">
                   <p>
-                    Kode Pesanan: <strong className="text-gray-900">{lastCreatedOrder.paymentCode}</strong>
+                    Kode Pesanan:{' '}
+                    <strong className="text-gray-900">
+                      {(lastCreatedOrder || existingPendingForCheckout)!.paymentCode}
+                    </strong>
                   </p>
-                  <p>Bingkai: {lastCreatedOrder.frameName}</p>
-                  <p>Nominal: {formatRupiah(lastCreatedOrder.amountIdr)}</p>
+                  <p>Bingkai: {(lastCreatedOrder || existingPendingForCheckout)!.frameName}</p>
+                  <p>
+                    Nominal:{' '}
+                    {formatRupiah((lastCreatedOrder || existingPendingForCheckout)!.amountIdr)}
+                  </p>
+                  <p>
+                    Pengirim: {(lastCreatedOrder || existingPendingForCheckout)!.payerAccountName}
+                  </p>
                   <p className="text-gray-600 pt-1">
                     Pesanan Anda menunggu verifikasi admin DAO SURGAWI. Setelah disetujui, bingkai langsung aktif di profil Anda.
                   </p>
@@ -398,7 +436,7 @@ export default function FrameStoreQrisPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {filteredFrames.map((frame) => {
             const isUnlocked =
-              myProfile.isDaoSovereign || myProfile.unlockedFrames.includes(frame.id);
+              isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
             const isEquipped = myProfile.equippedFrame === frame.id;
             const pendingOrder = myOrders.find(
               (o) => o.frameId === frame.id && o.status === 'pending'
@@ -517,7 +555,7 @@ export default function FrameStoreQrisPanel({
       )}
 
       {/* Owner DAO SURGAWI QRIS Verification Panel */}
-      {myProfile.isDaoSovereign && (
+      {isVerifiedAdmin && (
         <div className="border border-amber-300 bg-amber-50/40 rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2 border-b border-amber-200 pb-3">
             <ShieldCheck className="size-5 text-amber-600" />

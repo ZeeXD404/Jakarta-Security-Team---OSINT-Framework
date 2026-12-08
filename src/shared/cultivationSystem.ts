@@ -225,6 +225,18 @@ export function getExpRequiredForStep(level: number): number {
   return 50 + Math.floor(25 * Math.pow(safeLevel, 1.35));
 }
 
+/**
+ * Total cumulative EXP required to reach a target level (1..100).
+ */
+export function getTotalExpForLevel(targetLevel: number): number {
+  const safeTarget = Math.max(1, Math.min(100, Math.floor(targetLevel)));
+  let total = 0;
+  for (let lvl = 1; lvl < safeTarget; lvl += 1) {
+    total += getExpRequiredForStep(lvl);
+  }
+  return total;
+}
+
 export function getRealmForLevel(level: number, isDaoSovereign = false): {
   realmName: string;
   realmBadgeHex: string;
@@ -331,6 +343,7 @@ export const CULTIVATION_REALMS_OVERVIEW = [
   { range: 'Lv. 60 – 80', name: 'Alam Saint & Saint King', color: '#f472b6' },
   { range: 'Lv. 81 – 90', name: 'Immortal King', color: '#fb923c' },
   { range: 'Lv. 91 – 95', name: 'HALF STEP IMMORTAL EMPEROR', color: '#f97316' },
+  { range: 'Lv. 96', name: 'Puncak Half Step Immortal Emperor', color: '#ef4444' },
   { range: 'Lv. 97 – 100', name: 'IMMORTAL EMPEROR VENERABLE', color: '#dc2626' },
   { range: 'Lv. 99999', name: 'DAO SURGAWI (Eksklusif)', color: '#fde047' }
 ];

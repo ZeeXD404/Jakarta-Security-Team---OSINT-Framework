@@ -55,7 +55,7 @@ service cloud.firestore {
         url.size() <= maxLen &&
         (
           url == '' ||
-          url.matches('^https://.*') ||
+          url.matches('^https://[^\\s"<>\\\\]+$') ||
           url.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
         );
     }
@@ -378,7 +378,8 @@ service cloud.firestore {
         isValidAdminSentinel(incoming()) &&
         incoming().grantedAt == request.time &&
         ((isBootstrappedOwner() && isOwner(userId)) || isAdmin());
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
     // Banned Users Registry (Admin-managed, globally blocks app access)

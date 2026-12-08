@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Crown, Disc3, Gamepad2 } from 'lucide-react';
 import { calculateCultivationProgress } from '../../shared/cultivationSystem';
+import { getNameplateFallbackGradient, getNameplateItem } from '../../shared/discordNameplatesSystem';
 import { PublicProfile, sanitizeSafeMediaUrl } from '../../services/communityService';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 
@@ -43,8 +44,6 @@ function formatMemberSince(ms: number): string {
     return 'Recently';
   }
 }
-
-import { getNameplateItem } from '../../shared/discordNameplatesSystem';
 
 interface DiscordNameplateCardProps {
   profile: PublicProfile;
@@ -98,7 +97,23 @@ export default function DiscordNameplateCard({
   const activityExtra = overrideActivityExtra ?? profile.activityExtra ?? '';
   const customRoles = parseRoleTags(overrideRoles ?? profile.roles);
 
+  const [bannerFailed, setBannerFailed] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  useEffect(() => {
+    setBannerFailed(false);
+  }, [safeBanner]);
+
+  useEffect(() => {
+    setPosterFailed(false);
+    setVideoFailed(false);
+  }, [nameplateItem?.id]);
+
   const progress = calculateCultivationProgress(profile.exp, profile.isDaoSovereign);
+  const fallbackNameplateGradient = nameplateItem
+    ? getNameplateFallbackGradient(nameplateItem.id, nameplateItem.category)
+    : undefined;
 
   return (
     <div
@@ -106,21 +121,23 @@ export default function DiscordNameplateCard({
     >
       {/* Cover Banner (Discord Nameplate .cover) */}
       <div
-        className="w-full h-[108px] bg-[#1e1f22] relative"
-        style={
-          safeBanner
-            ? {
-                backgroundImage: `url("${safeBanner}")`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center'
-              }
-            : {
-                background: profile.isDaoSovereign
-                  ? 'linear-gradient(135deg, #f59e0b 0%, #dc2626 55%, #111214 100%)'
-                  : 'linear-gradient(135deg, #4f46e5 0%, #2563eb 55%, #111214 100%)'
-              }
-        }
-      />
+        className="w-full h-[108px] bg-[#1e1f22] relative overflow-hidden"
+        style={{
+          background: profile.isDaoSovereign
+            ? 'linear-gradient(135deg, #f59e0b 0%, #dc2626 55%, #111214 100%)'
+            : 'linear-gradient(135deg, #4f46e5 0%, #2563eb 55%, #111214 100%)'
+        }}
+      >
+        {safeBanner && !bannerFailed && (
+          <img
+            src={safeBanner}
+            alt=""
+            referrerPolicy="no-referrer"
+            onError={() => setBannerFailed(true)}
+            className="w-full h-full object-cover pointer-events-none select-none"
+          />
+        )}
+      </div>
 
       {/* Overlapping Avatar on Top-Left */}
       <div className="px-5 relative">
@@ -138,24 +155,31 @@ export default function DiscordNameplateCard({
       {/* Official Discord Shop Nameplate Banner (Animated 448x84 WebM Header) */}
       {nameplateItem ? (
         <div className="relative mx-4 mt-2 rounded-[12px] overflow-hidden border border-white/10 shadow-md">
-          <div className="relative w-full h-[72px] sm:h-[80px] bg-[#16171a] flex items-center px-4 overflow-hidden">
-            {nameplateItem.posterUrl && (
+          <div
+            className="relative w-full h-[72px] sm:h-[80px] bg-[#16171a] flex items-center px-4 overflow-hidden"
+            style={fallbackNameplateGradient ? { background: fallbackNameplateGradient } : undefined}
+          >
+            {nameplateItem.posterUrl && !posterFailed && (
               <img
                 src={nameplateItem.posterUrl}
                 alt=""
+                onError={() => setPosterFailed(true)}
                 className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
               />
             )}
-            <video
-              key={nameplateItem.assetUrl}
-              src={nameplateItem.assetUrl}
-              poster={nameplateItem.posterUrl}
-              autoPlay
-              loop
-              muted
-              playsInline
-              className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
-            />
+            {!videoFailed && (
+              <video
+                key={nameplateItem.assetUrl}
+                src={nameplateItem.assetUrl}
+                poster={!posterFailed ? nameplateItem.posterUrl : undefined}
+                autoPlay
+                loop
+                muted
+                playsInline
+                onError={() => setVideoFailed(true)}
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none select-none"
+              />
+            )}
             {/* Subtle dark gradient overlay for text readability */}
             <div className="absolute inset-0 bg-gradient-to-r from-black/65 via-black/40 to-black/25 pointer-events-none" />
 

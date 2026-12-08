@@ -25,6 +25,7 @@ import {
   createMarketplaceItem,
   createMarketplaceOrder,
   deleteMarketplaceItem,
+  formatFriendlyError,
   sanitizeSafeMediaUrl,
   subscribeMarketplaceItems,
   subscribeMyMarketplaceOrders,
@@ -35,6 +36,7 @@ import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 
 interface MarketplacePanelProps {
   myProfile: PublicProfile;
+  isVerifiedAdmin?: boolean;
   onInspectSeller?: (uid: string) => void;
 }
 
@@ -59,6 +61,7 @@ function formatDateTime(ms: number): string {
 
 export default function MarketplacePanel({
   myProfile,
+  isVerifiedAdmin = false,
   onInspectSeller
 }: MarketplacePanelProps) {
   const [subTab, setSubTab] = useState<MarketSubTab>('browse');
@@ -90,6 +93,7 @@ export default function MarketplacePanel({
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -143,9 +147,9 @@ export default function MarketplacePanel({
     e.preventDefault();
     setFormError(null);
     setFormSuccess(null);
-    const parsedPrice = Number(priceInput.replace(/[^\d]/g, ''));
-    if (!Number.isFinite(parsedPrice) || parsedPrice < 1000) {
-      setFormError('Masukkan harga minimal Rp 1.000.');
+    const parsedPrice = Math.floor(Number(priceInput));
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 1000 || parsedPrice > 1000000000) {
+      setFormError('Masukkan harga antara Rp 1.000 hingga Rp 1.000.000.000.');
       return;
     }
 
@@ -159,7 +163,8 @@ export default function MarketplacePanel({
         condition,
         priceIdr: parsedPrice,
         imageUrl,
-        contactInfo
+        contactInfo,
+        isVerifiedAdmin
       });
       setTitle('');
       setDescription('');
@@ -169,7 +174,7 @@ export default function MarketplacePanel({
       setFormSuccess('Barang berhasil diposting ke Marketplace JST!');
       setSubTab('browse');
     } catch (err: any) {
-      setFormError(err?.message || 'Gagal memposting barang.');
+      setFormError(formatFriendlyError(err, 'Gagal memposting barang.'));
     } finally {
       setCreatingItem(false);
     }
@@ -182,19 +187,24 @@ export default function MarketplacePanel({
       const nextStatus = item.status === 'available' ? 'sold' : 'available';
       await updateMarketplaceItemStatus(item.id, nextStatus);
     } catch (err: any) {
-      setGlobalError(err?.message || 'Gagal memperbarui status barang.');
+      setGlobalError(formatFriendlyError(err, 'Gagal memperbarui status barang.'));
     } finally {
       setBusyActionId(null);
     }
   };
 
   const handleDeleteListing = async (itemId: string) => {
+    if (confirmDeleteId !== itemId) {
+      setConfirmDeleteId(itemId);
+      return;
+    }
+    setConfirmDeleteId(null);
     setGlobalError(null);
     setBusyActionId(itemId);
     try {
       await deleteMarketplaceItem(itemId);
     } catch (err: any) {
-      setGlobalError(err?.message || 'Gagal menghapus barang.');
+      setGlobalError(formatFriendlyError(err, 'Gagal menghapus barang.'));
     } finally {
       setBusyActionId(null);
     }
@@ -219,7 +229,7 @@ export default function MarketplacePanel({
       setShippingNote('');
       setSubTab('orders');
     } catch (err: any) {
-      setOrderError(err?.message || 'Gagal membuat pesanan.');
+      setOrderError(formatFriendlyError(err, 'Gagal membuat pesanan.'));
     } finally {
       setSubmittingOrder(false);
     }
@@ -234,7 +244,7 @@ export default function MarketplacePanel({
     try {
       await updateMarketplaceOrderStatus(orderId, status);
     } catch (err: any) {
-      setGlobalError(err?.message || 'Gagal memperbarui status pesanan.');
+      setGlobalError(formatFriendlyError(err, 'Gagal memperbarui status pesanan.'));
     } finally {
       setBusyActionId(null);
     }
@@ -383,7 +393,7 @@ export default function MarketplacePanel({
               {filteredItems.map((item) => {
                 const safeImg = sanitizeSafeMediaUrl(item.imageUrl, 125000);
                 const isMine = item.sellerUid === myProfile.uid;
-                const canDelete = isMine || myProfile.isDaoSovereign;
+                const canDelete = isMine || isVerifiedAdmin;
                 const isBusy = busyActionId === item.id;
 
                 return (
@@ -508,15 +518,35 @@ export default function MarketplacePanel({
                       )}
 
                       {canDelete && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleDeleteListing(item.id)}
-                          title={isMine ? 'Hapus Iklan Saya' : 'Hapus Barang (Admin)'}
-                          className="min-h-[40px] min-w-[40px] border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
-                        >
-                          <Trash2 className="size-4" />
-                        </button>
+                        confirmDeleteId === item.id ? (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleDeleteListing(item.id)}
+                              className="min-h-[40px] px-2.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                            >
+                              Hapus?
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="min-h-[40px] px-2 border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 text-[11px] font-semibold rounded-xl cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteListing(item.id)}
+                            title={isMine ? 'Hapus Iklan Saya' : 'Hapus Barang (Admin)'}
+                            className="min-h-[40px] min-w-[40px] border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <Trash2 className="size-4" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -650,6 +680,7 @@ export default function MarketplacePanel({
                 required
                 min={1000}
                 max={1000000000}
+                step={1}
                 value={priceInput}
                 onChange={(e) => setPriceInput(e.target.value)}
                 placeholder="50000"
@@ -770,8 +801,30 @@ export default function MarketplacePanel({
                         </strong>
                       </div>
                       <div>
-                        {isSeller ? `Pembeli: ${ord.buyerName}` : `Penjual: ${ord.sellerName}`} · Kontak Pembeli:{' '}
-                        <strong className="text-gray-900">{ord.buyerContact}</strong>
+                        {isSeller ? (
+                          <>
+                            Pembeli: {ord.buyerName} · Kontak:{' '}
+                            <strong className="text-gray-900">{ord.buyerContact}</strong>
+                          </>
+                        ) : (
+                          <>
+                            Penjual: {ord.sellerName}
+                            {(() => {
+                              const liveSellerContact = items.find((i) => i.id === ord.itemId)?.contactInfo;
+                              return liveSellerContact ? (
+                                <>
+                                  {' '}· Kontak Penjual:{' '}
+                                  <strong className="text-gray-900">{liveSellerContact}</strong>
+                                </>
+                              ) : (
+                                <>
+                                  {' '}· Kontak Anda:{' '}
+                                  <strong className="text-gray-900">{ord.buyerContact}</strong>
+                                </>
+                              );
+                            })()}
+                          </>
+                        )}
                       </div>
                     </div>
                     <div className="sm:text-right text-gray-500">
@@ -806,14 +859,24 @@ export default function MarketplacePanel({
                     )}
 
                     {isSeller && ord.status === 'confirmed' && (
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleOrderStatusChange(ord.id, 'completed')}
-                        className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
-                      >
-                        Tandai Transaksi Selesai
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleOrderStatusChange(ord.id, 'completed')}
+                          className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
+                        >
+                          Tandai Transaksi Selesai
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleOrderStatusChange(ord.id, 'cancelled')}
+                          className="min-h-[36px] px-3 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-lg cursor-pointer"
+                        >
+                          Batalkan
+                        </button>
+                      </>
                     )}
 
                     {isBuyer && ord.status === 'pending' && (

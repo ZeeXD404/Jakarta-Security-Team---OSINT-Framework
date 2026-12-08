@@ -14,6 +14,9 @@ import {
   ChatGroupRecord,
   PublicProfile,
   consumeWebRtcSignal,
+  countLiveCallParticipants,
+  formatFriendlyError,
+  getLiveCallUids,
   heartbeatGroupCallSlot,
   joinGroupCallSlotAtomic,
   leaveGroupCallSlotAtomic,
@@ -28,6 +31,7 @@ import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 interface WebRtcCallRoomProps {
   group: ChatGroupRecord;
   myProfile: PublicProfile;
+  isVerifiedAdmin?: boolean;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -41,10 +45,12 @@ const RTC_CONFIG: RTCConfiguration = {
 function RemoteMediaTile({
   participant,
   stream,
+  streamVersion,
   isSelf
 }: {
   participant: CallParticipantRecord;
   stream: MediaStream | null;
+  streamVersion: number;
   isSelf: boolean;
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -61,7 +67,7 @@ function RemoteMediaTile({
     if (stream && !isSelf) {
       el.play().catch(() => {});
     }
-  }, [stream, isSelf, participant.videoEnabled, participant.audioEnabled]);
+  }, [stream, streamVersion, isSelf, participant.videoEnabled, participant.audioEnabled]);
 
   return (
     <div className="relative bg-gray-100 border border-gray-200 rounded-xl overflow-hidden min-h-[180px] flex flex-col items-center justify-center p-3 shadow-xs">
@@ -143,7 +149,11 @@ function RemoteMediaTile({
   );
 }
 
-export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps) {
+export default function WebRtcCallRoom({
+  group,
+  myProfile,
+  isVerifiedAdmin = false
+}: WebRtcCallRoomProps) {
   const [participants, setParticipants] = useState<CallParticipantRecord[]>([]);
   const [inCall, setInCall] = useState(false);
   const [joining, setJoining] = useState(false);
@@ -151,6 +161,7 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
   const [videoEnabled, setVideoEnabled] = useState(false);
   const [callError, setCallError] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [streamVersion, setStreamVersion] = useState(0);
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -185,6 +196,7 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
   };
 
   const cleanupCallResources = async (notifyFirestore = true) => {
+    inCallRef.current = false;
     const peerKeys = Array.from(peersRef.current.keys()) as string[];
     for (const uid of peerKeys) {
       closePeerConnection(uid);
@@ -230,10 +242,20 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
 
     pc.ontrack = (event) => {
       const incomingStream = event.streams?.[0] || new MediaStream([event.track]);
-      setRemoteStreams((prev) => ({
-        ...prev,
-        [remoteUid]: incomingStream
-      }));
+      setRemoteStreams((prev) => {
+        const existing = prev[remoteUid];
+        if (!event.streams?.[0] && existing) {
+          if (!existing.getTracks().some((t) => t.id === event.track.id)) {
+            existing.addTrack(event.track);
+          }
+          return { ...prev, [remoteUid]: existing };
+        }
+        return {
+          ...prev,
+          [remoteUid]: incomingStream
+        };
+      });
+      setStreamVersion((v) => v + 1);
     };
 
     pc.onconnectionstatechange = () => {
@@ -260,8 +282,11 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
   useEffect(() => {
     if (!inCall) return;
 
+    const liveRemoteSet = new Set(getLiveCallUids(group));
     const activeRemoteUids = new Set<string>(
-      participants.map((p) => p.uid).filter((uid): uid is string => Boolean(uid) && uid !== myUid)
+      participants
+        .map((p) => p.uid)
+        .filter((uid): uid is string => Boolean(uid) && uid !== myUid && liveRemoteSet.has(uid))
     );
 
     const existingPeerUids = Array.from(peersRef.current.keys()) as string[];
@@ -294,7 +319,7 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
         })();
       }
     }
-  }, [inCall, participants, groupId, myUid]);
+  }, [inCall, participants, group.activeCallUids, group.activeCallHeartbeats, groupId, myUid]);
 
   useEffect(() => {
     if (!inCall) return;
@@ -310,6 +335,14 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
           const data = JSON.parse(sig.payload);
 
           if (sig.type === 'offer') {
+            const isCollision = pc.signalingState !== 'stable';
+            const isPolite = myUid > sig.fromUid;
+            if (isCollision && !isPolite) {
+              continue;
+            }
+            if (isCollision && isPolite) {
+              await pc.setLocalDescription({ type: 'rollback' });
+            }
             await pc.setRemoteDescription(new RTCSessionDescription(data));
             await flushPendingIce(sig.fromUid, pc);
             const answer = await pc.createAnswer();
@@ -391,12 +424,20 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
         });
       } catch (mediaErr: any) {
         if (withVideo) {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-          actualVideo = false;
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            actualVideo = false;
+          } catch (audioErr: any) {
+            throw new Error(
+              audioErr?.name === 'NotAllowedError' || mediaErr?.name === 'NotAllowedError'
+                ? 'Izin mikrofon/kamera ditolak. Aktifkan izin di pengaturan browser atau Android.'
+                : 'Gagal mengakses mikrofon atau kamera perangkat.'
+            );
+          }
         } else {
           throw new Error(
             mediaErr?.name === 'NotAllowedError'
-              ? 'Izin mikrofon/kamera ditolak. Aktifkan izin di pengaturan browser atau Android.'
+              ? 'Izin mikrofon ditolak. Aktifkan izin di pengaturan browser atau Android.'
               : 'Gagal mengakses mikrofon perangkat.'
           );
         }
@@ -411,7 +452,8 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
           groupId,
           profile: myProfile,
           audioEnabled: true,
-          videoEnabled: actualVideo
+          videoEnabled: actualVideo,
+          isVerifiedAdmin
         });
       } catch (slotErr) {
         stream.getTracks().forEach((t) => t.stop());
@@ -421,7 +463,7 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
 
       setInCall(true);
     } catch (err: any) {
-      setCallError(err?.message || 'Gagal bergabung ke room call.');
+      setCallError(formatFriendlyError(err, 'Gagal bergabung ke room call.'));
     } finally {
       setJoining(false);
     }
@@ -471,11 +513,33 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
       if (!videoTrack) return;
       stream.addTrack(videoTrack);
 
-      for (const pc of peersRef.current.values()) {
+      for (const [remoteUid, pc] of peersRef.current.entries()) {
+        if (pc.signalingState === 'closed') continue;
         pc.addTrack(videoTrack, stream);
+        // Renegotiate SDP so connected peers receive the newly added video track
+        void (async () => {
+          try {
+            if (pc.signalingState !== 'stable') return;
+            const offer = await pc.createOffer({
+              offerToReceiveAudio: true,
+              offerToReceiveVideo: true
+            });
+            await pc.setLocalDescription(offer);
+            await sendWebRtcSignal({
+              groupId,
+              fromUid: myUid,
+              toUid: remoteUid,
+              type: 'offer',
+              payload: JSON.stringify(offer)
+            });
+          } catch (renegErr) {
+            console.error('WebRTC video renegotiation failed:', renegErr);
+          }
+        })();
       }
 
       setVideoEnabled(true);
+      setStreamVersion((v) => v + 1);
       void updateCallParticipantMediaState({
         groupId,
         uid: myUid,
@@ -487,8 +551,13 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
     }
   };
 
-  const activeCount = participants.length;
-  const roomFull = activeCount >= MAX_GROUP_CALL_PARTICIPANTS && !inCall;
+  const liveUidSet = new Set(getLiveCallUids(group));
+  const visibleParticipants = participants.filter(
+    (p) => (p.uid === myUid && inCall) || liveUidSet.has(p.uid)
+  );
+  const liveCount = Math.max(visibleParticipants.length, countLiveCallParticipants(group));
+  const activeCount = Math.min(MAX_GROUP_CALL_PARTICIPANTS, liveCount);
+  const roomFull = countLiveCallParticipants(group) >= MAX_GROUP_CALL_PARTICIPANTS && !inCall;
 
   return (
     <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-5 space-y-4 shadow-xs text-gray-900">
@@ -569,13 +638,13 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
         </div>
       )}
 
-      {participants.length === 0 ? (
+      {visibleParticipants.length === 0 ? (
         <div className="py-8 text-center text-xs text-gray-500 bg-gray-50 rounded-lg border border-dashed border-gray-200">
           Belum ada peserta di saluran suara ini. Tekan <strong>Gabung Suara</strong> atau <strong>Gabung Video</strong> untuk memulai panggilan grup (maks. 5 orang).
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {participants.map((p) => {
+          {visibleParticipants.map((p) => {
             const isSelf = p.uid === myUid;
             const stream = isSelf ? localStreamRef.current : remoteStreams[p.uid] || null;
             return (
@@ -583,6 +652,7 @@ export default function WebRtcCallRoom({ group, myProfile }: WebRtcCallRoomProps
                 <RemoteMediaTile
                   participant={p}
                   stream={stream}
+                  streamVersion={streamVersion}
                   isSelf={isSelf}
                 />
               </div>

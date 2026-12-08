@@ -52,8 +52,47 @@ jobs:
         with:
           gradle-version: '8.14.3'
           validate-wrappers: false
+      - name: Restore Optional Android Keystore & google-services.json
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/android/app/custom-debug.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$GITHUB_WORKSPACE/android/app/custom-debug.keystore" >> "$GITHUB_ENV"
+            echo "Using persistent keystore from ANDROID_KEYSTORE_BASE64 secret."
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret set — using default ephemeral debug.keystore."
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > "$GITHUB_WORKSPACE/android/app/google-services.json"
+            echo "Restored android/app/google-services.json from secret."
+          fi
       - name: Build APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: cd android && gradle assembleDebug --no-daemon
+      - name: Print APK Signing SHA-1 / SHA-256
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          KS="${ANDROID_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
+          PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
+          ALIAS="${ANDROID_KEY_ALIAS:-androiddebugkey}"
+          if [ -f "$KS" ]; then
+            INFO=$(keytool -list -v -keystore "$KS" -alias "$ALIAS" -storepass "$PASS" 2>/dev/null | grep -E "SHA1:|SHA256:" || true)
+            echo "=== APK Signing Fingerprints (com.jstosint.app) ==="
+            echo "$INFO"
+            {
+              echo "### APK Signing Fingerprints (\`com.jstosint.app\`)"
+              echo '```text'
+              echo "$INFO"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:

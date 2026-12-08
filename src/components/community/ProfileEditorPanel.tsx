@@ -1,5 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DISCORD_NAMEPLATE_CATEGORIES, DISCORD_NAMEPLATES_CATALOG } from '../../shared/discordNameplatesSystem';
+import {
+  DISCORD_NAMEPLATE_CATEGORIES,
+  DISCORD_NAMEPLATES_CATALOG,
+  getNameplateFallbackGradient
+} from '../../shared/discordNameplatesSystem';
 import {
   Camera,
   Image as ImageIcon,
@@ -28,6 +32,7 @@ import {
   banUserAccount,
   compressImageFileToDataUrl,
   fetchLeaderboardProfiles,
+  formatFriendlyError,
   unbanUserAccount,
   updateMyCosmeticProfile
 } from '../../services/communityService';
@@ -36,6 +41,7 @@ import DiscordNameplateCard, { encodeRoleTag, parseRoleTags } from './DiscordNam
 
 interface ProfileEditorPanelProps {
   myProfile: PublicProfile;
+  isVerifiedAdmin?: boolean;
   bannedUids?: Set<string>;
   onOpenFrameStore: (frameId?: PaidFrameId) => void;
 }
@@ -99,7 +105,7 @@ export function PublicProfileModal({
       }
       onBanChanged?.();
     } catch (err: any) {
-      setBanFeedback(err?.message || 'Gagal memperbarui status banned.');
+      setBanFeedback(formatFriendlyError(err, 'Gagal memperbarui status banned.'));
     } finally {
       setBanBusy(false);
     }
@@ -208,6 +214,7 @@ export function PublicProfileModal({
 
 export default function ProfileEditorPanel({
   myProfile,
+  isVerifiedAdmin = false,
   bannedUids,
   onOpenFrameStore
 }: ProfileEditorPanelProps) {
@@ -233,6 +240,7 @@ export default function ProfileEditorPanel({
   const [nameplateCatFilter, setNameplateCatFilter] = useState<string>('all');
   const [nameplateSearch, setNameplateSearch] = useState<string>('');
   const [hoveredNameplateId, setHoveredNameplateId] = useState<string | null>(null);
+  const [brokenPosterIds, setBrokenPosterIds] = useState<Set<string>>(() => new Set());
 
   const [frameSearch, setFrameSearch] = useState('');
   const [frameCatFilter, setFrameCatFilter] = useState<'all' | 'owned' | DcCategoryKey>('all');
@@ -247,20 +255,30 @@ export default function ProfileEditorPanel({
 
   const avatarFileRef = useRef<HTMLInputElement | null>(null);
   const bannerFileRef = useRef<HTMLInputElement | null>(null);
+  const lastSyncedUidRef = useRef<string>(myProfile.uid);
+  const lastEquippedFrameRef = useRef<AnimatedFrameId>(myProfile.equippedFrame);
 
+  // Only reset draft inputs when switching accounts; don't clobber unsaved edits on EXP/snapshot ticks
   useEffect(() => {
-    setDisplayName(myProfile.displayName || myProfile.username);
-    setUsername(myProfile.username);
-    setBio(myProfile.bio);
-    setAvatarUrl(myProfile.avatarUrl);
-    setBannerUrl(myProfile.bannerUrl);
-    setEquippedFrame(myProfile.equippedFrame);
-    setEquippedNameplate(myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora'));
-    setActivityType(myProfile.activityType || 'none');
-    setActivityTitle(myProfile.activityTitle || '');
-    setActivitySubtitle(myProfile.activitySubtitle || '');
-    setActivityExtra(myProfile.activityExtra || '');
-    setRoles(myProfile.roles || []);
+    if (lastSyncedUidRef.current !== myProfile.uid) {
+      lastSyncedUidRef.current = myProfile.uid;
+      lastEquippedFrameRef.current = myProfile.equippedFrame;
+      setDisplayName(myProfile.displayName || myProfile.username);
+      setUsername(myProfile.username);
+      setBio(myProfile.bio);
+      setAvatarUrl(myProfile.avatarUrl);
+      setBannerUrl(myProfile.bannerUrl);
+      setEquippedFrame(myProfile.equippedFrame);
+      setEquippedNameplate(myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora'));
+      setActivityType(myProfile.activityType || 'none');
+      setActivityTitle(myProfile.activityTitle || '');
+      setActivitySubtitle(myProfile.activitySubtitle || '');
+      setActivityExtra(myProfile.activityExtra || '');
+      setRoles(myProfile.roles || []);
+    } else if (lastEquippedFrameRef.current !== myProfile.equippedFrame) {
+      lastEquippedFrameRef.current = myProfile.equippedFrame;
+      setEquippedFrame(myProfile.equippedFrame);
+    }
   }, [myProfile]);
 
   useEffect(() => {
@@ -326,14 +344,28 @@ export default function ProfileEditorPanel({
       setSaveError('Maksimal 8 role kustom pada Nameplate.');
       return;
     }
+    const isDuplicate = parseRoleTags(roles).some(
+      (tag) => tag.name.toLowerCase() === clean.toLowerCase()
+    );
+    if (isDuplicate) {
+      setSaveError(`Role "${clean}" sudah ada di Nameplate Anda.`);
+      return;
+    }
     const encoded = encodeRoleTag(newRoleColor, clean);
     setRoles((prev) => [...prev, encoded]);
     setNewRoleName('');
     setSaveError(null);
   };
 
-  const handleRemoveRoleTag = (idx: number) => {
-    setRoles((prev) => prev.filter((_, i) => i !== idx));
+  const handleRemoveRoleTag = (targetName: string, targetColor: string) => {
+    setRoles((prev) => {
+      const encoded = `${targetColor}|${targetName}`;
+      const matchIdx = prev.findIndex((entry) => entry.trim() === encoded);
+      if (matchIdx >= 0) {
+        return prev.filter((_, i) => i !== matchIdx);
+      }
+      return prev.filter((entry) => !entry.endsWith(`|${targetName}`));
+    });
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -342,23 +374,29 @@ export default function ProfileEditorPanel({
     setSaveMessage(null);
     setSaving(true);
     try {
-      await updateMyCosmeticProfile(myProfile.uid, myProfile, {
-        username,
-        displayName,
-        bio,
-        avatarUrl,
-        bannerUrl,
-        equippedFrame,
-        equippedNameplate,
-        activityType,
-        activityTitle,
-        activitySubtitle,
-        activityExtra,
-        roles
-      });
+      await updateMyCosmeticProfile(
+        myProfile.uid,
+        myProfile,
+        {
+          username,
+          displayName,
+          bio,
+          avatarUrl,
+          bannerUrl,
+          equippedFrame,
+          equippedNameplate,
+          activityType,
+          activityTitle,
+          activitySubtitle,
+          activityExtra,
+          roles
+        },
+        isVerifiedAdmin
+      );
+      lastEquippedFrameRef.current = equippedFrame;
       setSaveMessage('Nameplate & perubahan profil berhasil disimpan.');
     } catch (err: any) {
-      setSaveError(err?.message || 'Gagal menyimpan perubahan profil.');
+      setSaveError(formatFriendlyError(err, 'Gagal menyimpan perubahan profil.'));
     } finally {
       setSaving(false);
     }
@@ -637,7 +675,7 @@ export default function ProfileEditorPanel({
                     <span>{tag.name}</span>
                     <button
                       type="button"
-                      onClick={() => handleRemoveRoleTag(idx)}
+                      onClick={() => handleRemoveRoleTag(tag.name, tag.color)}
                       className="text-gray-400 hover:text-white cursor-pointer ml-0.5"
                       aria-label={`Hapus role ${tag.name}`}
                     >
@@ -718,19 +756,30 @@ export default function ProfileEditorPanel({
                         : 'border-gray-200 hover:border-gray-400 bg-gray-900'
                     }`}
                   >
-                    <div className="absolute inset-0 bg-[#16171a] overflow-hidden pointer-events-none">
-                      {/* Crisp Instant Static Poster Image (Never black, zero decode lag) */}
-                      {np.posterUrl && (
+                    <div
+                      className="absolute inset-0 bg-[#16171a] overflow-hidden pointer-events-none"
+                      style={{ background: getNameplateFallbackGradient(np.id, np.category) }}
+                    >
+                      {/* Static poster image when available; cleanly hidden on missing file */}
+                      {np.posterUrl && !brokenPosterIds.has(np.id) && (
                         <img
                           src={np.posterUrl}
-                          alt={np.name}
+                          alt=""
                           loading="lazy"
+                          onError={() =>
+                            setBrokenPosterIds((prev) => {
+                              if (prev.has(np.id)) return prev;
+                              const next = new Set(prev);
+                              next.add(np.id);
+                              return next;
+                            })
+                          }
                           className="absolute inset-0 w-full h-full object-cover"
                         />
                       )}
 
                       {/* Smooth looping video when hovered or selected */}
-                      {shouldPlayVideo && (
+                      {shouldPlayVideo && !brokenPosterIds.has(np.id) && (
                         <video
                           key={np.assetUrl}
                           src={np.assetUrl}
@@ -739,6 +788,9 @@ export default function ProfileEditorPanel({
                           loop
                           muted
                           playsInline
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
                           className="absolute inset-0 w-full h-full object-cover opacity-90"
                         />
                       )}
@@ -843,7 +895,7 @@ export default function ProfileEditorPanel({
               {PROFILE_FRAMES_CATALOG.filter((frame) => {
                 if (frame.exclusiveOwner && !myProfile.isDaoSovereign) return false;
                 const unlocked =
-                  myProfile.isDaoSovereign || myProfile.unlockedFrames.includes(frame.id);
+                  isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
                 if (frameCatFilter === 'owned' && !unlocked) return false;
                 if (
                   frameCatFilter !== 'all' &&
@@ -862,7 +914,7 @@ export default function ProfileEditorPanel({
                 return true;
               }).map((frame) => {
                 const unlocked =
-                  myProfile.isDaoSovereign || myProfile.unlockedFrames.includes(frame.id);
+                  isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
                 const selected = equippedFrame === frame.id;
 
                 return (
@@ -1003,7 +1055,7 @@ export default function ProfileEditorPanel({
       <PublicProfileModal
         profile={inspectProfile}
         onClose={() => setInspectProfile(null)}
-        viewerIsDaoAdmin={myProfile.isDaoSovereign}
+        viewerIsDaoAdmin={isVerifiedAdmin}
         adminUid={myProfile.uid}
         bannedUids={bannedUids}
       />

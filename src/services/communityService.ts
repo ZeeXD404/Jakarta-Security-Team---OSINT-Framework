@@ -15,6 +15,7 @@ import {
   limit,
   writeBatch,
   arrayUnion,
+  increment,
   Timestamp
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
@@ -200,16 +201,50 @@ function generateDocId(prefix: string): string {
   return `${prefix}_${ts}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+const DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function formatFriendlyError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw) return fallback;
+  if (raw.startsWith('{') && raw.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      const inner = String(parsed?.error || '').toLowerCase();
+      if (inner.includes('permission') || inner.includes('missing or insufficient')) {
+        return 'Akses ditolak atau izin tidak mencukupi. Pastikan akun Anda aktif dan tidak diblokir.';
+      }
+      if (inner.includes('not-found') || inner.includes('no document to update')) {
+        return 'Data yang dituju sudah tidak tersedia atau telah dihapus.';
+      }
+      if (parsed?.error && parsed.error.length <= 160) {
+        return parsed.error;
+      }
+    } catch {
+      // fall through
+    }
+    return fallback;
+  }
+  return raw;
+}
+
 export function sanitizeSafeMediaUrl(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (trimmed.length > maxLen) return '';
-  if (
-    trimmed.startsWith('https://') ||
-    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
-  ) {
+  if (/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     return trimmed;
+  }
+  if (trimmed.startsWith('https://')) {
+    if (/[\s"'`<>\\()]/.test(trimmed)) return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && parsed.hostname) {
+        return trimmed;
+      }
+    } catch {
+      return '';
+    }
   }
   return '';
 }
@@ -330,6 +365,29 @@ export function isVerifiedOwnerDaoUser(user: User | null | undefined): boolean {
   );
 }
 
+export function subscribeMyAdminStatus(
+  user: User,
+  onStatus: (isAdmin: boolean) => void
+): () => void {
+  if (isVerifiedOwnerDaoUser(user)) {
+    onStatus(true);
+    return () => {};
+  }
+  if (!user.emailVerified) {
+    onStatus(false);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'admins', user.uid),
+    (snap) => {
+      onStatus(snap.exists());
+    },
+    () => {
+      onStatus(false);
+    }
+  );
+}
+
 export async function ensureUserAccountAndProfile(user: User): Promise<PublicProfile> {
   const uid = user.uid;
   const isOwnerDao = isVerifiedOwnerDaoUser(user);
@@ -378,8 +436,38 @@ export async function ensureUserAccountAndProfile(user: User): Promise<PublicPro
   try {
     const banSnap = await getDoc(doc(db, 'banned_users', uid));
     if (banSnap.exists() && !isOwnerDao) {
-      const existingProfile = await fetchPublicProfile(uid);
-      if (existingProfile) return existingProfile;
+      const adminSnap = await getDoc(doc(db, 'admins', uid)).catch(() => null);
+      if (!adminSnap?.exists()) {
+        try {
+          const existingProfile = await fetchPublicProfile(uid);
+          if (existingProfile) return existingProfile;
+        } catch {
+          // Banned users cannot read /profiles when rules deny get
+        }
+        const now = Date.now();
+        return {
+          uid,
+          username: defaultUsername,
+          displayName: defaultUsername,
+          bio: '',
+          avatarUrl: '',
+          bannerUrl: '',
+          equippedFrame: 'none',
+          unlockedFrames: ['none'],
+          equippedNameplate: 'none',
+          activityType: 'none',
+          activityTitle: '',
+          activitySubtitle: '',
+          activityExtra: '',
+          roles: [],
+          exp: 0,
+          messageCount: 0,
+          isDaoSovereign: false,
+          lastExpAtMs: now,
+          createdAtMs: now,
+          updatedAtMs: now
+        };
+      }
     }
   } catch {
     // non-fatal check
@@ -501,7 +589,8 @@ export async function updateMyCosmeticProfile(
     activitySubtitle?: string;
     activityExtra?: string;
     roles?: string[];
-  }
+  },
+  isVerifiedAdmin = false
 ): Promise<void> {
   const cleanUsername = patch.username.replace(/\s+/g, ' ').trim().slice(0, 32);
   if (cleanUsername.length < 2) {
@@ -526,7 +615,7 @@ export async function updateMyCosmeticProfile(
   if (
     targetFrame !== 'none' &&
     !current.unlockedFrames.includes(targetFrame) &&
-    !current.isDaoSovereign
+    !isVerifiedAdmin
   ) {
     throw new Error('Bingkai belum terbuka. Silakan lakukan aktivasi QRIS Rp 15.000 terlebih dahulu.');
   }
@@ -622,7 +711,11 @@ export async function banUserAccount(params: {
   reason: string;
   adminUid: string;
 }): Promise<void> {
-  if (params.targetUid === params.adminUid) {
+  const cleanTargetUid = params.targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID pengguna tidak valid (hanya huruf, angka, _ atau -).');
+  }
+  if (cleanTargetUid === params.adminUid) {
     throw new Error('Tidak dapat mem-banned akun admin sendiri.');
   }
   const cleanReason =
@@ -630,15 +723,15 @@ export async function banUserAccount(params: {
   const cleanUsername = params.targetUsername.trim().slice(0, 32) || 'Pengguna';
 
   try {
-    await setDoc(doc(db, 'banned_users', params.targetUid), {
-      uid: params.targetUid,
+    await setDoc(doc(db, 'banned_users', cleanTargetUid), {
+      uid: cleanTargetUid,
       username: cleanUsername,
       reason: cleanReason,
       bannedByUid: params.adminUid,
       bannedAt: serverTimestamp()
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `banned_users/${params.targetUid}`);
+    handleFirestoreError(err, OperationType.WRITE, `banned_users/${cleanTargetUid}`);
   }
 }
 
@@ -702,12 +795,13 @@ export async function sendChatMessageWithExp(params: {
   groupId?: string;
   replyTo?: { name: string; snippet: string } | null;
   lastExpClientMs: number;
+  isVerifiedAdmin?: boolean;
 }): Promise<{
   expAwarded: boolean;
   newExpClientMs: number;
   leveledUp?: { fromLevel: number; toLevel: number; realmName: string };
 }> {
-  const { profile, groupId, replyTo, lastExpClientMs } = params;
+  const { profile, groupId, replyTo, lastExpClientMs, isVerifiedAdmin = false } = params;
   const cleanText = (params.text || '').trim().slice(0, 1000);
   const cleanImage = sanitizeSafeMediaUrl(params.imageUrl || '', 140000);
   const cleanSticker = (params.stickerId || '').trim().slice(0, 32);
@@ -725,7 +819,8 @@ export async function sendChatMessageWithExp(params: {
       ? 'image'
       : 'text';
 
-  const beforeProgress = calculateCultivationProgress(profile.exp, profile.isDaoSovereign);
+  const effectiveIsDao = Boolean(isVerifiedAdmin && profile.isDaoSovereign);
+  const beforeProgress = calculateCultivationProgress(profile.exp, effectiveIsDao);
   const msgId = generateDocId('msg');
   const nowMs = Date.now();
   const canGrantExp =
@@ -740,7 +835,7 @@ export async function sendChatMessageWithExp(params: {
     senderFrame: profile.equippedFrame,
     senderLevel: beforeProgress.level,
     senderRealm: beforeProgress.realmName.slice(0, 48),
-    isDaoSovereign: profile.isDaoSovereign,
+    isDaoSovereign: effectiveIsDao,
     messageType,
     text: cleanText,
     imageUrl: cleanImage,
@@ -768,8 +863,8 @@ export async function sendChatMessageWithExp(params: {
     const batch = writeBatch(db);
     batch.set(msgRef, basePayload);
     batch.update(doc(db, 'profiles', profile.uid), {
-      exp: profile.exp + EXP_PER_CHAT_MESSAGE,
-      messageCount: profile.messageCount + 1,
+      exp: increment(EXP_PER_CHAT_MESSAGE),
+      messageCount: increment(1),
       lastExpAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
@@ -777,10 +872,10 @@ export async function sendChatMessageWithExp(params: {
 
     const afterProgress = calculateCultivationProgress(
       profile.exp + EXP_PER_CHAT_MESSAGE,
-      profile.isDaoSovereign
+      effectiveIsDao
     );
     const leveledUp =
-      !profile.isDaoSovereign && afterProgress.level > beforeProgress.level
+      !effectiveIsDao && afterProgress.level > beforeProgress.level
         ? {
             fromLevel: beforeProgress.level,
             toLevel: afterProgress.level,
@@ -872,14 +967,14 @@ export async function createChatGroup(params: {
   }
   const cleanDesc = params.description.trim().slice(0, 160);
   const groupId = generateDocId('grp');
-  const inviteHash =
-    params.visibility === 'private'
-      ? await hashGroupInviteCode(params.inviteCode || '')
-      : '';
-
-  if (params.visibility === 'private' && !inviteHash) {
+  const rawInviteCode = (params.inviteCode || '').trim();
+  if (params.visibility === 'private' && rawInviteCode.length < 4) {
     throw new Error('Grup privat wajib memiliki kode undangan minimal 4 karakter.');
   }
+  const inviteHash =
+    params.visibility === 'private'
+      ? await hashGroupInviteCode(rawInviteCode)
+      : '';
 
   try {
     const batch = writeBatch(db);
@@ -934,40 +1029,46 @@ export async function joinGroupRoom(params: {
 
   try {
     const grpRef = doc(db, 'groups', cleanGroupId);
-    const grpSnap = await getDoc(grpRef);
-    if (!grpSnap.exists()) {
-      throw new Error('Grup tidak ditemukan. Periksa kembali ID Grup.');
-    }
-    const grp = mapGroupDoc(cleanGroupId, grpSnap.data() || {});
-
     const memberRef = doc(db, 'groups', cleanGroupId, 'members', params.profile.uid);
-    const memberSnap = await getDoc(memberRef);
-    if (memberSnap.exists()) {
-      return grp;
-    }
+    const preHashedProof = params.inviteCode?.trim()
+      ? await hashGroupInviteCode(params.inviteCode)
+      : '';
 
-    let proof = '';
-    if (grp.visibility === 'private') {
-      proof = await hashGroupInviteCode(params.inviteCode || '');
-      if (!proof || proof !== grp.inviteCodeHash) {
-        throw new Error('Kode undangan grup privat salah.');
+    const joinedGroup = await runTransaction(db, async (tx) => {
+      const grpSnap = await tx.get(grpRef);
+      if (!grpSnap.exists()) {
+        throw new Error('Grup tidak ditemukan. Periksa kembali ID Grup.');
       }
-    }
+      const grp = mapGroupDoc(cleanGroupId, grpSnap.data() || {});
 
-    const batch = writeBatch(db);
-    batch.set(memberRef, {
-      uid: params.profile.uid,
-      username: params.profile.username.slice(0, 32),
-      role: 'member',
-      inviteCodeProof: proof,
-      joinedAt: serverTimestamp()
+      const memberSnap = await tx.get(memberRef);
+      if (memberSnap.exists()) {
+        return grp;
+      }
+
+      let proof = '';
+      if (grp.visibility === 'private') {
+        proof = preHashedProof;
+        if (!proof || proof !== grp.inviteCodeHash) {
+          throw new Error('Kode undangan grup privat salah.');
+        }
+      }
+
+      tx.set(memberRef, {
+        uid: params.profile.uid,
+        username: params.profile.username.slice(0, 32),
+        role: 'member',
+        inviteCodeProof: proof,
+        joinedAt: serverTimestamp()
+      });
+      tx.update(grpRef, {
+        memberCount: grp.memberCount + 1,
+        updatedAt: serverTimestamp()
+      });
+      return { ...grp, memberCount: grp.memberCount + 1 };
     });
-    batch.update(grpRef, {
-      memberCount: grp.memberCount + 1,
-      updatedAt: serverTimestamp()
-    });
-    await batch.commit();
-    return { ...grp, memberCount: grp.memberCount + 1 };
+
+    return joinedGroup;
   } catch (err: any) {
     if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
       throw err;
@@ -1048,24 +1149,38 @@ export function subscribeGroupMessages(
 
 // ==================== 5-WAY GROUP VOICE / VIDEO CALL ====================
 
-const STALE_CALL_SLOT_MS = 65_000;
+export const STALE_CALL_SLOT_MS = 65_000;
+
+export function getLiveCallUids(group: Pick<ChatGroupRecord, 'activeCallUids' | 'activeCallHeartbeats'>, nowMs = Date.now()): string[] {
+  return group.activeCallUids.filter((uid) => {
+    const hb = group.activeCallHeartbeats[uid];
+    return typeof hb === 'number' && nowMs - hb <= STALE_CALL_SLOT_MS;
+  });
+}
+
+export function countLiveCallParticipants(group: Pick<ChatGroupRecord, 'activeCallUids' | 'activeCallHeartbeats'>, nowMs = Date.now()): number {
+  return getLiveCallUids(group, nowMs).length;
+}
 
 export async function joinGroupCallSlotAtomic(params: {
   groupId: string;
   profile: PublicProfile;
   audioEnabled: boolean;
   videoEnabled: boolean;
+  isVerifiedAdmin?: boolean;
 }): Promise<{ evictedStaleUids: string[] }> {
-  const { groupId, profile, audioEnabled, videoEnabled } = params;
+  const { groupId, profile, audioEnabled, videoEnabled, isVerifiedAdmin = false } = params;
   const grpRef = doc(db, 'groups', groupId);
   const partRef = doc(db, 'groups', groupId, 'call_participants', profile.uid);
-  const progress = calculateCultivationProgress(profile.exp, profile.isDaoSovereign);
-  const nowMs = Date.now();
+  const effectiveIsDao = Boolean(isVerifiedAdmin && profile.isDaoSovereign);
+  const progress = calculateCultivationProgress(profile.exp, effectiveIsDao);
   const evictedStaleUids: string[] = [];
 
   try {
     await runTransaction(db, async (tx) => {
-      const grpSnap = await tx.get(grpRef);
+      evictedStaleUids.length = 0;
+      const nowMs = Date.now();
+      const [grpSnap, partSnap] = await Promise.all([tx.get(grpRef), tx.get(partRef)]);
       if (!grpSnap.exists()) {
         throw new Error('Grup tidak ditemukan.');
       }
@@ -1097,18 +1212,27 @@ export async function joinGroupCallSlotAtomic(params: {
         updatedAt: serverTimestamp()
       });
 
-      tx.set(partRef, {
-        uid: profile.uid,
-        username: profile.username.slice(0, 32),
-        avatarUrl: sanitizeSafeMediaUrl(profile.avatarUrl, 28000),
-        equippedFrame: profile.equippedFrame,
-        level: progress.level,
-        isDaoSovereign: profile.isDaoSovereign,
-        audioEnabled,
-        videoEnabled,
-        joinedAt: serverTimestamp(),
-        lastSeenAt: serverTimestamp()
-      });
+      if (partSnap.exists()) {
+        // Rejoining before stale doc cleanup: must use update matching strict Firestore rules
+        tx.update(partRef, {
+          audioEnabled,
+          videoEnabled,
+          lastSeenAt: serverTimestamp()
+        });
+      } else {
+        tx.set(partRef, {
+          uid: profile.uid,
+          username: profile.username.slice(0, 32),
+          avatarUrl: sanitizeSafeMediaUrl(profile.avatarUrl, 28000),
+          equippedFrame: profile.equippedFrame,
+          level: progress.level,
+          isDaoSovereign: effectiveIsDao,
+          audioEnabled,
+          videoEnabled,
+          joinedAt: serverTimestamp(),
+          lastSeenAt: serverTimestamp()
+        });
+      }
     });
 
     for (const staleUid of evictedStaleUids) {
@@ -1116,7 +1240,7 @@ export async function joinGroupCallSlotAtomic(params: {
     }
     return { evictedStaleUids };
   } catch (err: any) {
-    if (err instanceof Error && err.message.includes('Room Call Penuh')) {
+    if (err instanceof Error && (err.message.includes('Room Call Penuh') || err.message.includes('Grup tidak ditemukan'))) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}/call_participants/${profile.uid}`);
@@ -1388,7 +1512,8 @@ export async function reviewQrisFrameOrder(params: {
   adminNote?: string;
 }): Promise<void> {
   const { order, approve, adminNote } = params;
-  const cleanNote = (adminNote || (approve ? 'Pembayaran QRIS terverifikasi' : 'Bukti belum sesuai')).slice(0, 160);
+  const trimmedNote = (adminNote || '').trim();
+  const cleanNote = (trimmedNote || (approve ? 'Pembayaran QRIS terverifikasi' : 'Bukti belum sesuai')).slice(0, 160);
 
   try {
     const batch = writeBatch(db);
@@ -1483,6 +1608,7 @@ export async function createMarketplaceItem(params: {
   priceIdr: number;
   imageUrl: string;
   contactInfo: string;
+  isVerifiedAdmin?: boolean;
 }): Promise<MarketplaceItemRecord> {
   const cleanTitle = params.title.trim().slice(0, 80);
   if (cleanTitle.length < 3) {
@@ -1505,7 +1631,8 @@ export async function createMarketplaceItem(params: {
     throw new Error('Foto produk terlalu besar atau format tidak valid.');
   }
 
-  const progress = calculateCultivationProgress(params.profile.exp, params.profile.isDaoSovereign);
+  const effectiveIsDao = Boolean(params.isVerifiedAdmin && params.profile.isDaoSovereign);
+  const progress = calculateCultivationProgress(params.profile.exp, effectiveIsDao);
   const itemId = generateDocId('mkt');
   const payload = {
     id: itemId,
@@ -1513,7 +1640,7 @@ export async function createMarketplaceItem(params: {
     sellerName: (params.profile.displayName || params.profile.username).slice(0, 32),
     sellerFrame: params.profile.equippedFrame,
     sellerLevel: progress.level,
-    sellerIsDao: params.profile.isDaoSovereign,
+    sellerIsDao: effectiveIsDao,
     title: cleanTitle,
     description: cleanDesc,
     category: params.category,
@@ -1573,40 +1700,58 @@ export async function createMarketplaceOrder(params: {
   if (params.item.status !== 'available') {
     throw new Error('Maaf, barang ini sudah terjual.');
   }
-  const qty = Math.max(1, Math.min(99, Math.floor(params.quantity)));
+  const qty = Math.max(1, Math.min(99, Math.floor(Number.isFinite(params.quantity) ? params.quantity : 1)));
   const cleanContact = params.buyerContact.trim().slice(0, 80);
   if (cleanContact.length < 3) {
     throw new Error('Masukkan kontak WhatsApp / nomor aktif Anda.');
   }
   const cleanNote = params.shippingNote.trim().slice(0, 240);
-  const totalIdr = params.item.priceIdr * qty;
   const orderId = generateDocId('mord');
 
-  const payload = {
-    id: orderId,
-    itemId: params.item.id,
-    itemTitle: params.item.title.slice(0, 80),
-    sellerUid: params.item.sellerUid,
-    sellerName: params.item.sellerName.slice(0, 32),
-    buyerUid: params.buyer.uid,
-    buyerName: (params.buyer.displayName || params.buyer.username).slice(0, 32),
-    buyerContact: cleanContact,
-    shippingNote: cleanNote,
-    quantity: qty,
-    totalIdr,
-    status: 'pending' as const,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  };
-
   try {
+    // Re-check latest listing status & price to avoid stale-price rule rejections
+    const liveItemSnap = await getDoc(doc(db, 'marketplace_items', params.item.id));
+    if (!liveItemSnap.exists()) {
+      throw new Error('Barang ini sudah dihapus oleh penjual.');
+    }
+    const liveItem = mapMarketplaceItemDoc(params.item.id, liveItemSnap.data() || {});
+    if (liveItem.status !== 'available') {
+      throw new Error('Maaf, barang ini baru saja ditandai terjual.');
+    }
+    if (liveItem.priceIdr !== params.item.priceIdr) {
+      throw new Error(
+        `Harga barang telah berubah menjadi Rp ${liveItem.priceIdr.toLocaleString('id-ID')}. Tutup dan buka ulang modal pesanan.`
+      );
+    }
+
+    const totalIdr = liveItem.priceIdr * qty;
+    const payload = {
+      id: orderId,
+      itemId: liveItem.id,
+      itemTitle: liveItem.title.slice(0, 80),
+      sellerUid: liveItem.sellerUid,
+      sellerName: liveItem.sellerName.slice(0, 32),
+      buyerUid: params.buyer.uid,
+      buyerName: (params.buyer.displayName || params.buyer.username).slice(0, 32),
+      buyerContact: cleanContact,
+      shippingNote: cleanNote,
+      quantity: qty,
+      totalIdr,
+      status: 'pending' as const,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+
     await setDoc(doc(db, 'marketplace_orders', orderId), payload);
     return {
       ...payload,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now()
     };
-  } catch (err) {
+  } catch (err: any) {
+    if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.CREATE, `marketplace_orders/${orderId}`);
   }
 }
@@ -1670,13 +1815,19 @@ export async function adminUpdateUserRolesAndExp(
   exp: number,
   isDaoSovereign?: boolean
 ): Promise<void> {
+  const cleanUid = targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanUid)) {
+    throw new Error('UID pengguna tidak valid.');
+  }
   const cleanRoles = roles
     .filter((r) => typeof r === 'string' && r.trim().length > 0)
     .map((r) => r.trim().slice(0, 40))
     .slice(0, 8);
-  const cleanExp = Math.max(0, Math.min(999999999, Math.floor(exp)));
+  const safeExp = Number.isFinite(exp) ? exp : 0;
+  const cleanExp = Math.max(0, Math.min(999999999, Math.floor(safeExp)));
 
   try {
+    const batch = writeBatch(db);
     const payload: Record<string, any> = {
       roles: cleanRoles,
       exp: cleanExp,
@@ -1685,9 +1836,49 @@ export async function adminUpdateUserRolesAndExp(
     if (typeof isDaoSovereign === 'boolean') {
       payload.isDaoSovereign = isDaoSovereign;
     }
-    await updateDoc(doc(db, 'profiles', targetUid), payload);
+    batch.update(doc(db, 'profiles', cleanUid), payload);
+
+    // Keep /admins/{uid} & /users/{uid}.role aligned with isDaoSovereign so promoted
+    // users can actually pass Firestore isAdmin() rules and demoted users lose privileges.
+    if (typeof isDaoSovereign === 'boolean') {
+      const adminRef = doc(db, 'admins', cleanUid);
+      const userRef = doc(db, 'users', cleanUid);
+      const [adminSnap, userSnap] = await Promise.all([
+        getDoc(adminRef).catch(() => null),
+        getDoc(userRef).catch(() => null)
+      ]);
+
+      if (isDaoSovereign) {
+        if (!adminSnap?.exists()) {
+          const userEmail = String(userSnap?.data()?.email || '').trim();
+          const sentinelEmail = userEmail.length >= 3 ? userEmail.slice(0, 160) : `${cleanUid.slice(0, 40)}@jst.local`;
+          batch.set(adminRef, {
+            email: sentinelEmail,
+            grantedAt: serverTimestamp()
+          });
+        }
+        if (userSnap?.exists() && userSnap.data()?.role !== 'admin') {
+          batch.update(userRef, {
+            role: 'admin',
+            updatedAt: serverTimestamp()
+          });
+        }
+      } else {
+        if (adminSnap?.exists()) {
+          batch.delete(adminRef);
+        }
+        if (userSnap?.exists() && userSnap.data()?.role !== 'user') {
+          batch.update(userRef, {
+            role: 'user',
+            updatedAt: serverTimestamp()
+          });
+        }
+      }
+    }
+
+    await batch.commit();
   } catch (err: any) {
-    handleFirestoreError(err, OperationType.UPDATE, `profiles/${targetUid}`);
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${cleanUid}`);
   }
 }
 

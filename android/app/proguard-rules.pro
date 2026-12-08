@@ -2,6 +2,9 @@
 # Obfuscates Java/Kotlin classes while preserving Capacitor Bridge & WebView JS interfaces.
 
 -keep class com.jstosint.app.MainActivity { *; }
+-keep class com.jstosint.app.GoogleAuthPlugin { *; }
+-keep class androidx.credentials.** { *; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
 
 # Keep WebView JavascriptInterface methods intact for Capacitor bridge communication
 -keepclassmembers class * {

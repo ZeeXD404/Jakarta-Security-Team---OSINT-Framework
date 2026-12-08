@@ -42,11 +42,13 @@ import {
   PublicProfile,
   checkIsGroupMember,
   compressImageFileToDataUrl,
+  countLiveCallParticipants,
   createChatGroup,
   deleteChatMessage,
   ensureUserAccountAndProfile,
   fetchAccessibleGroups,
   fetchPublicProfile,
+  formatFriendlyError,
   isVerifiedOwnerDaoUser,
   joinGroupRoom,
   sanitizeSafeMediaUrl,
@@ -54,6 +56,7 @@ import {
   subscribeAllBannedUsersAdmin,
   subscribeGroupMessages,
   subscribeGroupMetadata,
+  subscribeMyAdminStatus,
   subscribeMyBanStatus,
   subscribeMyProfile,
   subscribePublicMessages
@@ -105,6 +108,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [myProfile, setMyProfile] = useState<PublicProfile | null>(null);
+  const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
   const [myBan, setMyBan] = useState<BannedUserRecord | null>(null);
   const [bannedUsers, setBannedUsers] = useState<BannedUserRecord[]>([]);
   const [stageView, setStageView] = useState<StageView>('public_chat');
@@ -124,6 +128,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [showStickerTray, setShowStickerTray] = useState(false);
   const [replyTo, setReplyTo] = useState<{ name: string; snippet: string } | null>(null);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [lastExpClientMs, setLastExpClientMs] = useState(0);
@@ -150,8 +155,11 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [joiningGroup, setJoiningGroup] = useState(false);
   const [copiedGroupId, setCopiedGroupId] = useState(false);
 
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const expToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Dedicated opening loading screen when entering Room Chat
   useEffect(() => {
@@ -161,10 +169,19 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     return () => clearTimeout(timer);
   }, []);
 
-  // Auth listener + real-time ban listener
+  // Clear stray timers on unmount
+  useEffect(() => {
+    return () => {
+      if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  // Auth listener + real-time ban & verified admin listeners
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubBan: (() => void) | null = null;
+    let unsubAdmin: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (unsubProfile) {
@@ -175,14 +192,23 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         unsubBan();
         unsubBan = null;
       }
+      if (unsubAdmin) {
+        unsubAdmin();
+        unsubAdmin = null;
+      }
 
       setAuthUser(user);
       if (!user) {
         setMyProfile(null);
         setMyBan(null);
+        setIsVerifiedAdmin(false);
         setAuthLoading(false);
         return;
       }
+
+      unsubAdmin = subscribeMyAdminStatus(user, (adminFlag) => {
+        setIsVerifiedAdmin(adminFlag);
+      });
 
       if (!isVerifiedOwnerDaoUser(user)) {
         unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
@@ -197,6 +223,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       try {
         const initialProfile = await ensureUserAccountAndProfile(user);
         setMyProfile(initialProfile);
+        fetchedUidsRef.current.add(initialProfile.uid);
         setProfileCache((prev) => ({ ...prev, [initialProfile.uid]: initialProfile }));
         unsubProfile = subscribeMyProfile(user.uid, (live) => {
           if (live) {
@@ -205,7 +232,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           }
         });
       } catch (err: any) {
-        setAuthError(err?.message || 'Gagal menyiapkan profil Room Chat.');
+        setAuthError(formatFriendlyError(err, 'Gagal menyiapkan profil Room Chat.'));
       } finally {
         setAuthLoading(false);
       }
@@ -215,20 +242,21 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       unsubAuth();
       if (unsubProfile) unsubProfile();
       if (unsubBan) unsubBan();
+      if (unsubAdmin) unsubAdmin();
     };
   }, []);
 
-  // Admin banned-users directory subscription
+  // Admin banned-users directory subscription (strictly gated on verified Firestore admin)
   useEffect(() => {
-    if (!myProfile?.isDaoSovereign) {
+    if (!isVerifiedAdmin) {
       setBannedUsers([]);
       return;
     }
     const unsub = subscribeAllBannedUsersAdmin(setBannedUsers);
     return () => unsub();
-  }, [myProfile?.isDaoSovereign]);
+  }, [isVerifiedAdmin]);
 
-  const isCurrentlyBanned = Boolean(myBan && !myProfile?.isDaoSovereign);
+  const isCurrentlyBanned = Boolean(myBan && !isVerifiedAdmin);
 
   // Public messages subscription (max 50)
   useEffect(() => {
@@ -255,37 +283,76 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     };
   }, [myProfile?.uid, isCurrentlyBanned]);
 
+  // Clear composer reply/error/delete confirmation when switching rooms
+  useEffect(() => {
+    setReplyTo(null);
+    setChatError(null);
+    setStagedPhotoUrl('');
+    setConfirmDeleteMsgId(null);
+    setShowStickerTray(false);
+  }, [stageView, activeGroup?.id]);
+
   // Active group metadata & 50-message stream
   useEffect(() => {
-    if (!myProfile || !activeGroup) {
+    if (!myProfile || !activeGroup || isCurrentlyBanned) {
       setGroupMessages([]);
       setIsGroupMember(false);
       return;
     }
 
+    const currentGroupId = activeGroup.id;
     let cancelled = false;
-    const unsubMeta = subscribeGroupMetadata(activeGroup.id, (updated) => {
-      if (updated && !cancelled) {
-        setActiveGroup(updated);
-        setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+    setGroupMessages([]);
+
+    const unsubMeta = subscribeGroupMetadata(currentGroupId, (updated) => {
+      if (cancelled) return;
+      if (!updated) {
+        // Group was deleted
+        setGroups((prev) => prev.filter((g) => g.id !== currentGroupId));
+        setActiveGroup(null);
+        setStageView('public_chat');
+        return;
       }
+      setActiveGroup(updated);
+      setGroups((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
     });
 
     let unsubMsgs: (() => void) | null = null;
-    void checkIsGroupMember(activeGroup.id, myProfile.uid).then((member) => {
-      if (cancelled) return;
-      setIsGroupMember(member);
-      if (member) {
-        unsubMsgs = subscribeGroupMessages(activeGroup.id, setGroupMessages);
-      }
-    });
+    void checkIsGroupMember(currentGroupId, myProfile.uid)
+      .then((member) => {
+        if (cancelled) return;
+        setIsGroupMember(member);
+        if (member) {
+          unsubMsgs = subscribeGroupMessages(currentGroupId, setGroupMessages);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setIsGroupMember(false);
+      });
 
     return () => {
       cancelled = true;
       unsubMeta();
       if (unsubMsgs) unsubMsgs();
     };
-  }, [myProfile?.uid, activeGroup?.id]);
+  }, [myProfile?.uid, activeGroup?.id, isCurrentlyBanned]);
+
+  // Smart auto-scroll when entering a chat room or when new messages arrive near the bottom
+  const prevRoomKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (stageView !== 'public_chat' && stageView !== 'group_chat') return;
+    const roomKey = `${stageView}:${activeGroup?.id || 'public'}`;
+    const roomChanged = prevRoomKeyRef.current !== roomKey;
+    prevRoomKeyRef.current = roomKey;
+
+    const el = chatScrollRef.current;
+    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+    if (roomChanged || nearBottom) {
+      requestAnimationFrame(() => {
+        chatBottomRef.current?.scrollIntoView({ behavior: roomChanged ? 'auto' : 'smooth' });
+      });
+    }
+  }, [publicMessages.length, groupMessages.length, stageView, activeGroup?.id]);
 
   // Fetch sender profiles for avatars & frames
   useEffect(() => {
@@ -293,7 +360,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     const allMsgs = [...publicMessages, ...groupMessages];
     const missing = new Set<string>();
     for (const m of allMsgs) {
-      if (m.senderUid && !fetchedUidsRef.current.has(m.senderUid) && !profileCache[m.senderUid]) {
+      if (m.senderUid && !fetchedUidsRef.current.has(m.senderUid)) {
         missing.add(m.senderUid);
       }
     }
@@ -307,7 +374,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         })
         .catch(() => {});
     }
-  }, [publicMessages, groupMessages, myProfile, profileCache]);
+  }, [publicMessages, groupMessages, myProfile?.uid]);
 
   const handleOpenSenderProfile = async (uid: string) => {
     const cached = profileCache[uid];
@@ -357,18 +424,23 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
   const dispatchMessage = async (opts: { text?: string; imageUrl?: string; stickerId?: string }) => {
     if (!myProfile) return;
-    const isGroupStage = stageView === 'group_chat' && activeGroup && isGroupMember;
+    if (stageView === 'group_chat' && (!activeGroup || !isGroupMember)) {
+      setChatError('Tunggu sebentar hingga keanggotaan grup selesai diverifikasi.');
+      return;
+    }
+    const targetGroupId = stageView === 'group_chat' && activeGroup ? activeGroup.id : undefined;
     setChatError(null);
     setSendingMsg(true);
     try {
       const res = await sendChatMessageWithExp({
         profile: myProfile,
-        groupId: isGroupStage ? activeGroup.id : undefined,
+        groupId: targetGroupId,
         text: opts.text,
         imageUrl: opts.imageUrl,
         stickerId: opts.stickerId,
         replyTo,
-        lastExpClientMs
+        lastExpClientMs,
+        isVerifiedAdmin
       });
 
       setDraftText('');
@@ -379,17 +451,35 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       if (res.expAwarded) {
         setLastExpClientMs(res.newExpClientMs);
         if (res.leveledUp) {
-          setExpToast(`Naik Level ke Lv. ${res.leveledUp.toLevel} · ${res.leveledUp.realmName}`);
+          setExpToast(`Naik Lv. ${res.leveledUp.toLevel} · ${res.leveledUp.realmName}`);
         } else {
           setExpToast('+25 EXP');
         }
-        setTimeout(() => setExpToast(null), 3200);
+        if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
+        expToastTimerRef.current = setTimeout(() => setExpToast(null), 3200);
       }
       setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
-      setChatError(err?.message || 'Gagal mengirim pesan.');
+      setChatError(formatFriendlyError(err, 'Gagal mengirim pesan.'));
     } finally {
       setSendingMsg(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msgId: string) => {
+    if (confirmDeleteMsgId !== msgId) {
+      setConfirmDeleteMsgId(msgId);
+      return;
+    }
+    setConfirmDeleteMsgId(null);
+    setChatError(null);
+    try {
+      await deleteChatMessage(
+        msgId,
+        stageView === 'group_chat' ? activeGroup?.id : undefined
+      );
+    } catch (err: any) {
+      setChatError(formatFriendlyError(err, 'Gagal menghapus pesan.'));
     }
   };
 
@@ -429,7 +519,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       setNewGroupDesc('');
       setNewGroupInviteCode('');
     } catch (err: any) {
-      setGroupError(err?.message || 'Gagal membuat grup.');
+      setGroupError(formatFriendlyError(err, 'Gagal membuat grup.'));
     } finally {
       setCreatingGroup(false);
     }
@@ -437,11 +527,17 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
   const handleJoinGroup = async (groupId: string, inviteCode?: string) => {
     if (!myProfile) return;
+    const trimmedId = groupId.trim();
+    if (activeGroup?.id === trimmedId && isGroupMember) {
+      setStageView('group_chat');
+      setMobilePane('stage');
+      return;
+    }
     setGroupError(null);
     setJoiningGroup(true);
     try {
       const joined = await joinGroupRoom({
-        groupId,
+        groupId: trimmedId,
         profile: myProfile,
         inviteCode
       });
@@ -452,9 +548,20 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       setGroupModalMode(null);
       setJoinGroupIdInput('');
       setJoinInviteInput('');
-      setGroups((prev) => (prev.some((g) => g.id === joined.id) ? prev : [joined, ...prev]));
+      setGroups((prev) =>
+        prev.some((g) => g.id === joined.id)
+          ? prev.map((g) => (g.id === joined.id ? joined : g))
+          : [joined, ...prev]
+      );
     } catch (err: any) {
-      setGroupError(err?.message || 'Gagal bergabung ke grup.');
+      const msg = formatFriendlyError(err, 'Gagal bergabung ke grup.');
+      setGroupError(msg);
+      // Surface join errors when triggered from sidebar/rail (especially private groups needing invite code)
+      if (!groupModalMode) {
+        setJoinGroupIdInput(trimmedId);
+        setJoinInviteInput('');
+        setGroupModalMode('join');
+      }
     } finally {
       setJoiningGroup(false);
     }
@@ -476,6 +583,46 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           </div>
           <div className="w-48 h-1.5 mx-auto bg-gray-100 rounded-full overflow-hidden">
             <div className="h-full bg-gray-900 rounded-full animate-[pulse_1s_ease-in-out_infinite] w-2/3 mx-auto" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 2A. BANNED USER LOCKOUT (checked before !myProfile fallback) ====================
+  if (authUser && myBan && !isVerifiedAdmin) {
+    return (
+      <div className="fixed inset-0 z-50 jst-room-surface flex flex-col items-center justify-center p-6 bg-gray-50">
+        <div className="w-full max-w-md bg-white border border-red-200 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-lg">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-600 text-white flex items-center justify-center">
+            <Ban className="size-7" />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-gray-900">Akun Anda Diblokir dari APK JST</h2>
+            <p className="text-xs text-gray-600 leading-relaxed">
+              Akses Anda ke JST-OSINT, Room Chat, dan Marketplace telah dinonaktifkan oleh Admin (DAO SURGAWI).
+            </p>
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
+              Alasan: <strong>{myBan.reason}</strong>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={() => void signOutAccount()}
+              className="flex-1 min-h-[44px] px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+            >
+              Keluar Akun Google
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 min-h-[44px] px-4 py-2 border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-semibold rounded-xl cursor-pointer"
+              >
+                Tutup
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -553,7 +700,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             </div>
 
             {authError && (
-              <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700">
+              <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700 whitespace-pre-line select-text break-words leading-relaxed">
                 {authError}
               </div>
             )}
@@ -573,45 +720,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     );
   }
 
-  // ==================== 2B. BANNED USER LOCKOUT ====================
-  if (myBan && !myProfile.isDaoSovereign) {
-    return (
-      <div className="fixed inset-0 z-50 jst-room-surface flex flex-col items-center justify-center p-6 bg-gray-50">
-        <div className="w-full max-w-md bg-white border border-red-200 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-lg">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-600 text-white flex items-center justify-center">
-            <Ban className="size-7" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-bold text-gray-900">Akun Anda Diblokir dari APK JST</h2>
-            <p className="text-xs text-gray-600 leading-relaxed">
-              Akses Anda ke JST-OSINT, Room Chat, dan Marketplace telah dinonaktifkan oleh Admin (DAO SURGAWI).
-            </p>
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
-              Alasan: <strong>{myBan.reason}</strong>
-            </div>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <button
-              type="button"
-              onClick={() => void signOutAccount()}
-              className="flex-1 min-h-[44px] px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
-            >
-              Keluar Akun Google
-            </button>
-            {onClose && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="flex-1 min-h-[44px] px-4 py-2 border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-semibold rounded-xl cursor-pointer"
-              >
-                Tutup
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
+  // Banned lockout is handled above before sign-in screen fallback.
 
   // ==================== 3. DISCORD + WHATSAPP HYBRID WORKSPACE ====================
   const bannedUidSet = new Set<string>(bannedUsers.map((b) => b.uid));
@@ -659,7 +768,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         {activeMessages.map((msg) => {
           const cachedSender = profileCache[msg.senderUid];
           const isMine = msg.senderUid === myProfile.uid;
-          const canDelete = isMine || myProfile.isDaoSovereign;
+          const canDelete =
+            isMine ||
+            isVerifiedAdmin ||
+            (stageView === 'group_chat' && activeGroup?.ownerUid === myProfile.uid);
           const effectiveLevel = msg.isDaoSovereign ? 99999 : msg.senderLevel;
           const realmInfo = getRealmForLevel(effectiveLevel, msg.isDaoSovereign);
           const activeFrame = cachedSender?.equippedFrame || msg.senderFrame;
@@ -713,19 +825,27 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 {/* Bubble Container or Frameless Sticker */}
                 <div className={`flex items-end gap-1.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
                   {isPureSticker && sticker ? (
-                    <div
-                      className="px-4 py-3 rounded-2xl border border-gray-200 shadow-xs flex flex-col items-center justify-center min-w-[116px] select-none"
-                      style={{
-                        background: `linear-gradient(135deg, ${sticker.bgFrom}, ${sticker.bgTo})`
-                      }}
-                    >
-                      <span className="text-4xl leading-none">{sticker.badge}</span>
-                      <span
-                        className="mt-1.5 text-[11px] font-extrabold tracking-wide uppercase"
-                        style={{ color: sticker.accent }}
+                    <div className="flex flex-col gap-1">
+                      {msg.replyToName && (
+                        <div className="px-2.5 py-1 bg-white/90 border border-gray-200 border-l-2 border-l-gray-500 rounded-lg text-[11px] text-gray-700 shadow-2xs">
+                          <div className="font-semibold text-gray-900">{msg.replyToName}</div>
+                          <div className="truncate max-w-[200px]">{msg.replyToSnippet}</div>
+                        </div>
+                      )}
+                      <div
+                        className="px-4 py-3 rounded-2xl border border-gray-200 shadow-xs flex flex-col items-center justify-center min-w-[116px] select-none"
+                        style={{
+                          background: `linear-gradient(135deg, ${sticker.bgFrom}, ${sticker.bgTo})`
+                        }}
                       >
-                        {sticker.caption}
-                      </span>
+                        <span className="text-4xl leading-none">{sticker.badge}</span>
+                        <span
+                          className="mt-1.5 text-[11px] font-extrabold tracking-wide uppercase"
+                          style={{ color: sticker.accent }}
+                        >
+                          {sticker.caption}
+                        </span>
+                      </div>
                     </div>
                   ) : (
                     <div
@@ -784,19 +904,25 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                         <Reply className="size-3.5" />
                       </button>
                       {canDelete && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void deleteChatMessage(
-                              msg.id,
-                              stageView === 'group_chat' ? activeGroup?.id : undefined
-                            )
-                          }
-                          title="Hapus"
-                          className="p-1 text-gray-400 hover:text-red-600 rounded cursor-pointer"
-                        >
-                          <Trash2 className="size-3.5" />
-                        </button>
+                        confirmDeleteMsgId === msg.id ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMessage(msg.id)}
+                            onBlur={() => setConfirmDeleteMsgId(null)}
+                            className="px-1.5 py-0.5 bg-red-600 text-white text-[10px] font-bold rounded cursor-pointer"
+                          >
+                            Hapus?
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMessage(msg.id)}
+                            title="Hapus"
+                            className="p-1 text-gray-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -823,7 +949,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           }}
           title="Ruang Diskusi Publik JST"
           className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-            !activeGroup && (stageView === 'public_chat' || stageView === 'profile' || stageView === 'store')
+            stageView === 'public_chat'
               ? 'bg-gray-900 text-white shadow-sm'
               : 'bg-white text-gray-800 border border-gray-200 hover:bg-gray-900 hover:text-white'
           }`}
@@ -838,6 +964,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           {groups.map((grp) => {
             const isSelected = activeGroup?.id === grp.id;
             const initial = grp.name.trim().slice(0, 2).toUpperCase() || 'GR';
+            const liveCallCount = countLiveCallParticipants(grp);
             return (
               <button
                 key={grp.id}
@@ -851,10 +978,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 }`}
               >
                 <span>{initial}</span>
-                {grp.activeCallUids.length > 0 && (
+                {liveCallCount > 0 && (
                   <span
                     className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-gray-100"
-                    title="Panggilan aktif"
+                    title={`Panggilan aktif (${liveCallCount}/${MAX_GROUP_CALL_PARTICIPANTS})`}
                   />
                 )}
               </button>
@@ -892,7 +1019,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
         <button
           type="button"
-          onClick={() => setStageView('store')}
+          onClick={() => {
+            setActiveGroup(null);
+            setStageView('store');
+          }}
           title="Toko Bingkai (QRIS)"
           className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
             stageView === 'store'
@@ -905,7 +1035,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
         <button
           type="button"
-          onClick={() => setStageView('profile')}
+          onClick={() => {
+            setActiveGroup(null);
+            setStageView('profile');
+          }}
           title="Nameplate & Profil Saya"
           className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
             stageView === 'profile'
@@ -916,7 +1049,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           <UserCircle2 className="size-5" />
         </button>
 
-        {myProfile.isDaoSovereign && (
+        {isVerifiedAdmin && (
           <button
             type="button"
             onClick={() => {
@@ -1003,7 +1136,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   onClick={() => {
                     void navigator.clipboard?.writeText(activeGroup.id);
                     setCopiedGroupId(true);
-                    setTimeout(() => setCopiedGroupId(false), 2000);
+                    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+                    copyTimerRef.current = setTimeout(() => setCopiedGroupId(false), 2000);
                   }}
                   className="w-full min-h-[34px] px-2.5 py-1 bg-gray-50 border border-gray-200 hover:bg-gray-100 rounded-lg text-[11px] font-medium text-gray-700 flex items-center justify-between cursor-pointer"
                 >
@@ -1056,7 +1190,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                       stageView === 'group_call' ? 'text-gray-200' : 'text-emerald-700 font-semibold'
                     }`}
                   >
-                    {activeGroup.activeCallUids.length}/{MAX_GROUP_CALL_PARTICIPANTS}
+                    {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
                   </span>
                 </button>
               </div>
@@ -1136,7 +1270,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   <span>Toko Bingkai (QRIS)</span>
                 </button>
 
-                {myProfile.isDaoSovereign && (
+                {isVerifiedAdmin && (
                   <button
                     type="button"
                     onClick={() => {
@@ -1233,7 +1367,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                             <span>{grp.memberCount} anggota</span>
                             <span className="flex items-center gap-1 text-emerald-700 font-medium">
                               <PhoneCall className="size-3" />
-                              {grp.activeCallUids.length}/{MAX_GROUP_CALL_PARTICIPANTS}
+                              {countLiveCallParticipants(grp)}/{MAX_GROUP_CALL_PARTICIPANTS}
                             </span>
                           </div>
                         </div>
@@ -1332,7 +1466,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
           <div className="flex items-center gap-2 shrink-0">
             {expToast && (
-              <span className="hidden sm:inline-flex items-center px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
+              <span className="inline-flex items-center px-2 sm:px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] sm:text-xs font-semibold text-emerald-700 max-w-[140px] sm:max-w-none truncate">
                 {expToast}
               </span>
             )}
@@ -1345,7 +1479,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 className="min-h-[40px] px-3 py-1.5 border border-gray-200 hover:bg-gray-50 rounded-xl text-xs font-semibold text-gray-900 flex items-center gap-1.5 cursor-pointer"
               >
                 <PhoneCall className="size-3.5 text-emerald-600" />
-                <span className="hidden sm:inline">Call ({activeGroup.activeCallUids.length}/5)</span>
+                <span className="hidden sm:inline">
+                  Call ({countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS})
+                </span>
               </button>
             )}
             {stageView === 'group_call' && activeGroup && (
@@ -1377,7 +1513,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         {isChatStage ? (
           <>
             {/* Scrollable WhatsApp-style Message Feed */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-5 bg-[#F6F7F9]">
+            <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3 sm:p-5 bg-[#F6F7F9]">
               {renderChatBubbles()}
             </div>
 
@@ -1529,13 +1665,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           </>
         ) : stageView === 'group_call' && activeGroup ? (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <WebRtcCallRoom group={activeGroup} myProfile={myProfile} />
+            <WebRtcCallRoom
+              group={activeGroup}
+              myProfile={myProfile}
+              isVerifiedAdmin={isVerifiedAdmin}
+            />
           </div>
         ) : stageView === 'profile' ? (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
             <div className="max-w-5xl mx-auto">
               <ProfileEditorPanel
                 myProfile={myProfile}
+                isVerifiedAdmin={isVerifiedAdmin}
                 bannedUids={bannedUidSet}
                 onOpenFrameStore={(frameId) => {
                   setPreselectedFrameId(frameId || null);
@@ -1549,15 +1690,17 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             <div className="max-w-5xl mx-auto">
               <MarketplacePanel
                 myProfile={myProfile}
+                isVerifiedAdmin={isVerifiedAdmin}
                 onInspectSeller={(uid) => void handleOpenSenderProfile(uid)}
               />
             </div>
           </div>
-        ) : stageView === 'moderation' && myProfile.isDaoSovereign ? (
+        ) : stageView === 'moderation' && isVerifiedAdmin ? (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
             <div className="max-w-5xl mx-auto">
               <AdminBanPanel
                 myProfile={myProfile}
+                isVerifiedAdmin={isVerifiedAdmin}
                 bannedUsers={bannedUsers}
                 onInspectProfile={(prof) => setInspectedProfile(prof)}
               />
@@ -1568,6 +1711,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             <div className="max-w-5xl mx-auto">
               <FrameStoreQrisPanel
                 myProfile={myProfile}
+                isVerifiedAdmin={isVerifiedAdmin}
                 preselectedFrameId={preselectedFrameId}
                 onClearPreselected={() => setPreselectedFrameId(null)}
               />
@@ -1725,7 +1869,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       <PublicProfileModal
         profile={inspectedProfile}
         onClose={() => setInspectedProfile(null)}
-        viewerIsDaoAdmin={myProfile.isDaoSovereign}
+        viewerIsDaoAdmin={isVerifiedAdmin}
         adminUid={myProfile.uid}
         bannedUids={bannedUidSet}
       />

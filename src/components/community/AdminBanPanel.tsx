@@ -6,20 +6,27 @@ import {
   adminUpdateUserRolesAndExp,
   banUserAccount,
   fetchLeaderboardProfiles,
+  formatFriendlyError,
   unbanUserAccount
 } from '../../services/communityService';
-import { calculateCultivationProgress } from '../../shared/cultivationSystem';
+import { calculateCultivationProgress, getTotalExpForLevel } from '../../shared/cultivationSystem';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
+
+const EXP_LV10 = getTotalExpForLevel(10);
+const EXP_LV50 = getTotalExpForLevel(50);
+const EXP_LV100 = getTotalExpForLevel(100);
 
 interface AdminBanPanelProps {
   myProfile: PublicProfile;
   bannedUsers: BannedUserRecord[];
+  isVerifiedAdmin?: boolean;
   onInspectProfile?: (profile: PublicProfile) => void;
 }
 
 export default function AdminBanPanel({
   myProfile,
   bannedUsers,
+  isVerifiedAdmin = false,
   onInspectProfile
 }: AdminBanPanelProps) {
   const [members, setMembers] = useState<PublicProfile[]>([]);
@@ -62,7 +69,7 @@ export default function AdminBanPanel({
     });
   }, [members, memberSearch]);
 
-  if (!myProfile.isDaoSovereign) {
+  if (!isVerifiedAdmin) {
     return null;
   }
 
@@ -73,19 +80,21 @@ export default function AdminBanPanel({
     setErrorMsg(null);
     setFeedback(null);
     try {
-      await adminUpdateUserRolesAndExp(editingMember.uid, editRoles, editExp, editDaoSovereign);
+      const safeExp = Number.isFinite(editExp) ? Math.max(0, Math.floor(editExp)) : 0;
+      const nextDao = editingMember.uid === myProfile.uid ? editingMember.isDaoSovereign : editDaoSovereign;
+      await adminUpdateUserRolesAndExp(editingMember.uid, editRoles, safeExp, nextDao);
       setFeedback(`Perubahan role & level untuk "${editingMember.username}" berhasil disimpan.`);
       setEditingMember(null);
       const fresh = await fetchLeaderboardProfiles(50);
       setMembers(fresh);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal memperbarui role & level.');
+      setErrorMsg(formatFriendlyError(err, 'Gagal memperbarui role & level.'));
     } finally {
       setRoleBusy(false);
     }
   };
 
-  const handleBan = async (targetUid: string, targetUsername: string, reason: string) => {
+  const handleBan = async (targetUid: string, targetUsername: string, reason: string): Promise<boolean> => {
     setErrorMsg(null);
     setFeedback(null);
     setBusyUid(targetUid);
@@ -97,8 +106,10 @@ export default function AdminBanPanel({
         adminUid: myProfile.uid
       });
       setFeedback(`Akun "${targetUsername}" berhasil di-banned dari seluruh APK JST.`);
+      return true;
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal mem-banned akun.');
+      setErrorMsg(formatFriendlyError(err, 'Gagal mem-banned akun.'));
+      return false;
     } finally {
       setBusyUid(null);
     }
@@ -112,7 +123,7 @@ export default function AdminBanPanel({
       await unbanUserAccount(targetUid);
       setFeedback(`Pemblokiran "${username}" telah dicabut.`);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Gagal mencabut status banned.');
+      setErrorMsg(formatFriendlyError(err, 'Gagal mencabut status banned.'));
     } finally {
       setBusyUid(null);
     }
@@ -121,10 +132,12 @@ export default function AdminBanPanel({
   const handleManualBanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualUid.trim()) return;
-    await handleBan(manualUid, manualUsername || 'Pengguna JST', manualReason);
-    setManualUid('');
-    setManualUsername('');
-    setManualReason('');
+    const ok = await handleBan(manualUid, manualUsername || 'Pengguna JST', manualReason);
+    if (ok) {
+      setManualUid('');
+      setManualUsername('');
+      setManualReason('');
+    }
   };
 
   return (
@@ -372,7 +385,10 @@ export default function AdminBanPanel({
                     <span className="text-gray-400 italic">Belum ada role khusus.</span>
                   )}
                   {editRoles.map((r, idx) => {
-                    const [col, name] = r.includes('|') ? r.split('|') : ['#ef3abc', r];
+                    const pipeIdx = r.indexOf('|');
+                    const rawCol = pipeIdx > 0 ? r.slice(0, pipeIdx).trim() : '#ef3abc';
+                    const col = /^#[0-9a-fA-F]{6}$/.test(rawCol) ? rawCol : '#ef3abc';
+                    const name = pipeIdx > 0 ? r.slice(pipeIdx + 1).trim() : r;
                     return (
                       <span
                         key={idx}
@@ -433,29 +449,29 @@ export default function AdminBanPanel({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditExp(1000)}
+                    onClick={() => setEditExp(EXP_LV10)}
                     className="p-2 border border-gray-200 hover:bg-gray-50 rounded-lg font-semibold text-gray-800 cursor-pointer"
                   >
-                    Lv. 10 (1k EXP)
+                    Lv. 10 ({EXP_LV10.toLocaleString('id-ID')})
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditExp(50000)}
+                    onClick={() => setEditExp(EXP_LV50)}
                     className="p-2 border border-gray-200 hover:bg-gray-50 rounded-lg font-semibold text-gray-800 cursor-pointer"
                   >
-                    Lv. 50 (50k EXP)
+                    Lv. 50 ({EXP_LV50.toLocaleString('id-ID')})
                   </button>
                   <button
                     type="button"
-                    onClick={() => setEditExp(200000)}
+                    onClick={() => setEditExp(EXP_LV100)}
                     className="p-2 border border-gray-200 hover:bg-gray-50 rounded-lg font-semibold text-gray-800 cursor-pointer"
                   >
-                    Lv. 100 (200k)
+                    Lv. 100 ({EXP_LV100.toLocaleString('id-ID')})
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setEditExp(9999999);
+                      setEditExp(EXP_LV100);
                       setEditDaoSovereign(true);
                     }}
                     className="p-2 border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded-lg font-bold cursor-pointer"
@@ -465,13 +481,25 @@ export default function AdminBanPanel({
                 </div>
 
                 <div>
-                  <span className="text-[11px] text-gray-500 block mb-1">Custom Total EXP:</span>
+                  <span className="text-[11px] text-gray-500 block mb-1">
+                    Custom Total EXP · Hasil:{' '}
+                    <strong className="text-gray-800">
+                      {(() => {
+                        const preview = calculateCultivationProgress(editExp, editDaoSovereign);
+                        return `Lv. ${preview.level} (${preview.realmName})`;
+                      })()}
+                    </strong>
+                  </span>
                   <input
                     type="number"
                     min={0}
                     max={999999999}
-                    value={editExp}
-                    onChange={(e) => setEditExp(Number(e.target.value))}
+                    step={1}
+                    value={Number.isFinite(editExp) ? editExp : 0}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setEditExp(Number.isFinite(val) && val >= 0 ? Math.min(999999999, Math.floor(val)) : 0);
+                    }}
                     className="w-full min-h-[36px] px-3 py-1 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-lg text-xs text-gray-900 outline-none tabular-nums"
                   />
                 </div>
@@ -480,12 +508,13 @@ export default function AdminBanPanel({
                   <input
                     type="checkbox"
                     id="daoSovCheck"
+                    disabled={editingMember.uid === myProfile.uid}
                     checked={editDaoSovereign}
                     onChange={(e) => setEditDaoSovereign(e.target.checked)}
-                    className="rounded border-gray-300 text-gray-900 focus:ring-gray-900 size-4 cursor-pointer"
+                    className="rounded border-gray-300 text-gray-900 focus:ring-gray-900 size-4 cursor-pointer disabled:opacity-50"
                   />
                   <label htmlFor="daoSovCheck" className="font-bold text-gray-800 cursor-pointer">
-                    Status Tertinggi DAO SURGAWI (Sovereign Owner)
+                    Status Tertinggi DAO SURGAWI (Admin Penuh)
                   </label>
                 </div>
               </div>
