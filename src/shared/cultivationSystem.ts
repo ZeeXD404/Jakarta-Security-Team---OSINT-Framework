@@ -119,6 +119,7 @@ export interface ProfileFrameCatalogItem {
 export const OWNER_DAO_EMAIL = 'lolzedever@gmail.com';
 export const FRAME_PRICE_IDR = 15000;
 export const EXP_PER_CHAT_MESSAGE = 25;
+export const EXP_PER_ANIME_EPISODE = 100;
 export const MAX_CHAT_VISIBLE_LIMIT = 50;
 export const MAX_GROUP_CALL_PARTICIPANTS = 5;
 export const QRIS_MERCHANT_IMAGE_PATH = '/assets/aistudio/1796741381532_ab1c28ac.png';

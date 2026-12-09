@@ -7,6 +7,7 @@ import {
   Crown,
   Edit3,
   Plus,
+  RefreshCw,
   Search,
   Shield,
   ShieldAlert,
@@ -54,6 +55,7 @@ import {
 import { calculateCultivationProgress, getTotalExpForLevel } from '../../shared/cultivationSystem';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 import AchievementBadgeSvg from './AchievementBadgeSvg';
+import { encodeRoleTag } from './DiscordNameplateCard';
 
 const EXP_LV10 = getTotalExpForLevel(10);
 const EXP_LV50 = getTotalExpForLevel(50);
@@ -137,11 +139,23 @@ export default function AdminBanPanel({
   const [assigningBadge, setAssigningBadge] = useState<AchievementBadgeRecord | null>(null);
   const [assignSearch, setAssignSearch] = useState('');
 
+  const [refreshingMembers, setRefreshingMembers] = useState(false);
+
+  const loadMembersDirectory = async () => {
+    setRefreshingMembers(true);
+    try {
+      const list = await fetchLeaderboardProfiles(50);
+      setMembers(list);
+    } catch {
+      // ignore
+    } finally {
+      setRefreshingMembers(false);
+    }
+  };
+
   useEffect(() => {
     if (!isVerifiedAdmin) return;
-    void fetchLeaderboardProfiles(50)
-      .then(setMembers)
-      .catch(() => {});
+    void loadMembersDirectory();
   }, [isVerifiedAdmin]);
 
   useEffect(() => {
@@ -358,7 +372,9 @@ export default function AdminBanPanel({
 
   // --- Mute Handlers ---
   const computeMuteMins = (): number => {
-    const num = Math.max(1, Math.floor(Number(muteVal) || 15));
+    const trimmed = muteVal.trim();
+    const parsed = trimmed !== '' ? Number(trimmed) : NaN;
+    const num = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 15;
     const mult = muteUnit === 'd' ? 1440 : muteUnit === 'h' ? 60 : 1;
     return Math.min(525600, num * mult);
   };
@@ -567,15 +583,26 @@ export default function AdminBanPanel({
                 <UserCheck className="size-4 text-[#5865f2]" />
                 <span>Direktori Pengguna ({filteredMembers.length})</span>
               </h4>
-              <div className="relative w-full sm:w-52">
-                <Search className="size-3.5 text-[#80848e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={memberSearch}
-                  onChange={(e) => setMemberSearch(e.target.value)}
-                  placeholder="Cari username / UID..."
-                  className="w-full min-h-[36px] pl-8 pr-3 py-1 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
-                />
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-52">
+                  <Search className="size-3.5 text-[#80848e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={memberSearch}
+                    onChange={(e) => setMemberSearch(e.target.value)}
+                    placeholder="Cari username / UID..."
+                    className="w-full min-h-[36px] pl-8 pr-3 py-1 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={refreshingMembers}
+                  onClick={() => void loadMembersDirectory()}
+                  title="Segarkan direktori anggota"
+                  className="min-h-[36px] min-w-[36px] bg-[#111214] border border-white/[0.08] hover:border-[#5865f2] rounded-lg flex items-center justify-center text-[#b5bac1] hover:text-white cursor-pointer shrink-0"
+                >
+                  <RefreshCw className={`size-3.5 ${refreshingMembers ? 'animate-spin' : ''}`} />
+                </button>
               </div>
             </div>
 
@@ -1310,9 +1337,14 @@ export default function AdminBanPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      if (!newRoleName.trim()) return;
-                      const formatted = `${newRoleColor}|${newRoleName.trim().replace(/\|/g, '')}`;
-                      if (editRoles.length < 8 && !editRoles.includes(formatted)) {
+                      const cleanName = newRoleName.replace(/\|/g, '').trim().slice(0, 24);
+                      if (!cleanName) return;
+                      const formatted = encodeRoleTag(newRoleColor, cleanName);
+                      const hasDup = editRoles.some((r) => {
+                        const nm = r.slice(r.indexOf('|') + 1).trim().toLowerCase();
+                        return nm === cleanName.toLowerCase();
+                      });
+                      if (editRoles.length < 8 && !hasDup) {
                         setEditRoles([...editRoles, formatted]);
                         setNewRoleName('');
                       }

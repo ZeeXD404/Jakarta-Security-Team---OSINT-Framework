@@ -203,7 +203,8 @@ service cloud.firestore {
           'uid', 'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
           'equippedFrame', 'unlockedFrames', 'equippedNameplate', 'activityType', 'activityTitle',
           'activitySubtitle', 'activityExtra', 'roles', 'exp', 'messageCount',
-          'isDaoSovereign', 'lastExpAt', 'createdAt', 'updatedAt'
+          'isDaoSovereign', 'lastExpAt', 'lastWatchRewardAt', 'lastWatchedEpisodeKey',
+          'createdAt', 'updatedAt'
         ]) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.username is string && data.username.size() >= 2 && data.username.size() <= 32 &&
@@ -226,7 +227,64 @@ service cloud.firestore {
         data.messageCount is int && data.messageCount >= 0 &&
         data.isDaoSovereign is bool &&
         data.lastExpAt is timestamp &&
+        (!('lastWatchRewardAt' in data) || data.lastWatchRewardAt is timestamp) &&
+        (!('lastWatchedEpisodeKey' in data) || isValidId(data.lastWatchedEpisodeKey)) &&
         data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWatchedEpisode(data) {
+      return data.keys().hasAll([
+          'episodeKey', 'seriesTitle', 'episodeLabel',
+          'watchedSeconds', 'durationSeconds', 'expGranted', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'episodeKey', 'seriesTitle', 'episodeLabel',
+          'watchedSeconds', 'durationSeconds', 'expGranted', 'createdAt'
+        ]) &&
+        isValidId(data.episodeKey) &&
+        data.seriesTitle is string && data.seriesTitle.size() >= 1 && data.seriesTitle.size() <= 120 &&
+        data.episodeLabel is string && data.episodeLabel.size() >= 1 && data.episodeLabel.size() <= 64 &&
+        data.watchedSeconds is int && data.watchedSeconds >= 120 && data.watchedSeconds <= 86400 &&
+        data.durationSeconds is int && data.durationSeconds >= 120 && data.durationSeconds <= 86400 &&
+        data.expGranted is int && data.expGranted == 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWatchPartyState(data) {
+      return data.keys().hasAll([
+          'id', 'seriesSlug', 'seriesTitle', 'episodeSlug', 'episodeTitle',
+          'posterUrl', 'streamUrl', 'embedUrl', 'streamKind', 'serverName',
+          'resolution', 'isPlaying', 'positionSec', 'playbackRate',
+          'hostUid', 'hostName', 'hostOnlyControl', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'seriesSlug', 'seriesTitle', 'episodeSlug', 'episodeTitle',
+          'posterUrl', 'streamUrl', 'embedUrl', 'streamKind', 'serverName',
+          'resolution', 'isPlaying', 'positionSec', 'playbackRate',
+          'hostUid', 'hostName', 'hostOnlyControl', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.id == 'state' &&
+        data.seriesSlug is string && data.seriesSlug.size() >= 1 && data.seriesSlug.size() <= 140 &&
+        data.seriesTitle is string && data.seriesTitle.size() >= 1 && data.seriesTitle.size() <= 140 &&
+        data.episodeSlug is string && data.episodeSlug.size() >= 1 && data.episodeSlug.size() <= 140 &&
+        data.episodeTitle is string && data.episodeTitle.size() >= 1 && data.episodeTitle.size() <= 140 &&
+        isValidMediaUrl(data.posterUrl, 1024) &&
+        isValidMediaUrl(data.streamUrl, 2048) &&
+        isValidMediaUrl(data.embedUrl, 2048) &&
+        data.streamKind in ['hls', 'mp4', 'iframe'] &&
+        data.serverName is string && data.serverName.size() <= 64 &&
+        data.resolution in ['Auto', '1080p', '720p', '480p', '360p'] &&
+        data.isPlaying is bool &&
+        (data.positionSec is int || data.positionSec is float) &&
+        data.positionSec >= 0 && data.positionSec <= 86400 &&
+        (data.playbackRate is int || data.playbackRate is float) &&
+        data.playbackRate >= 0.5 && data.playbackRate <= 2.0 &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 32 &&
+        data.hostOnlyControl is bool &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 32 &&
         data.updatedAt is timestamp;
     }
 
@@ -600,9 +658,32 @@ service cloud.firestore {
             incoming().messageCount == existing().messageCount + 1 &&
             incoming().lastExpAt == request.time &&
             request.time >= existing().lastExpAt + duration.value(2, 's')
+          ) ||
+          // Tier 2C: Fixed +100 EXP increment for genuinely completed episode (anti-replay ledger + 120s cooldown)
+          (
+            isOwner(userId) &&
+            isNotMuted() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['exp', 'lastWatchRewardAt', 'lastWatchedEpisodeKey', 'updatedAt']) &&
+            isValidId(incoming().lastWatchedEpisodeKey) &&
+            incoming().exp == existing().exp + 100 &&
+            incoming().lastWatchRewardAt == request.time &&
+            (!('lastWatchRewardAt' in existing()) || request.time >= existing().lastWatchRewardAt + duration.value(120, 's')) &&
+            existsAfter(/databases/$(database)/documents/profiles/$(userId)/watched_episodes/$(incoming().lastWatchedEpisodeKey))
           )
         );
       allow delete: if false;
+
+      match /watched_episodes/{episodeKey} {
+        allow get: if isValidId(userId) && isValidId(episodeKey) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(episodeKey) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
+          isOwner(userId) &&
+          !exists(/databases/$(database)/documents/profiles/$(userId)/watched_episodes/$(episodeKey)) &&
+          isValidWatchedEpisode(incoming()) &&
+          incoming().episodeKey == episodeKey &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
     }
 
     // Public Chat Room (Latest 50 query in client)
@@ -766,6 +847,42 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() &&
           (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+      }
+
+      match /watch_party/{docId} {
+        allow get: if isValidId(groupId) && docId == 'state' && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow list: if isValidId(groupId) && isNotBanned() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+        allow create: if isValidId(groupId) && docId == 'state' && isVerifiedUser() && isNotBanned() && isNotMuted() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+          isValidWatchPartyState(incoming()) &&
+          incoming().hostUid == request.auth.uid &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(groupId) && docId == 'state' && isVerifiedUser() && isNotBanned() && isNotMuted() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+          isValidWatchPartyState(incoming()) &&
+          incoming().updatedByUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          (
+            existing().hostOnlyControl == false ||
+            existing().hostUid == request.auth.uid ||
+            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid) ||
+            isAdmin()
+          ) &&
+          (
+            incoming().hostUid == existing().hostUid ||
+            existing().hostUid == request.auth.uid ||
+            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid) ||
+            isAdmin()
+          );
+        allow delete: if isValidId(groupId) && docId == 'state' && isVerifiedUser() &&
+          (
+            isAdmin() ||
+            existing().hostUid == request.auth.uid ||
+            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid)
+          );
       }
     }
 

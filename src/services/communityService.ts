@@ -22,6 +22,7 @@ import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebaseClient';
 import {
   AnimatedFrameId,
+  EXP_PER_ANIME_EPISODE,
   EXP_PER_CHAT_MESSAGE,
   FRAME_PRICE_IDR,
   MAX_CHAT_VISIBLE_LIMIT,
@@ -33,6 +34,7 @@ import {
   calculateCultivationProgress,
   isValidFrameId
 } from '../shared/cultivationSystem';
+import type { VideoResolutionLabel } from '../shared/anichinTypes';
 import {
   AchievementBadgeRecord,
   BadgeAnimationSpeed,
@@ -177,6 +179,39 @@ export interface ChatGroupRecord {
   updatedAtMs: number;
 }
 
+export interface WatchedEpisodeRecord {
+  episodeKey: string;
+  seriesTitle: string;
+  episodeLabel: string;
+  watchedSeconds: number;
+  durationSeconds: number;
+  expGranted: number;
+  createdAtMs: number;
+}
+
+export interface WatchPartyState {
+  id: 'state';
+  seriesSlug: string;
+  seriesTitle: string;
+  episodeSlug: string;
+  episodeTitle: string;
+  posterUrl: string;
+  streamUrl: string;
+  embedUrl: string;
+  streamKind: 'hls' | 'mp4' | 'iframe';
+  serverName: string;
+  resolution: VideoResolutionLabel;
+  isPlaying: boolean;
+  positionSec: number;
+  playbackRate: number;
+  hostUid: string;
+  hostName: string;
+  hostOnlyControl: boolean;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAtMs: number;
+}
+
 export interface CallParticipantRecord {
   uid: string;
   username: string;
@@ -241,7 +276,13 @@ export function formatFriendlyError(err: unknown, fallback: string): string {
       const parsed = JSON.parse(raw) as { error?: string };
       const inner = String(parsed?.error || '').toLowerCase();
       if (inner.includes('permission') || inner.includes('missing or insufficient')) {
-        return 'Akses ditolak atau izin tidak mencukupi. Pastikan akun Anda aktif dan tidak diblokir.';
+        return 'Akses ditolak atau izin tidak mencukupi. Pastikan akun Anda aktif, tidak sedang dibisukan (mute), dan tidak diblokir.';
+      }
+      if (inner.includes('unavailable') || inner.includes('offline') || inner.includes('network')) {
+        return 'Koneksi ke server terganggu. Periksa internet Anda lalu coba kembali.';
+      }
+      if (inner.includes('resource-exhausted') || inner.includes('quota')) {
+        return 'Batas permintaan sementara tercapai. Tunggu beberapa saat lalu coba lagi.';
       }
       if (inner.includes('not-found') || inner.includes('no document to update')) {
         return 'Data yang dituju sudah tidak tersedia atau telah dihapus.';
@@ -253,6 +294,13 @@ export function formatFriendlyError(err: unknown, fallback: string): string {
       // fall through
     }
     return fallback;
+  }
+  const lowerRaw = raw.toLowerCase();
+  if (lowerRaw.includes('permission') || lowerRaw.includes('insufficient permissions')) {
+    return 'Akses ditolak. Pastikan akun Anda aktif dan tidak sedang terkena mute.';
+  }
+  if (lowerRaw.includes('unavailable') || lowerRaw.includes('the client is offline')) {
+    return 'Koneksi ke server sedang terputus. Coba beberapa saat lagi.';
   }
   return raw;
 }
@@ -950,6 +998,52 @@ function mapGroupDoc(id: string, d: Record<string, any>): ChatGroupRecord {
   };
 }
 
+const JOINED_GROUPS_STORAGE_PREFIX = 'jst_joined_groups_v1_';
+
+function readStoredJoinedGroupIds(uid: string): string[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(`${JOINED_GROUPS_STORAGE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((id): id is string => typeof id === 'string' && DOC_ID_REGEX.test(id))
+      .slice(0, 40);
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredJoinedGroupIds(uid: string, ids: string[]): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const deduped = Array.from(new Set(ids.filter((id) => DOC_ID_REGEX.test(id)))).slice(0, 40);
+    window.localStorage.setItem(`${JOINED_GROUPS_STORAGE_PREFIX}${uid}`, JSON.stringify(deduped));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function rememberJoinedGroupId(uid: string, groupId: string): void {
+  if (!uid || !DOC_ID_REGEX.test(groupId)) return;
+  const current = readStoredJoinedGroupIds(uid);
+  if (!current.includes(groupId)) {
+    writeStoredJoinedGroupIds(uid, [groupId, ...current]);
+  }
+}
+
+function forgetJoinedGroupId(uid: string, groupId: string): void {
+  if (!uid || !groupId) return;
+  const current = readStoredJoinedGroupIds(uid);
+  if (current.includes(groupId)) {
+    writeStoredJoinedGroupIds(
+      uid,
+      current.filter((id) => id !== groupId)
+    );
+  }
+}
+
 export async function fetchAccessibleGroups(uid: string): Promise<ChatGroupRecord[]> {
   try {
     const publicQ = query(collection(db, 'groups'), where('visibility', '==', 'public'), limit(25));
@@ -962,6 +1056,32 @@ export async function fetchAccessibleGroups(uid: string): Promise<ChatGroupRecor
     for (const s of ownSnaps.docs) {
       map.set(s.id, mapGroupDoc(s.id, s.data() || {}));
     }
+
+    // Rehydrate private/non-public joined groups persisted in local cache
+    const storedIds = readStoredJoinedGroupIds(uid);
+    const missingIds = storedIds.filter((id) => !map.has(id)).slice(0, 20);
+    if (missingIds.length > 0) {
+      const validIds: string[] = [];
+      await Promise.all(
+        missingIds.map(async (gid) => {
+          try {
+            const isMem = await checkIsGroupMember(gid, uid);
+            if (!isMem) return;
+            const grpSnap = await getDoc(doc(db, 'groups', gid));
+            if (!grpSnap.exists()) return;
+            map.set(gid, mapGroupDoc(gid, grpSnap.data() || {}));
+            validIds.push(gid);
+          } catch {
+            // skip deleted or inaccessible group
+          }
+        })
+      );
+      const retained = storedIds.filter((id) => map.has(id) || validIds.includes(id));
+      if (retained.length !== storedIds.length) {
+        writeStoredJoinedGroupIds(uid, retained);
+      }
+    }
+
     return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'groups');
@@ -1013,6 +1133,7 @@ export async function createChatGroup(params: {
       joinedAt: serverTimestamp()
     });
     await batch.commit();
+    rememberJoinedGroupId(params.profile.uid, groupId);
 
     return {
       id: groupId,
@@ -1082,12 +1203,47 @@ export async function joinGroupRoom(params: {
       return { ...grp, memberCount: grp.memberCount + 1 };
     });
 
+    rememberJoinedGroupId(params.profile.uid, cleanGroupId);
     return joinedGroup;
   } catch (err: any) {
     if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `groups/${cleanGroupId}/members`);
+  }
+}
+
+export async function leaveGroupRoom(groupId: string, uid: string): Promise<void> {
+  const cleanGroupId = groupId.trim();
+  if (!DOC_ID_REGEX.test(cleanGroupId) || !DOC_ID_REGEX.test(uid)) {
+    throw new Error('ID grup atau pengguna tidak valid.');
+  }
+  try {
+    const grpRef = doc(db, 'groups', cleanGroupId);
+    const memberRef = doc(db, 'groups', cleanGroupId, 'members', uid);
+    await runTransaction(db, async (tx) => {
+      const grpSnap = await tx.get(grpRef);
+      if (!grpSnap.exists()) return;
+      const grp = mapGroupDoc(cleanGroupId, grpSnap.data() || {});
+      if (grp.ownerUid === uid) {
+        throw new Error('Pemilik grup tidak dapat keluar langsung. Hapus grup atau biarkan grup tetap aktif.');
+      }
+      const memSnap = await tx.get(memberRef);
+      if (!memSnap.exists()) return;
+      tx.delete(memberRef);
+      if (grp.memberCount > 1) {
+        tx.update(grpRef, {
+          memberCount: grp.memberCount - 1,
+          updatedAt: serverTimestamp()
+        });
+      }
+    });
+    forgetJoinedGroupId(uid, cleanGroupId);
+  } catch (err: any) {
+    if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.DELETE, `groups/${cleanGroupId}/members/${uid}`);
   }
 }
 
@@ -2292,5 +2448,300 @@ export async function revokeBadgeFromUser(params: {
     handleFirestoreError(err, OperationType.WRITE, `user_badges/${cleanUid}`);
   }
 }
+
+// ==================== ANIME WATCH REWARD (+100 EXP) & NOBAR WATCH PARTY ====================
+
+function sanitizeWatchPartyHttpsUrl(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLen) return '';
+  if (!trimmed.startsWith('https://')) return '';
+  if (/[\s"'`<>\\]/.test(trimmed)) return '';
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' && u.hostname ? trimmed : '';
+  } catch {
+    return '';
+  }
+}
+
+export async function computeEpisodeKey(seriesSlug: string, episodeSlug: string): Promise<string> {
+  const normalized = `${seriesSlug.trim().toLowerCase()}::${episodeSlug.trim().toLowerCase()}`;
+  const encoder = new TextEncoder();
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(normalized));
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 40);
+  return `ep_${hex}`;
+}
+
+export function subscribeWatchedEpisodes(
+  uid: string,
+  onItems: (items: WatchedEpisodeRecord[]) => void
+): () => void {
+  if (!DOC_ID_REGEX.test(uid)) {
+    onItems([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'profiles', uid, 'watched_episodes'),
+    orderBy('createdAt', 'desc'),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items: WatchedEpisodeRecord[] = snap.docs.map((d) => {
+        const data = d.data() || {};
+        return {
+          episodeKey: String(data.episodeKey || d.id),
+          seriesTitle: String(data.seriesTitle || 'Anime / Donghua'),
+          episodeLabel: String(data.episodeLabel || 'Episode'),
+          watchedSeconds: typeof data.watchedSeconds === 'number' ? data.watchedSeconds : 0,
+          durationSeconds: typeof data.durationSeconds === 'number' ? data.durationSeconds : 0,
+          expGranted: typeof data.expGranted === 'number' ? data.expGranted : EXP_PER_ANIME_EPISODE,
+          createdAtMs: tsToMs(data.createdAt)
+        };
+      });
+      onItems(items);
+    },
+    () => {
+      onItems([]);
+    }
+  );
+}
+
+export async function claimEpisodeWatchExpReward(params: {
+  uid: string;
+  seriesSlug: string;
+  episodeSlug: string;
+  seriesTitle: string;
+  episodeLabel: string;
+  watchedSeconds: number;
+  durationSeconds: number;
+}): Promise<{
+  granted: boolean;
+  alreadyClaimed: boolean;
+  cooldownRemainingSec?: number;
+  expGranted: number;
+}> {
+  if (!DOC_ID_REGEX.test(params.uid)) {
+    throw new Error('UID akun tidak valid.');
+  }
+  const cleanWatched = Math.max(0, Math.min(86400, Math.floor(params.watchedSeconds)));
+  const cleanDuration = Math.max(cleanWatched, Math.min(86400, Math.floor(params.durationSeconds)));
+  if (cleanWatched < 120 || cleanDuration < 120) {
+    throw new Error('Durasi tontonan nyata belum memenuhi minimal 2 menit per episode.');
+  }
+
+  const episodeKey = await computeEpisodeKey(params.seriesSlug || params.episodeSlug, params.episodeSlug);
+  const cleanSeries = (params.seriesTitle.trim() || 'Anime / Donghua').slice(0, 120);
+  const cleanEpLabel = (params.episodeLabel.trim() || 'Episode').slice(0, 64);
+
+  const profileRef = doc(db, 'profiles', params.uid);
+  const watchedRef = doc(db, 'profiles', params.uid, 'watched_episodes', episodeKey);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const watchedSnap = await tx.get(watchedRef);
+      if (watchedSnap.exists()) {
+        return { granted: false, alreadyClaimed: true, expGranted: 0 };
+      }
+
+      const profileSnap = await tx.get(profileRef);
+      if (!profileSnap.exists()) {
+        throw new Error('Profil pengguna belum ditemukan.');
+      }
+
+      const pData = profileSnap.data() || {};
+      const lastRewardMs = tsToMs(pData.lastWatchRewardAt);
+      const elapsedSec = Math.floor((Date.now() - lastRewardMs) / 1000);
+      if (lastRewardMs > 0 && elapsedSec >= 0 && elapsedSec < 123) {
+        return {
+          granted: false,
+          alreadyClaimed: false,
+          cooldownRemainingSec: Math.max(1, 123 - elapsedSec),
+          expGranted: 0
+        };
+      }
+
+      const currentExp =
+        typeof pData.exp === 'number' && Number.isFinite(pData.exp) ? Math.max(0, Math.floor(pData.exp)) : 0;
+
+      tx.set(watchedRef, {
+        episodeKey,
+        seriesTitle: cleanSeries,
+        episodeLabel: cleanEpLabel,
+        watchedSeconds: cleanWatched,
+        durationSeconds: cleanDuration,
+        expGranted: EXP_PER_ANIME_EPISODE,
+        createdAt: serverTimestamp()
+      });
+
+      tx.update(profileRef, {
+        exp: currentExp + EXP_PER_ANIME_EPISODE,
+        lastWatchRewardAt: serverTimestamp(),
+        lastWatchedEpisodeKey: episodeKey,
+        updatedAt: serverTimestamp()
+      });
+
+      return {
+        granted: true,
+        alreadyClaimed: false,
+        expGranted: EXP_PER_ANIME_EPISODE
+      };
+    });
+  } catch (err: any) {
+    if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `profiles/${params.uid}/watched_episodes/${episodeKey}`);
+  }
+}
+
+export function subscribeWatchPartyState(
+  groupId: string,
+  onState: (state: WatchPartyState | null) => void
+): () => void {
+  if (!DOC_ID_REGEX.test(groupId)) {
+    onState(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'groups', groupId, 'watch_party', 'state'),
+    (snap) => {
+      if (!snap.exists()) {
+        onState(null);
+        return;
+      }
+      const d = snap.data() || {};
+      const resRaw = String(d.resolution || 'Auto');
+      const resolution: VideoResolutionLabel =
+        resRaw === '1080p' || resRaw === '720p' || resRaw === '480p' || resRaw === '360p'
+          ? resRaw
+          : 'Auto';
+      const kindRaw = String(d.streamKind || 'iframe');
+      const streamKind: 'hls' | 'mp4' | 'iframe' =
+        kindRaw === 'hls' || kindRaw === 'mp4' ? kindRaw : 'iframe';
+      onState({
+        id: 'state',
+        seriesSlug: String(d.seriesSlug || ''),
+        seriesTitle: String(d.seriesTitle || 'Anime / Donghua'),
+        episodeSlug: String(d.episodeSlug || ''),
+        episodeTitle: String(d.episodeTitle || 'Episode'),
+        posterUrl: String(d.posterUrl || ''),
+        streamUrl: String(d.streamUrl || ''),
+        embedUrl: String(d.embedUrl || ''),
+        streamKind,
+        serverName: String(d.serverName || 'Server Utama'),
+        resolution,
+        isPlaying: Boolean(d.isPlaying),
+        positionSec: typeof d.positionSec === 'number' && Number.isFinite(d.positionSec) ? Math.max(0, d.positionSec) : 0,
+        playbackRate:
+          typeof d.playbackRate === 'number' && Number.isFinite(d.playbackRate)
+            ? Math.min(2, Math.max(0.5, d.playbackRate))
+            : 1,
+        hostUid: String(d.hostUid || ''),
+        hostName: String(d.hostName || 'Host'),
+        hostOnlyControl: Boolean(d.hostOnlyControl),
+        updatedByUid: String(d.updatedByUid || ''),
+        updatedByName: String(d.updatedByName || 'Member'),
+        updatedAtMs: tsToMs(d.updatedAt)
+      });
+    },
+    () => {
+      onState(null);
+    }
+  );
+}
+
+export async function upsertWatchPartyState(params: {
+  groupId: string;
+  actor: PublicProfile;
+  seriesSlug: string;
+  seriesTitle: string;
+  episodeSlug: string;
+  episodeTitle: string;
+  posterUrl: string;
+  streamUrl: string;
+  embedUrl: string;
+  streamKind: 'hls' | 'mp4' | 'iframe';
+  serverName: string;
+  resolution: VideoResolutionLabel;
+  isPlaying: boolean;
+  positionSec: number;
+  playbackRate: number;
+  hostOnlyControl?: boolean;
+  takeOverHost?: boolean;
+}): Promise<void> {
+  if (!DOC_ID_REGEX.test(params.groupId)) {
+    throw new Error('ID grup tidak valid.');
+  }
+  const cleanSeriesSlug = params.seriesSlug.trim().slice(0, 140) || params.episodeSlug.trim().slice(0, 140);
+  const cleanEpisodeSlug = params.episodeSlug.trim().slice(0, 140);
+  if (!cleanSeriesSlug || !cleanEpisodeSlug) {
+    throw new Error('Episode Nobar tidak valid.');
+  }
+
+  const actorName = (params.actor.displayName || params.actor.username || 'Member').trim().slice(0, 32) || 'Member';
+  const ref = doc(db, 'groups', params.groupId, 'watch_party', 'state');
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const existingSnap = await tx.get(ref);
+      const ex = existingSnap.exists() ? existingSnap.data() || {} : null;
+
+      const hostUid =
+        !ex || params.takeOverHost
+          ? params.actor.uid
+          : String(ex.hostUid || params.actor.uid).slice(0, 128);
+      const hostName =
+        !ex || params.takeOverHost
+          ? actorName
+          : String(ex.hostName || actorName).slice(0, 32);
+
+      tx.set(ref, {
+        id: 'state',
+        seriesSlug: cleanSeriesSlug,
+        seriesTitle: (params.seriesTitle.trim() || 'Anime / Donghua').slice(0, 140),
+        episodeSlug: cleanEpisodeSlug,
+        episodeTitle: (params.episodeTitle.trim() || 'Episode').slice(0, 140),
+        posterUrl: sanitizeWatchPartyHttpsUrl(params.posterUrl, 1024),
+        streamUrl: sanitizeWatchPartyHttpsUrl(params.streamUrl, 2048),
+        embedUrl: sanitizeWatchPartyHttpsUrl(params.embedUrl, 2048),
+        streamKind: params.streamKind,
+        serverName: (params.serverName.trim() || 'Server Utama').slice(0, 64),
+        resolution: params.resolution,
+        isPlaying: Boolean(params.isPlaying),
+        positionSec: Math.max(0, Math.min(86400, Number.isFinite(params.positionSec) ? Number(params.positionSec.toFixed(2)) : 0)),
+        playbackRate: Math.min(2, Math.max(0.5, Number.isFinite(params.playbackRate) ? params.playbackRate : 1)),
+        hostUid,
+        hostName,
+        hostOnlyControl:
+          typeof params.hostOnlyControl === 'boolean'
+            ? params.hostOnlyControl
+            : ex
+              ? Boolean(ex.hostOnlyControl)
+              : false,
+        updatedByUid: params.actor.uid,
+        updatedByName: actorName,
+        updatedAt: serverTimestamp()
+      });
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `groups/${params.groupId}/watch_party/state`);
+  }
+}
+
+export async function clearWatchPartyState(groupId: string): Promise<void> {
+  if (!DOC_ID_REGEX.test(groupId)) return;
+  try {
+    await deleteDoc(doc(db, 'groups', groupId, 'watch_party', 'state'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}/watch_party/state`);
+  }
+}
+
 
 

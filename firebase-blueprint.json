@@ -64,6 +64,8 @@
         "messageCount": { "type": "integer" },
         "isDaoSovereign": { "type": "boolean" },
         "lastExpAt": { "type": "string", "format": "date-time" },
+        "lastWatchRewardAt": { "type": "string", "format": "date-time" },
+        "lastWatchedEpisodeKey": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -448,6 +450,70 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "WatchedEpisode": {
+      "title": "WatchedEpisode",
+      "description": "Immutable per-user ledger preventing duplicate +100 EXP rewards for watched anime/donghua episodes.",
+      "type": "object",
+      "properties": {
+        "episodeKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seriesTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "episodeLabel": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "watchedSeconds": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "expGranted": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["episodeKey", "seriesTitle", "episodeLabel", "watchedSeconds", "durationSeconds", "expGranted", "createdAt"]
+    },
+    "WatchPartyState": {
+      "title": "WatchPartyState",
+      "description": "Synchronized Anime/Donghua Nobar playback state inside a chat group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["state"] },
+        "seriesSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "seriesTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "episodeSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "episodeTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "posterUrl": { "type": "string", "minLength": 0, "maxLength": 1024 },
+        "streamUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "embedUrl": { "type": "string", "minLength": 0, "maxLength": 2048 },
+        "streamKind": { "type": "string", "enum": ["hls", "mp4", "iframe"] },
+        "serverName": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "resolution": { "type": "string", "enum": ["Auto", "1080p", "720p", "480p", "360p"] },
+        "isPlaying": { "type": "boolean" },
+        "positionSec": { "type": "number" },
+        "playbackRate": { "type": "number" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "hostOnlyControl": { "type": "boolean" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedByName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "seriesSlug",
+        "seriesTitle",
+        "episodeSlug",
+        "episodeTitle",
+        "posterUrl",
+        "streamUrl",
+        "embedUrl",
+        "streamKind",
+        "serverName",
+        "resolution",
+        "isPlaying",
+        "positionSec",
+        "playbackRate",
+        "hostUid",
+        "hostName",
+        "hostOnlyControl",
+        "updatedByUid",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -518,6 +584,14 @@
     "/marketplace_orders/{orderId}": {
       "schema": { "$ref": "#/entities/MarketplaceOrder" },
       "description": "Purchase orders placed between buyers and sellers on the JST marketplace."
+    },
+    "/profiles/{userId}/watched_episodes/{episodeKey}": {
+      "schema": { "$ref": "#/entities/WatchedEpisode" },
+      "description": "Immutable per-user ledger of finished episodes rewarded +100 EXP."
+    },
+    "/groups/{groupId}/watch_party/{docId}": {
+      "schema": { "$ref": "#/entities/WatchPartyState" },
+      "description": "Synchronized group Nobar playback state document ('state')."
     }
   }
 }

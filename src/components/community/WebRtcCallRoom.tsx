@@ -167,17 +167,21 @@ export default function WebRtcCallRoom({
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const inCallRef = useRef(false);
   inCallRef.current = inCall;
+  const audioEnabledRef = useRef(true);
+  audioEnabledRef.current = audioEnabled;
+  const videoEnabledRef = useRef(false);
+  videoEnabledRef.current = videoEnabled;
 
   const groupId = group.id;
   const myUid = myProfile.uid;
   const isMutedNow = !isVerifiedAdmin && isMuteActive(activeMute, nowMs);
 
   useEffect(() => {
-    if (!activeMute || isVerifiedAdmin) return;
-    if (activeMute.mutedUntilMs <= Date.now()) return;
-    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    if (!activeMute && participants.length === 0) return;
+    const stepMs = activeMute && !isVerifiedAdmin && activeMute.mutedUntilMs > Date.now() ? 1000 : 15000;
+    const t = setInterval(() => setNowMs(Date.now()), stepMs);
     return () => clearInterval(t);
-  }, [activeMute, isVerifiedAdmin]);
+  }, [activeMute, isVerifiedAdmin, participants.length]);
 
   useEffect(() => {
     const unsub = subscribeCallParticipants(groupId, setParticipants);
@@ -493,7 +497,8 @@ export default function WebRtcCallRoom({
   const handleToggleAudio = () => {
     const stream = localStreamRef.current;
     if (!stream) return;
-    const nextAudio = !audioEnabled;
+    const nextAudio = !audioEnabledRef.current;
+    audioEnabledRef.current = nextAudio;
     stream.getAudioTracks().forEach((t) => {
       t.enabled = nextAudio;
     });
@@ -502,7 +507,7 @@ export default function WebRtcCallRoom({
       groupId,
       uid: myUid,
       audioEnabled: nextAudio,
-      videoEnabled
+      videoEnabled: videoEnabledRef.current
     });
   };
 
@@ -512,7 +517,8 @@ export default function WebRtcCallRoom({
 
     const existingVideoTracks = stream.getVideoTracks();
     if (existingVideoTracks.length > 0) {
-      const nextVideo = !videoEnabled;
+      const nextVideo = !videoEnabledRef.current;
+      videoEnabledRef.current = nextVideo;
       existingVideoTracks.forEach((t) => {
         t.enabled = nextVideo;
       });
@@ -520,7 +526,7 @@ export default function WebRtcCallRoom({
       void updateCallParticipantMediaState({
         groupId,
         uid: myUid,
-        audioEnabled,
+        audioEnabled: audioEnabledRef.current,
         videoEnabled: nextVideo
       });
       return;
@@ -534,37 +540,47 @@ export default function WebRtcCallRoom({
       if (!videoTrack) return;
       stream.addTrack(videoTrack);
 
+      const renegotiatePeer = async (remoteUid: string, pc: RTCPeerConnection, attempt = 0) => {
+        if (pc.signalingState === 'closed') return;
+        if (pc.signalingState !== 'stable') {
+          if (attempt < 4) {
+            window.setTimeout(() => {
+              void renegotiatePeer(remoteUid, pc, attempt + 1);
+            }, 450);
+          }
+          return;
+        }
+        try {
+          const offer = await pc.createOffer({
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: true
+          });
+          await pc.setLocalDescription(offer);
+          await sendWebRtcSignal({
+            groupId,
+            fromUid: myUid,
+            toUid: remoteUid,
+            type: 'offer',
+            payload: JSON.stringify(offer)
+          });
+        } catch (renegErr) {
+          console.error('WebRTC video renegotiation failed:', renegErr);
+        }
+      };
+
       for (const [remoteUid, pc] of peersRef.current.entries()) {
         if (pc.signalingState === 'closed') continue;
         pc.addTrack(videoTrack, stream);
-        // Renegotiate SDP so connected peers receive the newly added video track
-        void (async () => {
-          try {
-            if (pc.signalingState !== 'stable') return;
-            const offer = await pc.createOffer({
-              offerToReceiveAudio: true,
-              offerToReceiveVideo: true
-            });
-            await pc.setLocalDescription(offer);
-            await sendWebRtcSignal({
-              groupId,
-              fromUid: myUid,
-              toUid: remoteUid,
-              type: 'offer',
-              payload: JSON.stringify(offer)
-            });
-          } catch (renegErr) {
-            console.error('WebRTC video renegotiation failed:', renegErr);
-          }
-        })();
+        void renegotiatePeer(remoteUid, pc, 0);
       }
 
+      videoEnabledRef.current = true;
       setVideoEnabled(true);
       setStreamVersion((v) => v + 1);
       void updateCallParticipantMediaState({
         groupId,
         uid: myUid,
-        audioEnabled,
+        audioEnabled: audioEnabledRef.current,
         videoEnabled: true
       });
     } catch {

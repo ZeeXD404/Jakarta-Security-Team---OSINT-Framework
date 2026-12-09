@@ -147,7 +147,9 @@ export default function ModeratorPanel({
   if (!isAllowed) return null;
 
   const computeMinutes = (): number => {
-    const num = Math.max(1, Math.floor(Number(durationVal) || 15));
+    const trimmed = durationVal.trim();
+    const parsed = trimmed !== '' ? Number(trimmed) : NaN;
+    const num = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 15;
     const mult = durationUnit === 'd' ? 1440 : durationUnit === 'h' ? 60 : 1;
     return Math.min(525600, num * mult);
   };

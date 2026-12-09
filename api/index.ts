@@ -55,6 +55,15 @@ import {
   parseSpotifyPublicProfile,
   parseTelegramPublicHtml
 } from "../src/shared/deepProbers";
+import {
+  ANICHIN_BASE_CANDIDATES,
+  extractDirectStreamUrlsFromHtml,
+  parseAnichinHomeHtml,
+  parseAnichinSearchHtml,
+  parseAnichinSeriesHtml,
+  parseAnichinWatchHtml,
+  sanitizeExternalMediaUrl
+} from "../src/shared/anichinParser";
 import type {
   CensysHostIntel,
   CensysHostService,
@@ -3372,6 +3381,249 @@ app.get("/api/osint/download-pdf", async (req, res) => {
     res.send(buf);
   } catch {
     res.status(502).json({ error: "PDF_DOWNLOAD_FAILED" });
+  }
+});
+
+// ==========================================
+// ANIME & DONGHUA STREAMING API (ANICHIN)
+// ==========================================
+
+const ANIME_CACHE_TTL_MS = 3 * 60 * 1000;
+const animeServerCache = new Map<string, { expiresAt: number; payload: unknown }>();
+
+function getCachedAnimePayload<T>(key: string): T | null {
+  const hit = animeServerCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    animeServerCache.delete(key);
+    return null;
+  }
+  return hit.payload as T;
+}
+
+function setCachedAnimePayload(key: string, payload: unknown): void {
+  if (animeServerCache.size > 150) {
+    const oldestKey = animeServerCache.keys().next().value;
+    if (oldestKey) animeServerCache.delete(oldestKey);
+  }
+  animeServerCache.set(key, { expiresAt: Date.now() + ANIME_CACHE_TTL_MS, payload });
+}
+
+function sanitizeAnimeSlugParam(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.trim() : "";
+  const cleaned = s.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 140);
+  if (!cleaned || cleaned === "." || cleaned === "..") return "";
+  return cleaned;
+}
+
+async function fetchPublicHtmlStrict(url: string, timeoutMs = 8000): Promise<{ html: string; finalUrl: string } | null> {
+  let currentUrl = url;
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!isSafePublicHttpUrl(currentUrl)) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+
+    const publicIp = await resolvePublicDomain(parsed.hostname);
+    if (!publicIp || isPrivateOrReservedIp(publicIp)) return null;
+
+    try {
+      const resp = await axios.get<string>(currentUrl, {
+        timeout: timeoutMs,
+        maxRedirects: 0,
+        maxContentLength: 4 * 1024 * 1024,
+        responseType: "text",
+        validateStatus: (status) => status >= 200 && status < 400,
+        headers: {
+          ...buildBrowserHtmlHeaders(parsed.origin),
+          "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8,en;q=0.7"
+        }
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers?.location;
+        if (typeof loc !== "string" || !loc.trim()) return null;
+        try {
+          currentUrl = new URL(loc.trim(), currentUrl).toString();
+        } catch {
+          return null;
+        }
+        continue;
+      }
+
+      const html = typeof resp.data === "string" ? resp.data : String(resp.data || "");
+      if (!html || html.length < 250) return null;
+      if (/Just a moment\.\.\.|cf-browser-verification|Attention Required!\s*\|\s*Cloudflare/i.test(html)) {
+        return null;
+      }
+      return { html, finalUrl: currentUrl };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function fetchAnichinAcrossMirrors(pathSuffix: string): Promise<{ html: string; baseUrl: string }> {
+  const cleanSuffix = pathSuffix.startsWith("/") ? pathSuffix : `/${pathSuffix}`;
+  for (const base of ANICHIN_BASE_CANDIDATES) {
+    const targetUrl = `${base}${cleanSuffix}`;
+    const fetched = await fetchPublicHtmlStrict(targetUrl, 8500);
+    if (fetched) {
+      let resolvedBase: string = base;
+      try {
+        resolvedBase = new URL(fetched.finalUrl).origin;
+      } catch {
+        resolvedBase = base;
+      }
+      return { html: fetched.html, baseUrl: resolvedBase };
+    }
+  }
+  throw new Error("Sumber Anichin sedang sibuk atau diblokir sementara. Coba lagi sebentar.");
+}
+
+app.get("/api/anime/home", async (req, res) => {
+  const pageNum = Math.max(1, Math.min(30, Math.floor(Number(req.query?.page) || 1)));
+  const cacheKey = `home:${pageNum}`;
+  const cached = getCachedAnimePayload(cacheKey);
+  if (cached) return res.json(cached);
+
+  try {
+    const pathSuffix = pageNum > 1 ? `/page/${pageNum}/` : "/";
+    const { html, baseUrl } = await fetchAnichinAcrossMirrors(pathSuffix);
+    const data = parseAnichinHomeHtml(html, baseUrl, pageNum);
+    setCachedAnimePayload(cacheKey, data);
+    res.json(data);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "ANIME_HOME_FAILED" });
+  }
+});
+
+app.get("/api/anime/search", async (req, res) => {
+  const q = typeof req.query?.q === "string" ? req.query.q.trim().slice(0, 80) : "";
+  const pageNum = Math.max(1, Math.min(20, Math.floor(Number(req.query?.page) || 1)));
+  if (!q) {
+    return res.status(400).json({ error: "Kata kunci pencarian anime/donghua wajib diisi." });
+  }
+
+  const cacheKey = `search:${q.toLowerCase()}:${pageNum}`;
+  const cached = getCachedAnimePayload(cacheKey);
+  if (cached) return res.json(cached);
+
+  try {
+    const encoded = encodeURIComponent(q);
+    const pathSuffix = pageNum > 1 ? `/page/${pageNum}/?s=${encoded}` : `/?s=${encoded}`;
+    const { html, baseUrl } = await fetchAnichinAcrossMirrors(pathSuffix);
+    const data = parseAnichinSearchHtml(html, baseUrl, q, pageNum);
+    setCachedAnimePayload(cacheKey, data);
+    res.json(data);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "ANIME_SEARCH_FAILED" });
+  }
+});
+
+app.get("/api/anime/series", async (req, res) => {
+  const slug = sanitizeAnimeSlugParam(req.query?.slug);
+  if (!slug) {
+    return res.status(400).json({ error: "Slug seri anime tidak valid." });
+  }
+
+  const cacheKey = `series:${slug}`;
+  const cached = getCachedAnimePayload(cacheKey);
+  if (cached) return res.json(cached);
+
+  try {
+    let fetched: { html: string; baseUrl: string } | null = null;
+    for (const prefix of [`/seri/${slug}/`, `/${slug}/`]) {
+      try {
+        fetched = await fetchAnichinAcrossMirrors(prefix);
+        if (fetched && /eplister|entry-content|entry-title/i.test(fetched.html)) break;
+      } catch {
+        // try next prefix
+      }
+    }
+    if (!fetched) {
+      return res.status(404).json({ error: "Seri anime/donghua tidak ditemukan." });
+    }
+    const detail = parseAnichinSeriesHtml(fetched.html, fetched.baseUrl, slug);
+    setCachedAnimePayload(cacheKey, detail);
+    res.json(detail);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "ANIME_SERIES_FAILED" });
+  }
+});
+
+app.get("/api/anime/watch", async (req, res) => {
+  const slug = sanitizeAnimeSlugParam(req.query?.slug);
+  if (!slug) {
+    return res.status(400).json({ error: "Slug episode tidak valid." });
+  }
+
+  const cacheKey = `watch:${slug}`;
+  const cached = getCachedAnimePayload(cacheKey);
+  if (cached) return res.json(cached);
+
+  try {
+    const { html, baseUrl } = await fetchAnichinAcrossMirrors(`/${slug}/`);
+    const watchData = parseAnichinWatchHtml(html, baseUrl, slug);
+
+    // Proactively attempt lightweight direct stream (.m3u8/.mp4) extraction on top iframe mirrors
+    const probeIndices = watchData.mirrors
+      .map((m, idx) => ({ m, idx }))
+      .filter((entry) => entry.m.streamKind === "iframe" && entry.m.embedUrl)
+      .slice(0, 4);
+
+    await Promise.all(
+      probeIndices.map(async ({ m, idx }) => {
+        const fetched = await fetchPublicHtmlStrict(m.embedUrl, 4500);
+        if (!fetched) return;
+        const directList = extractDirectStreamUrlsFromHtml(fetched.html, fetched.finalUrl);
+        if (directList.length > 0) {
+          watchData.mirrors[idx] = {
+            ...m,
+            directVideoUrl: directList[0].url,
+            streamKind: directList[0].kind
+          };
+        }
+      })
+    );
+
+    setCachedAnimePayload(cacheKey, watchData);
+    res.json(watchData);
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "ANIME_WATCH_FAILED" });
+  }
+});
+
+app.get("/api/anime/resolve-stream", async (req, res) => {
+  const rawUrl = typeof req.query?.url === "string" ? req.query.url.trim() : "";
+  const safeUrl = sanitizeExternalMediaUrl(rawUrl);
+  if (!safeUrl || !isSafePublicHttpUrl(safeUrl)) {
+    return res.status(400).json({ error: "URL mirror tidak valid." });
+  }
+
+  if (/\.(m3u8|mp4)(\?|$|#)/i.test(safeUrl)) {
+    return res.json({
+      streamUrl: safeUrl,
+      kind: /\.m3u8/i.test(safeUrl) ? "hls" : "mp4"
+    });
+  }
+
+  try {
+    const fetched = await fetchPublicHtmlStrict(safeUrl, 6000);
+    if (!fetched) {
+      return res.json({ streamUrl: "", kind: "iframe" });
+    }
+    const directList = extractDirectStreamUrlsFromHtml(fetched.html, fetched.finalUrl);
+    if (directList.length > 0) {
+      return res.json({ streamUrl: directList[0].url, kind: directList[0].kind });
+    }
+    return res.json({ streamUrl: "", kind: "iframe" });
+  } catch {
+    return res.json({ streamUrl: "", kind: "iframe" });
   }
 });
 

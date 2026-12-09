@@ -178,7 +178,9 @@ export function PublicProfileModal({
   const targetBadgeIdSet = new Set(targetBadges.map((b) => b.id));
 
   const computeTotalMinutes = (): number => {
-    const raw = Math.max(1, Math.floor(Number(muteAmount) || muteMinutes || 15));
+    const trimmed = muteAmount.trim();
+    const parsed = trimmed !== '' ? Number(trimmed) : NaN;
+    const raw = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : Math.max(1, muteMinutes);
     const mult = muteUnit === 'd' ? 1440 : muteUnit === 'h' ? 60 : 1;
     return Math.min(525600, raw * mult);
   };

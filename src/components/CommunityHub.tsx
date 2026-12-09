@@ -28,6 +28,7 @@ import {
   Sparkles,
   Store,
   Trash2,
+  Tv,
   UserCircle2,
   Users,
   Volume2,
@@ -48,6 +49,7 @@ import {
   ModeratorRecord,
   MutedUserRecord,
   PublicProfile,
+  WatchedEpisodeRecord,
   checkIsGroupMember,
   compressImageFileToDataUrl,
   countLiveCallParticipants,
@@ -61,6 +63,7 @@ import {
   isMuteActive,
   isVerifiedOwnerDaoUser,
   joinGroupRoom,
+  leaveGroupRoom,
   sanitizeSafeMediaUrl,
   sendChatMessageWithExp,
   subscribeAchievementBadges,
@@ -74,7 +77,9 @@ import {
   subscribeMyBanStatus,
   subscribeMyMuteStatus,
   subscribeMyProfile,
-  subscribePublicMessages
+  subscribePublicMessages,
+  subscribeWatchedEpisodes,
+  upsertWatchPartyState
 } from '../services/communityService';
 import {
   MAX_CHAT_VISIBLE_LIMIT,
@@ -97,6 +102,8 @@ import FrameStoreQrisPanel from './community/FrameStoreQrisPanel';
 import MarketplacePanel from './community/MarketplacePanel';
 import AdminBanPanel from './community/AdminBanPanel';
 import ModeratorPanel from './community/ModeratorPanel';
+import { AnimeStreamingPanel, type StartNobarPayload } from './community/AnimeStreamingPanel';
+import { GroupWatchPartyPanel } from './community/GroupWatchPartyPanel';
 
 interface CommunityHubProps {
   onClose?: () => void;
@@ -106,6 +113,8 @@ type StageView =
   | 'public_chat'
   | 'group_chat'
   | 'group_call'
+  | 'group_nobar'
+  | 'anime'
   | 'profile'
   | 'store'
   | 'marketplace'
@@ -349,10 +358,16 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [replyTo, setReplyTo] = useState<{ name: string; snippet: string } | null>(null);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null);
   const [sendingMsg, setSendingMsg] = useState(false);
+  const sendingMsgRef = useRef(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [lastExpClientMs, setLastExpClientMs] = useState(0);
   const [expToast, setExpToast] = useState<string | null>(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [watchedEpisodes, setWatchedEpisodes] = useState<WatchedEpisodeRecord[]>([]);
+  const watchedEpisodeKeys = useMemo(
+    () => new Set(watchedEpisodes.map((w) => w.episodeKey)),
+    [watchedEpisodes]
+  );
 
   // Groups
   const [groups, setGroups] = useState<ChatGroupRecord[]>([]);
@@ -360,6 +375,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [activeGroup, setActiveGroup] = useState<ChatGroupRecord | null>(null);
   const [isGroupMember, setIsGroupMember] = useState(false);
+  const [leavingGroup, setLeavingGroup] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
 
   // Create / Join Group Modal
@@ -587,6 +603,16 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   useEffect(() => {
     if (!myProfile || isCurrentlyBanned) return;
     const unsub = subscribePublicMessages(setPublicMessages);
+    return () => unsub();
+  }, [myProfile?.uid, isCurrentlyBanned]);
+
+  // Watched anime/donghua episodes ledger subscription
+  useEffect(() => {
+    if (!myProfile || isCurrentlyBanned) {
+      setWatchedEpisodes([]);
+      return;
+    }
+    const unsub = subscribeWatchedEpisodes(myProfile.uid, setWatchedEpisodes);
     return () => unsub();
   }, [myProfile?.uid, isCurrentlyBanned]);
 
@@ -833,7 +859,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   };
 
   const dispatchMessage = async (opts: { text?: string; imageUrl?: string; stickerId?: string }) => {
-    if (!myProfile) return;
+    if (!myProfile || sendingMsgRef.current) return;
     if (isMyMuteActive) {
       setChatError('Anda sedang di-mute dan belum bisa mengirim pesan.');
       return;
@@ -844,6 +870,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     }
     const targetGroupId = stageView === 'group_chat' && activeGroup ? activeGroup.id : undefined;
     setChatError(null);
+    sendingMsgRef.current = true;
     setSendingMsg(true);
     try {
       const res = await sendChatMessageWithExp({
@@ -876,6 +903,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     } catch (err: unknown) {
       setChatError(formatFriendlyError(err, 'Gagal mengirim pesan.'));
     } finally {
+      sendingMsgRef.current = false;
       setSendingMsg(false);
     }
   };
@@ -980,6 +1008,95 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     } finally {
       setJoiningGroup(false);
     }
+  };
+
+  const handleLeaveActiveGroup = async () => {
+    if (!myProfile || !activeGroup || leavingGroup) return;
+    if (activeGroup.ownerUid === myProfile.uid) return;
+    setLeavingGroup(true);
+    setGroupError(null);
+    try {
+      const leavingId = activeGroup.id;
+      await leaveGroupRoom(leavingId, myProfile.uid);
+      setGroups((prev) =>
+        prev.filter((g) => g.id !== leavingId || g.visibility === 'public')
+      );
+      setActiveGroup(null);
+      setIsGroupMember(false);
+      setStageView('public_chat');
+    } catch (err: unknown) {
+      setGroupError(formatFriendlyError(err, 'Gagal keluar dari grup.'));
+    } finally {
+      setLeavingGroup(false);
+    }
+  };
+
+  const handleAnimeExpGranted = (exp: number) => {
+    setExpToast(`+${exp} EXP Selesai Nonton`);
+    if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
+    expToastTimerRef.current = setTimeout(() => setExpToast(null), 3500);
+  };
+
+  const handleSendTextMessageDirect = async (text: string, groupIdOverride?: string) => {
+    if (!myProfile) return;
+    const res = await sendChatMessageWithExp({
+      profile: myProfile,
+      groupId: groupIdOverride,
+      text,
+      lastExpClientMs,
+      isVerifiedAdmin
+    });
+    if (res.expAwarded) {
+      setLastExpClientMs(res.newExpClientMs);
+      setExpToast(
+        res.leveledUp
+          ? `Naik Lv. ${res.leveledUp.toLevel} · ${res.leveledUp.realmName}`
+          : '+25 EXP'
+      );
+      if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
+      expToastTimerRef.current = setTimeout(() => setExpToast(null), 3000);
+    }
+  };
+
+  const handleStartNobarInGroup = async (payload: StartNobarPayload) => {
+    if (!myProfile) return;
+    let targetGroup = groups.find((g) => g.id === payload.groupId) || null;
+    const alreadyMember = await checkIsGroupMember(payload.groupId, myProfile.uid);
+    if (!alreadyMember) {
+      targetGroup = await joinGroupRoom({ groupId: payload.groupId, profile: myProfile });
+    }
+    if (!targetGroup) {
+      throw new Error('Grup tujuan Nobar tidak ditemukan.');
+    }
+
+    await upsertWatchPartyState({
+      groupId: targetGroup.id,
+      actor: myProfile,
+      seriesSlug: payload.seriesSlug,
+      seriesTitle: payload.seriesTitle,
+      episodeSlug: payload.episodeSlug,
+      episodeTitle: payload.episodeTitle,
+      posterUrl: payload.posterUrl,
+      streamUrl: payload.mirror.directVideoUrl || '',
+      embedUrl: payload.mirror.embedUrl || '',
+      streamKind: payload.mirror.streamKind,
+      serverName: payload.mirror.serverName,
+      resolution: payload.mirror.resolution,
+      isPlaying: true,
+      positionSec: 0,
+      playbackRate: 1,
+      takeOverHost: true
+    });
+
+    setActiveGroup(targetGroup);
+    setIsGroupMember(true);
+    setGroups((prev) =>
+      prev.some((g) => g.id === targetGroup!.id)
+        ? prev.map((g) => (g.id === targetGroup!.id ? targetGroup! : g))
+        : [targetGroup!, ...prev]
+    );
+    setStageView('group_nobar');
+    setMobilePane('stage');
   };
 
   const openNonChatView = (view: StageView) => {
@@ -1268,20 +1385,27 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         ? activeGroup?.name || 'obrolan-grup'
         : stageView === 'group_call'
           ? `Suara · ${activeGroup?.name || 'Grup'}`
-          : stageView === 'profile'
-            ? 'Profil & Peringkat'
-            : stageView === 'marketplace'
-              ? 'Marketplace JST'
-              : stageView === 'mod_desk'
-                ? 'Panel Moderator'
-                : stageView === 'moderation'
-                  ? 'Panel Admin'
-                  : 'Toko Bingkai (QRIS)';
+          : stageView === 'group_nobar'
+            ? `Nobar · ${activeGroup?.name || 'Grup'}`
+            : stageView === 'anime'
+              ? 'Anime & Donghua'
+              : stageView === 'profile'
+                ? 'Profil & Peringkat'
+                : stageView === 'marketplace'
+                  ? 'Marketplace JST'
+                  : stageView === 'mod_desk'
+                    ? 'Panel Moderator'
+                    : stageView === 'moderation'
+                      ? 'Panel Admin'
+                      : 'Toko Bingkai (QRIS)';
 
-  // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call for keyboard space)
+  // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call/nobar for screen & keyboard space)
   const showMobileBottomBar =
     mobilePane === 'list' ||
-    (stageView !== 'public_chat' && stageView !== 'group_chat' && stageView !== 'group_call');
+    (stageView !== 'public_chat' &&
+      stageView !== 'group_chat' &&
+      stageView !== 'group_call' &&
+      stageView !== 'group_nobar');
 
   const renderServerRailItems = (isMobileRail: boolean) => {
     const iconBox = isMobileRail ? 'w-11 h-11' : 'w-12 h-12';
@@ -1393,6 +1517,19 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           </button>
         ) : (
           <>
+            <button
+              type="button"
+              onClick={() => openNonChatView('anime')}
+              title="Streaming Anime & Donghua (+100 EXP)"
+              className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                stageView === 'anime'
+                  ? `${theme.accentBg} text-white rounded-2xl`
+                  : 'bg-[#313338] text-zinc-300 hover:bg-[#404249] hover:text-white'
+              }`}
+            >
+              <Tv className="size-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => openNonChatView('marketplace')}
@@ -1593,6 +1730,36 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageView('group_nobar');
+                  setMobilePane('stage');
+                }}
+                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  stageView === 'group_nobar'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Tv className="size-4 text-amber-400 shrink-0" />
+                  <span className="truncate">nobar-grup</span>
+                </span>
+                <span className="text-[10px] font-semibold text-amber-300">+100</span>
+              </button>
+
+              {activeGroup.ownerUid !== myProfile.uid && (
+                <button
+                  type="button"
+                  disabled={leavingGroup}
+                  onClick={() => void handleLeaveActiveGroup()}
+                  className="w-full min-h-[38px] mt-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-rose-300 hover:bg-rose-500/15 border border-rose-500/20 flex items-center gap-2 cursor-pointer transition-colors"
+                >
+                  <LogOut className="size-3.5 shrink-0" />
+                  <span>{leavingGroup ? 'Keluar...' : 'Keluar dari Grup'}</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -1711,6 +1878,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <div className="px-2 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
                 Fitur Komunitas
               </div>
+              <button
+                type="button"
+                onClick={() => openNonChatView('anime')}
+                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'anime'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <Tv className="size-4 text-amber-400 shrink-0" />
+                <span>Anime &amp; Donghua</span>
+              </button>
               <button
                 type="button"
                 onClick={() => openNonChatView('marketplace')}
@@ -2282,7 +2461,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             <button
               type="button"
               onClick={() => {
-                if (stageView === 'group_call' && activeGroup) {
+                if ((stageView === 'group_call' || stageView === 'group_nobar') && activeGroup) {
                   setStageView('group_chat');
                 } else {
                   setMobilePane('list');
@@ -2294,7 +2473,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <ArrowLeft className="size-5" />
             </button>
 
-            {stageView === 'group_call' && (
+            {(stageView === 'group_call' || stageView === 'group_nobar') && (
               <button
                 type="button"
                 onClick={() => setStageView('group_chat')}
@@ -2309,6 +2488,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <Hash className="size-4.5 text-zinc-400 shrink-0" />
             ) : stageView === 'group_call' ? (
               <Volume2 className="size-4.5 text-emerald-400 shrink-0" />
+            ) : stageView === 'group_nobar' || stageView === 'anime' ? (
+              <Tv className="size-4.5 text-amber-400 shrink-0" />
             ) : stageView === 'marketplace' ? (
               <Store className="size-4.5 text-zinc-300 shrink-0" />
             ) : stageView === 'store' ? (
@@ -2343,17 +2524,28 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             )}
 
             {stageView === 'group_chat' && activeGroup && isGroupMember && (
-              <button
-                type="button"
-                onClick={() => setStageView('group_call')}
-                title="Masuk panggilan suara & video grup"
-                className="min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl text-emerald-400 hover:text-white hover:bg-emerald-600/80 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <PhoneCall className="size-4.5" />
-                <span className="hidden sm:inline text-xs font-semibold tabular-nums">
-                  {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
-                </span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setStageView('group_nobar')}
+                  title="Buka ruang Nobar Anime & Donghua"
+                  className="min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl text-amber-400 hover:text-white hover:bg-amber-600/80 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Tv className="size-4.5" />
+                  <span className="hidden sm:inline text-xs font-semibold">Nobar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStageView('group_call')}
+                  title="Masuk panggilan suara & video grup"
+                  className="min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl text-emerald-400 hover:text-white hover:bg-emerald-600/80 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <PhoneCall className="size-4.5" />
+                  <span className="hidden sm:inline text-xs font-semibold tabular-nums">
+                    {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
+                  </span>
+                </button>
+              </>
             )}
 
             {isChatStage && (
@@ -2613,6 +2805,31 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   activeMute={isMyMuteActive ? myMute : null}
                 />
               </div>
+            ) : stageView === 'group_nobar' && activeGroup ? (
+              <GroupWatchPartyPanel
+                group={activeGroup}
+                profile={myProfile}
+                isAdmin={isVerifiedAdmin}
+                isMuted={isMyMuteActive}
+                messages={groupMessages}
+                watchedEpisodeKeys={watchedEpisodeKeys}
+                onSendChatMessage={(txt) => handleSendTextMessageDirect(txt, activeGroup.id)}
+                onBrowseCatalog={() => openNonChatView('anime')}
+                onExpGranted={handleAnimeExpGranted}
+              />
+            ) : stageView === 'anime' ? (
+              <div className="flex-1 min-h-0 flex flex-col pb-16 md:pb-0">
+                <AnimeStreamingPanel
+                  profile={myProfile}
+                  isMuted={isMyMuteActive}
+                  groups={groups}
+                  watchedEpisodes={watchedEpisodes}
+                  watchedEpisodeKeys={watchedEpisodeKeys}
+                  onStartNobarInGroup={handleStartNobarInGroup}
+                  onShareEpisodeToChat={(txt) => handleSendTextMessageDirect(txt, activeGroup?.id)}
+                  onExpGranted={handleAnimeExpGranted}
+                />
+              </div>
             ) : stageView === 'profile' ? (
               <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
                 <ProfileEditorPanel
@@ -2712,6 +2929,17 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             >
               <MessageCircle className="size-4.5" />
               <span>Ruang</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNonChatView('anime')}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'stage' && stageView === 'anime' ? 'text-amber-300' : 'text-zinc-500'
+              }`}
+            >
+              <Tv className="size-4.5" />
+              <span>Anime</span>
             </button>
 
             <button
