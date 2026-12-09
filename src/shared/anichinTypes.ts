@@ -2,8 +2,16 @@ export type AnimeMediaKind = 'Donghua' | 'Anime' | 'Movie' | 'Special';
 
 export type VideoResolutionLabel = '1080p' | '720p' | '480p' | '360p' | 'Auto';
 
+export type AnimeProviderId =
+  | 'sanka-donghua'
+  | 'sanka-otakudesu'
+  | 'sanka-samehadaku'
+  | 'sanka-oploverz'
+  | 'themesia-donghua';
+
 export interface AnimeCardItem {
   slug: string;
+  seriesSlug?: string;
   title: string;
   type: AnimeMediaKind;
   status: string;
@@ -12,6 +20,8 @@ export interface AnimeCardItem {
   url: string;
   score: string;
   sourceBaseUrl: string;
+  provider?: AnimeProviderId;
+  sourceLabel?: string;
 }
 
 export interface AnimeHomePayload {
@@ -20,6 +30,8 @@ export interface AnimeHomePayload {
   page: number;
   hasNextPage: boolean;
   sourceBaseUrl: string;
+  activeSources?: string[];
+  failedSources?: string[];
 }
 
 export interface AnimeSearchPayload {
@@ -28,6 +40,7 @@ export interface AnimeSearchPayload {
   page: number;
   hasNextPage: boolean;
   sourceBaseUrl: string;
+  activeSources?: string[];
 }
 
 export interface AnimeEpisodeLink {
@@ -36,6 +49,7 @@ export interface AnimeEpisodeLink {
   title: string;
   url: string;
   releaseDate: string;
+  provider?: AnimeProviderId;
 }
 
 export interface AnimeSeriesDetail {
@@ -53,6 +67,8 @@ export interface AnimeSeriesDetail {
   genres: string[];
   episodes: AnimeEpisodeLink[];
   sourceBaseUrl: string;
+  provider?: AnimeProviderId;
+  sourceLabel?: string;
 }
 
 export interface AnimeStreamMirror {
@@ -63,6 +79,8 @@ export interface AnimeStreamMirror {
   embedUrl: string;
   directVideoUrl: string;
   streamKind: 'hls' | 'mp4' | 'iframe';
+  lazyServerId?: string;
+  lazyProvider?: AnimeProviderId;
 }
 
 export interface AnimeWatchData {
@@ -76,4 +94,6 @@ export interface AnimeWatchData {
   nextEpisodeSlug: string;
   episodes: AnimeEpisodeLink[];
   sourceBaseUrl: string;
+  provider?: AnimeProviderId;
+  sourceLabel?: string;
 }

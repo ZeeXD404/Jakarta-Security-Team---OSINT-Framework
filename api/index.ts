@@ -58,12 +58,41 @@ import {
 import {
   ANICHIN_BASE_CANDIDATES,
   extractDirectStreamUrlsFromHtml,
+  extractParentSeriesSlugFromHtml,
   parseAnichinHomeHtml,
   parseAnichinSearchHtml,
   parseAnichinSeriesHtml,
   parseAnichinWatchHtml,
   sanitizeExternalMediaUrl
 } from "../src/shared/anichinParser";
+import {
+  SANKA_API_BASE,
+  interleaveCardLists,
+  normalizeProviderParam,
+  normalizeSankaDonghuaHome,
+  normalizeSankaDonghuaSearch,
+  normalizeSankaDonghuaSeries,
+  normalizeSankaDonghuaWatch,
+  normalizeSankaOploverzList,
+  normalizeSankaOploverzSeries,
+  normalizeSankaOploverzWatch,
+  normalizeSankaOtakudesuHome,
+  normalizeSankaOtakudesuSearch,
+  normalizeSankaOtakudesuSeries,
+  normalizeSankaOtakudesuWatch,
+  normalizeSankaSamehadakuHome,
+  normalizeSankaSamehadakuSearch,
+  normalizeSankaSamehadakuSeries,
+  normalizeSankaSamehadakuWatch
+} from "../src/shared/animeSources";
+import type {
+  AnimeCardItem,
+  AnimeHomePayload,
+  AnimeProviderId,
+  AnimeSearchPayload,
+  AnimeSeriesDetail,
+  AnimeWatchData
+} from "../src/shared/anichinTypes";
 import type {
   CensysHostIntel,
   CensysHostService,
@@ -3385,7 +3414,7 @@ app.get("/api/osint/download-pdf", async (req, res) => {
 });
 
 // ==========================================
-// ANIME & DONGHUA STREAMING API (ANICHIN)
+// ANIME & DONGHUA SUB INDO MULTI-SOURCE API
 // ==========================================
 
 const ANIME_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -3467,36 +3496,386 @@ async function fetchPublicHtmlStrict(url: string, timeoutMs = 8000): Promise<{ h
   return null;
 }
 
-async function fetchAnichinAcrossMirrors(pathSuffix: string): Promise<{ html: string; baseUrl: string }> {
-  const cleanSuffix = pathSuffix.startsWith("/") ? pathSuffix : `/${pathSuffix}`;
-  for (const base of ANICHIN_BASE_CANDIDATES) {
-    const targetUrl = `${base}${cleanSuffix}`;
-    const fetched = await fetchPublicHtmlStrict(targetUrl, 8500);
-    if (fetched) {
-      let resolvedBase: string = base;
-      try {
-        resolvedBase = new URL(fetched.finalUrl).origin;
-      } catch {
-        resolvedBase = base;
+async function fetchPublicJsonStrict(url: string, timeoutMs = 8500): Promise<any | null> {
+  let currentUrl = url;
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!isSafePublicHttpUrl(currentUrl)) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+
+    const publicIp = await resolvePublicDomain(parsed.hostname);
+    if (!publicIp || isPrivateOrReservedIp(publicIp)) return null;
+
+    try {
+      const resp = await axios.get(currentUrl, {
+        timeout: timeoutMs,
+        maxRedirects: 0,
+        maxContentLength: 2 * 1024 * 1024,
+        responseType: "json",
+        validateStatus: (status) => status >= 200 && status < 400,
+        headers: {
+          ...buildBrowserJsonHeaders(parsed.origin),
+          "Accept-Language": "id-ID,id;q=0.9,en-US;q=0.8"
+        }
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers?.location;
+        if (typeof loc !== "string" || !loc.trim()) return null;
+        try {
+          currentUrl = new URL(loc.trim(), currentUrl).toString();
+        } catch {
+          return null;
+        }
+        continue;
       }
-      return { html: fetched.html, baseUrl: resolvedBase };
+
+      if (!resp.data || typeof resp.data !== "object") return null;
+      return resp.data;
+    } catch {
+      return null;
     }
   }
-  throw new Error("Sumber Anichin sedang sibuk atau diblokir sementara. Coba lagi sebentar.");
+  return null;
+}
+
+async function fetchThemesiaValidated<T>(
+  pathSuffix: string,
+  validator: (html: string, baseUrl: string) => T | null
+): Promise<T | null> {
+  const cleanSuffix = pathSuffix.startsWith("/") ? pathSuffix : `/${pathSuffix}`;
+  for (const base of ANICHIN_BASE_CANDIDATES) {
+    const fetched = await fetchPublicHtmlStrict(`${base}${cleanSuffix}`, 8000);
+    if (!fetched) continue;
+    let resolvedBase: string = base;
+    try {
+      resolvedBase = new URL(fetched.finalUrl).origin;
+    } catch {
+      resolvedBase = base;
+    }
+    const parsed = validator(fetched.html, resolvedBase);
+    if (parsed !== null) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+async function resolveLazyServerUrlServer(
+  provider: AnimeProviderId,
+  serverId: string
+): Promise<{ embedUrl: string; streamUrl: string; kind: "hls" | "mp4" | "iframe" }> {
+  const cleanSrv = serverId.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 128);
+  if (!cleanSrv) return { embedUrl: "", streamUrl: "", kind: "iframe" };
+
+  const endpoint =
+    provider === "sanka-samehadaku"
+      ? `${SANKA_API_BASE}/anime/samehadaku/server/${encodeURIComponent(cleanSrv)}`
+      : provider === "sanka-otakudesu"
+        ? `${SANKA_API_BASE}/anime/server/${encodeURIComponent(cleanSrv)}`
+        : "";
+  if (!endpoint) return { embedUrl: "", streamUrl: "", kind: "iframe" };
+
+  const json = await fetchPublicJsonStrict(endpoint, 5500);
+  const rawUrl = typeof json?.data?.url === "string" ? json.data.url : "";
+  const safeEmbed = sanitizeExternalMediaUrl(rawUrl);
+  if (!safeEmbed) return { embedUrl: "", streamUrl: "", kind: "iframe" };
+
+  if (/\.(m3u8|mp4)(\?|$|#)/i.test(safeEmbed)) {
+    return {
+      embedUrl: safeEmbed,
+      streamUrl: safeEmbed,
+      kind: /\.m3u8/i.test(safeEmbed) ? "hls" : "mp4"
+    };
+  }
+
+  const fetched = await fetchPublicHtmlStrict(safeEmbed, 4000);
+  if (fetched) {
+    const direct = extractDirectStreamUrlsFromHtml(fetched.html, fetched.finalUrl);
+    if (direct.length > 0) {
+      return { embedUrl: safeEmbed, streamUrl: direct[0].url, kind: direct[0].kind };
+    }
+  }
+
+  return { embedUrl: safeEmbed, streamUrl: "", kind: "iframe" };
+}
+
+async function enrichWatchMirrorsServer(watchData: AnimeWatchData): Promise<AnimeWatchData> {
+  const chosenResolutions = new Set<string>();
+  const lazyIndices: number[] = [];
+  watchData.mirrors.forEach((m, idx) => {
+    if (!m.embedUrl && m.lazyServerId && m.lazyProvider && !chosenResolutions.has(m.resolution) && lazyIndices.length < 4) {
+      chosenResolutions.add(m.resolution);
+      lazyIndices.push(idx);
+    }
+  });
+
+  if (lazyIndices.length > 0) {
+    await Promise.allSettled(
+      lazyIndices.map(async (idx) => {
+        const m = watchData.mirrors[idx];
+        if (!m.lazyServerId || !m.lazyProvider) return;
+        const resolved = await resolveLazyServerUrlServer(m.lazyProvider, m.lazyServerId);
+        if (resolved.embedUrl) {
+          watchData.mirrors[idx] = {
+            ...m,
+            embedUrl: resolved.embedUrl,
+            directVideoUrl: resolved.streamUrl,
+            streamKind: resolved.kind
+          };
+        }
+      })
+    );
+  }
+
+  const probeIndices = watchData.mirrors
+    .map((m, idx) => ({ m, idx }))
+    .filter((entry) => entry.m.streamKind === "iframe" && Boolean(entry.m.embedUrl))
+    .slice(0, 4);
+
+  await Promise.allSettled(
+    probeIndices.map(async ({ m, idx }) => {
+      const fetched = await fetchPublicHtmlStrict(m.embedUrl, 4500);
+      if (!fetched) return;
+      const directList = extractDirectStreamUrlsFromHtml(fetched.html, fetched.finalUrl);
+      if (directList.length > 0) {
+        watchData.mirrors[idx] = {
+          ...m,
+          directVideoUrl: directList[0].url,
+          streamKind: directList[0].kind
+        };
+      }
+    })
+  );
+
+  watchData.mirrors = watchData.mirrors.filter((m) => Boolean(m.embedUrl || m.directVideoUrl || m.lazyServerId));
+  return watchData;
+}
+
+async function fetchSeriesFromProviderServer(
+  provider: AnimeProviderId,
+  slug: string
+): Promise<AnimeSeriesDetail | null> {
+  if (provider === "sanka-donghua") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/donghua/detail/${encodeURIComponent(slug)}`);
+    const detail = normalizeSankaDonghuaSeries(json, slug);
+    if (detail && detail.episodes.length > 0) return detail;
+    const epJson = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/donghua/episode/${encodeURIComponent(slug)}`);
+    const parentSlug = sanitizeAnimeSlugParam(epJson?.donghua_details?.slug || epJson?.navigation?.all_episodes?.slug);
+    if (parentSlug && parentSlug !== slug) {
+      const parentJson = await fetchPublicJsonStrict(
+        `${SANKA_API_BASE}/anime/donghua/detail/${encodeURIComponent(parentSlug)}`
+      );
+      const parentDetail = normalizeSankaDonghuaSeries(parentJson, parentSlug);
+      if (parentDetail) return parentDetail;
+    }
+    return detail;
+  }
+
+  if (provider === "sanka-otakudesu") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/anime/${encodeURIComponent(slug)}`);
+    return normalizeSankaOtakudesuSeries(json, slug);
+  }
+
+  if (provider === "sanka-samehadaku") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/samehadaku/anime/${encodeURIComponent(slug)}`);
+    return normalizeSankaSamehadakuSeries(json, slug);
+  }
+
+  if (provider === "sanka-oploverz") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/oploverz/anime/${encodeURIComponent(slug)}`);
+    const direct = normalizeSankaOploverzSeries(json, slug);
+    if (direct && direct.episodes.length > 0) return direct;
+    const stripped = slug.replace(/-(?:episode|ep)-\d+.*$/i, "");
+    if (stripped && stripped !== slug) {
+      const strippedJson = await fetchPublicJsonStrict(
+        `${SANKA_API_BASE}/anime/oploverz/anime/${encodeURIComponent(stripped)}`
+      );
+      const strippedDetail = normalizeSankaOploverzSeries(strippedJson, stripped);
+      if (strippedDetail) return strippedDetail;
+    }
+    return direct;
+  }
+
+  const validator = (html: string, baseUrl: string) => {
+    const parsed = parseAnichinSeriesHtml(html, baseUrl, slug);
+    if (parsed.episodes.length > 0) return parsed;
+    const parentSlug = sanitizeAnimeSlugParam(extractParentSeriesSlugFromHtml(html));
+    if (parentSlug && parentSlug !== slug) {
+      return { redirectSlug: parentSlug, fallbackDetail: parsed };
+    }
+    return /entry-title|eplister/i.test(html) ? parsed : null;
+  };
+
+  for (const prefix of [`/seri/${slug}/`, `/${slug}/`]) {
+    const res = await fetchThemesiaValidated<AnimeSeriesDetail | { redirectSlug: string; fallbackDetail: AnimeSeriesDetail }>(
+      prefix,
+      validator
+    );
+    if (!res) continue;
+    if ("redirectSlug" in res) {
+      for (const pPrefix of [`/seri/${res.redirectSlug}/`, `/${res.redirectSlug}/`]) {
+        const parentDetail = await fetchThemesiaValidated(pPrefix, (h, b) => {
+          const pd = parseAnichinSeriesHtml(h, b, res.redirectSlug);
+          return pd.episodes.length > 0 ? pd : null;
+        });
+        if (parentDetail) return parentDetail;
+      }
+      return res.fallbackDetail;
+    }
+    return res;
+  }
+  return null;
+}
+
+async function fetchWatchFromProviderServer(
+  provider: AnimeProviderId,
+  slug: string
+): Promise<AnimeWatchData | null> {
+  if (provider === "sanka-donghua") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/donghua/episode/${encodeURIComponent(slug)}`);
+    return normalizeSankaDonghuaWatch(json, slug);
+  }
+  if (provider === "sanka-otakudesu") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/episode/${encodeURIComponent(slug)}`);
+    return normalizeSankaOtakudesuWatch(json, slug);
+  }
+  if (provider === "sanka-samehadaku") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/samehadaku/episode/${encodeURIComponent(slug)}`);
+    return normalizeSankaSamehadakuWatch(json, slug);
+  }
+  if (provider === "sanka-oploverz") {
+    const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/oploverz/episode/${encodeURIComponent(slug)}`);
+    return normalizeSankaOploverzWatch(json, slug);
+  }
+  return await fetchThemesiaValidated(`/${slug}/`, (html, baseUrl) => {
+    const w = parseAnichinWatchHtml(html, baseUrl, slug);
+    return w.mirrors.length > 0 ? w : null;
+  });
 }
 
 app.get("/api/anime/home", async (req, res) => {
   const pageNum = Math.max(1, Math.min(30, Math.floor(Number(req.query?.page) || 1)));
   const cacheKey = `home:${pageNum}`;
-  const cached = getCachedAnimePayload(cacheKey);
+  const cached = getCachedAnimePayload<AnimeHomePayload>(cacheKey);
   if (cached) return res.json(cached);
 
   try {
-    const pathSuffix = pageNum > 1 ? `/page/${pageNum}/` : "/";
-    const { html, baseUrl } = await fetchAnichinAcrossMirrors(pathSuffix);
-    const data = parseAnichinHomeHtml(html, baseUrl, pageNum);
-    setCachedAnimePayload(cacheKey, data);
-    res.json(data);
+    const activeSources: string[] = [];
+    const failedSources: string[] = [];
+    const latestBuckets: AnimeCardItem[][] = [];
+    const popularBuckets: AnimeCardItem[][] = [];
+
+    const donghuaPromise = (async () => {
+      const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/donghua/home/${pageNum}`);
+      const parsed = normalizeSankaDonghuaHome(json, pageNum);
+      if (parsed.latest.length > 0 || parsed.popular.length > 0) {
+        return { label: "Anichin API (Donghua)", ...parsed };
+      }
+      const suffix = pageNum > 1 ? `/page/${pageNum}/` : "/";
+      const themesia = await fetchThemesiaValidated(suffix, (html, baseUrl) => {
+        const p = parseAnichinHomeHtml(html, baseUrl, pageNum);
+        return p.latest.length > 0 || p.popular.length > 0 ? p : null;
+      });
+      if (themesia) {
+        return {
+          label: `${themesia.activeSources?.[0] || "Donghua Mirror"} (Donghua)`,
+          latest: themesia.latest,
+          popular: themesia.popular
+        };
+      }
+      throw new Error("Donghua sources unavailable");
+    })();
+
+    const otakuPromise = (async () => {
+      const url =
+        pageNum === 1
+          ? `${SANKA_API_BASE}/anime/home`
+          : `${SANKA_API_BASE}/anime/ongoing-anime?page=${pageNum}`;
+      const json = await fetchPublicJsonStrict(url);
+      const parsed = normalizeSankaOtakudesuHome(json, pageNum);
+      if (parsed.latest.length === 0 && parsed.popular.length === 0) {
+        throw new Error("Otakudesu empty");
+      }
+      return { label: "Otakudesu (Anime)", ...parsed };
+    })();
+
+    const samehadakuPromise = (async () => {
+      if (pageNum > 1) throw new Error("Samehadaku page 1 feed only");
+      const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/samehadaku/home`);
+      const parsed = normalizeSankaSamehadakuHome(json);
+      if (parsed.latest.length === 0 && parsed.popular.length === 0) {
+        throw new Error("Samehadaku empty");
+      }
+      return { label: "Samehadaku (Anime)", ...parsed };
+    })();
+
+    const [donghuaRes, otakuRes, samehadakuRes] = await Promise.allSettled([
+      donghuaPromise,
+      otakuPromise,
+      samehadakuPromise
+    ]);
+
+    if (donghuaRes.status === "fulfilled") {
+      activeSources.push(donghuaRes.value.label);
+      if (donghuaRes.value.latest.length > 0) latestBuckets.push(donghuaRes.value.latest);
+      if (donghuaRes.value.popular.length > 0) popularBuckets.push(donghuaRes.value.popular);
+    } else {
+      failedSources.push("Donghua (Anichin/Donghive)");
+    }
+
+    if (otakuRes.status === "fulfilled") {
+      activeSources.push(otakuRes.value.label);
+      if (otakuRes.value.latest.length > 0) latestBuckets.push(otakuRes.value.latest);
+      if (otakuRes.value.popular.length > 0) popularBuckets.push(otakuRes.value.popular);
+    } else {
+      failedSources.push("Otakudesu");
+    }
+
+    if (samehadakuRes.status === "fulfilled") {
+      activeSources.push(samehadakuRes.value.label);
+      if (samehadakuRes.value.latest.length > 0) latestBuckets.push(samehadakuRes.value.latest);
+      if (samehadakuRes.value.popular.length > 0) popularBuckets.push(samehadakuRes.value.popular);
+    } else if (pageNum === 1) {
+      failedSources.push("Samehadaku");
+    }
+
+    if (otakuRes.status === "rejected" && samehadakuRes.status === "rejected") {
+      const oploverzJson = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/oploverz/home`);
+      const oploverzList = normalizeSankaOploverzList(oploverzJson);
+      if (oploverzList.length > 0) {
+        activeSources.push("Oploverz (Anime Cadangan)");
+        latestBuckets.push(oploverzList);
+      } else {
+        failedSources.push("Oploverz");
+      }
+    }
+
+    const latest = interleaveCardLists(latestBuckets, 40);
+    const popular = interleaveCardLists(popularBuckets, 16);
+
+    if (latest.length === 0 && popular.length === 0) {
+      return res.status(502).json({
+        error: "Semua API Anime & Donghua Sub Indo sedang sibuk atau diblokir sementara. Klik Muat Ulang."
+      });
+    }
+
+    const payload: AnimeHomePayload = {
+      popular: popular.length > 0 ? popular : latest.slice(0, 8),
+      latest,
+      page: pageNum,
+      hasNextPage: pageNum < 15 && latest.length >= 8,
+      sourceBaseUrl: SANKA_API_BASE,
+      activeSources,
+      failedSources
+    };
+
+    setCachedAnimePayload(cacheKey, payload);
+    res.json(payload);
   } catch (err: any) {
     res.status(502).json({ error: err?.message || "ANIME_HOME_FAILED" });
   }
@@ -3510,16 +3889,59 @@ app.get("/api/anime/search", async (req, res) => {
   }
 
   const cacheKey = `search:${q.toLowerCase()}:${pageNum}`;
-  const cached = getCachedAnimePayload(cacheKey);
+  const cached = getCachedAnimePayload<AnimeSearchPayload>(cacheKey);
   if (cached) return res.json(cached);
 
   try {
     const encoded = encodeURIComponent(q);
-    const pathSuffix = pageNum > 1 ? `/page/${pageNum}/?s=${encoded}` : `/?s=${encoded}`;
-    const { html, baseUrl } = await fetchAnichinAcrossMirrors(pathSuffix);
-    const data = parseAnichinSearchHtml(html, baseUrl, q, pageNum);
-    setCachedAnimePayload(cacheKey, data);
-    res.json(data);
+    const [donghuaRes, otakuRes, sameRes, oploverzRes] = await Promise.allSettled([
+      (async () => {
+        const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/donghua/search/${encoded}`);
+        const list = normalizeSankaDonghuaSearch(json);
+        if (list.length > 0) return { label: "Anichin API", items: list };
+        const th = await fetchThemesiaValidated(`/?s=${encoded}`, (html, baseUrl) => {
+          const p = parseAnichinSearchHtml(html, baseUrl, q, pageNum);
+          return p.items.length > 0 ? p : null;
+        });
+        return th ? { label: th.activeSources?.[0] || "Themesia", items: th.items } : { label: "Donghua", items: [] };
+      })(),
+      (async () => {
+        const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/search/${encoded}`);
+        return { label: "Otakudesu", items: normalizeSankaOtakudesuSearch(json) };
+      })(),
+      (async () => {
+        const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/samehadaku/search?q=${encoded}`);
+        return { label: "Samehadaku", items: normalizeSankaSamehadakuSearch(json) };
+      })(),
+      (async () => {
+        const json = await fetchPublicJsonStrict(`${SANKA_API_BASE}/anime/oploverz/search/${encoded}`);
+        return { label: "Oploverz", items: normalizeSankaOploverzList(json) };
+      })()
+    ]);
+
+    const buckets: AnimeCardItem[][] = [];
+    const activeSources: string[] = [];
+    for (const r of [donghuaRes, otakuRes, sameRes, oploverzRes]) {
+      if (r.status === "fulfilled" && r.value.items.length > 0) {
+        activeSources.push(r.value.label);
+        buckets.push(r.value.items);
+      }
+    }
+
+    const items = interleaveCardLists(buckets, 48);
+    const payload: AnimeSearchPayload = {
+      items,
+      query: q,
+      page: pageNum,
+      hasNextPage: false,
+      sourceBaseUrl: SANKA_API_BASE,
+      activeSources
+    };
+
+    if (items.length > 0) {
+      setCachedAnimePayload(cacheKey, payload);
+    }
+    res.json(payload);
   } catch (err: any) {
     res.status(502).json({ error: err?.message || "ANIME_SEARCH_FAILED" });
   }
@@ -3527,28 +3949,39 @@ app.get("/api/anime/search", async (req, res) => {
 
 app.get("/api/anime/series", async (req, res) => {
   const slug = sanitizeAnimeSlugParam(req.query?.slug);
+  const requestedProvider = normalizeProviderParam(req.query?.provider);
   if (!slug) {
     return res.status(400).json({ error: "Slug seri anime tidak valid." });
   }
 
-  const cacheKey = `series:${slug}`;
-  const cached = getCachedAnimePayload(cacheKey);
+  const cacheKey = `series:${requestedProvider || "auto"}:${slug}`;
+  const cached = getCachedAnimePayload<AnimeSeriesDetail>(cacheKey);
   if (cached) return res.json(cached);
 
   try {
-    let fetched: { html: string; baseUrl: string } | null = null;
-    for (const prefix of [`/seri/${slug}/`, `/${slug}/`]) {
-      try {
-        fetched = await fetchAnichinAcrossMirrors(prefix);
-        if (fetched && /eplister|entry-content|entry-title/i.test(fetched.html)) break;
-      } catch {
-        // try next prefix
+    const order: AnimeProviderId[] = requestedProvider
+      ? [
+          requestedProvider,
+          ...(["sanka-donghua", "themesia-donghua", "sanka-otakudesu", "sanka-samehadaku", "sanka-oploverz"] as AnimeProviderId[]).filter(
+            (p) => p !== requestedProvider
+          )
+        ]
+      : /-sub-indo$/i.test(slug)
+        ? ["sanka-otakudesu", "sanka-samehadaku", "sanka-oploverz", "sanka-donghua", "themesia-donghua"]
+        : ["sanka-donghua", "themesia-donghua", "sanka-samehadaku", "sanka-oploverz", "sanka-otakudesu"];
+
+    let detail: AnimeSeriesDetail | null = null;
+    for (const prov of order) {
+      detail = await fetchSeriesFromProviderServer(prov, slug);
+      if (detail && (detail.episodes.length > 0 || detail.synopsis !== "Sinopsis belum tersedia.")) {
+        break;
       }
     }
-    if (!fetched) {
-      return res.status(404).json({ error: "Seri anime/donghua tidak ditemukan." });
+
+    if (!detail) {
+      return res.status(404).json({ error: "Seri anime/donghua tidak ditemukan di seluruh sumber." });
     }
-    const detail = parseAnichinSeriesHtml(fetched.html, fetched.baseUrl, slug);
+
     setCachedAnimePayload(cacheKey, detail);
     res.json(detail);
   } catch (err: any) {
@@ -3558,43 +3991,63 @@ app.get("/api/anime/series", async (req, res) => {
 
 app.get("/api/anime/watch", async (req, res) => {
   const slug = sanitizeAnimeSlugParam(req.query?.slug);
+  const requestedProvider = normalizeProviderParam(req.query?.provider);
   if (!slug) {
     return res.status(400).json({ error: "Slug episode tidak valid." });
   }
 
-  const cacheKey = `watch:${slug}`;
-  const cached = getCachedAnimePayload(cacheKey);
+  const cacheKey = `watch:${requestedProvider || "auto"}:${slug}`;
+  const cached = getCachedAnimePayload<AnimeWatchData>(cacheKey);
   if (cached) return res.json(cached);
 
   try {
-    const { html, baseUrl } = await fetchAnichinAcrossMirrors(`/${slug}/`);
-    const watchData = parseAnichinWatchHtml(html, baseUrl, slug);
+    const order: AnimeProviderId[] = requestedProvider
+      ? [
+          requestedProvider,
+          ...(["sanka-donghua", "themesia-donghua", "sanka-otakudesu", "sanka-samehadaku", "sanka-oploverz"] as AnimeProviderId[]).filter(
+            (p) => p !== requestedProvider
+          )
+        ]
+      : /-sub-indo$/i.test(slug)
+        ? ["sanka-otakudesu", "sanka-samehadaku", "sanka-oploverz", "sanka-donghua", "themesia-donghua"]
+        : ["sanka-donghua", "themesia-donghua", "sanka-samehadaku", "sanka-oploverz", "sanka-otakudesu"];
 
-    // Proactively attempt lightweight direct stream (.m3u8/.mp4) extraction on top iframe mirrors
-    const probeIndices = watchData.mirrors
-      .map((m, idx) => ({ m, idx }))
-      .filter((entry) => entry.m.streamKind === "iframe" && entry.m.embedUrl)
-      .slice(0, 4);
+    let watchData: AnimeWatchData | null = null;
+    for (const prov of order) {
+      watchData = await fetchWatchFromProviderServer(prov, slug);
+      if (watchData && watchData.mirrors.length > 0) {
+        break;
+      }
+    }
 
-    await Promise.all(
-      probeIndices.map(async ({ m, idx }) => {
-        const fetched = await fetchPublicHtmlStrict(m.embedUrl, 4500);
-        if (!fetched) return;
-        const directList = extractDirectStreamUrlsFromHtml(fetched.html, fetched.finalUrl);
-        if (directList.length > 0) {
-          watchData.mirrors[idx] = {
-            ...m,
-            directVideoUrl: directList[0].url,
-            streamKind: directList[0].kind
-          };
-        }
-      })
-    );
+    if (!watchData) {
+      return res.status(404).json({ error: "Stream episode tidak tersedia di seluruh mirror." });
+    }
 
-    setCachedAnimePayload(cacheKey, watchData);
-    res.json(watchData);
+    const enriched = await enrichWatchMirrorsServer(watchData);
+    setCachedAnimePayload(cacheKey, enriched);
+    res.json(enriched);
   } catch (err: any) {
     res.status(502).json({ error: err?.message || "ANIME_WATCH_FAILED" });
+  }
+});
+
+app.get("/api/anime/resolve-server", async (req, res) => {
+  const provider = normalizeProviderParam(req.query?.provider);
+  const serverId = typeof req.query?.serverId === "string" ? req.query.serverId.trim() : "";
+  if (
+    !provider ||
+    (provider !== "sanka-otakudesu" && provider !== "sanka-samehadaku") ||
+    !/^[a-zA-Z0-9._-]{2,128}$/.test(serverId)
+  ) {
+    return res.status(400).json({ error: "Parameter server stream tidak valid." });
+  }
+
+  try {
+    const resolved = await resolveLazyServerUrlServer(provider, serverId);
+    res.json(resolved);
+  } catch {
+    res.json({ embedUrl: "", streamUrl: "", kind: "iframe" });
   }
 });
 

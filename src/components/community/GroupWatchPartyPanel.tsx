@@ -19,6 +19,7 @@ import {
 } from '../../services/animeService';
 import type {
   AnimeCardItem,
+  AnimeProviderId,
   AnimeSeriesDetail,
   AnimeStreamMirror,
   AnimeWatchData
@@ -204,13 +205,14 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     nextEpSlug: string,
     seriesSlugOverride?: string,
     seriesTitleOverride?: string,
-    posterOverride?: string
+    posterOverride?: string,
+    providerHint?: AnimeProviderId
   ) => {
     if (!canControlPlayback || isMuted) return;
     setLoadingEpisode(true);
     setErrorMsg(null);
     try {
-      const wd = await fetchAnimeEpisodeWatch(nextEpSlug);
+      const wd = await fetchAnimeEpisodeWatch(nextEpSlug, providerHint);
       const directIdx = wd.mirrors.findIndex((m) => m.streamKind !== 'iframe');
       const mirror = wd.mirrors[directIdx >= 0 ? directIdx : 0] || wd.mirrors[0];
       if (!mirror) {
@@ -293,11 +295,11 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     }
   };
 
-  const handlePickSeries = async (slug: string) => {
+  const handlePickSeries = async (slug: string, providerHint?: AnimeProviderId) => {
     setLoadingPickedSeries(true);
     setErrorMsg(null);
     try {
-      const detail = await fetchAnimeSeriesDetail(slug);
+      const detail = await fetchAnimeSeriesDetail(slug, providerHint);
       setPickedSeries(detail);
     } catch (err) {
       setErrorMsg(formatFriendlyError(err, 'Gagal memuat episode seri.'));
@@ -472,7 +474,8 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                         ep.slug,
                         pickedSeries.slug,
                         pickedSeries.title,
-                        pickedSeries.posterUrl
+                        pickedSeries.posterUrl,
+                        ep.provider || pickedSeries.provider
                       )
                     }
                     className="min-h-[38px] px-2 rounded-lg bg-[#2b2d31] hover:bg-[#5865f2] text-xs font-medium text-white truncate transition"
@@ -486,9 +489,9 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
               {searchItems.map((item) => (
                 <button
-                  key={item.slug}
+                  key={`${item.provider || 'n'}:${item.slug}`}
                   type="button"
-                  onClick={() => void handlePickSeries(item.slug)}
+                  onClick={() => void handlePickSeries(item.seriesSlug || item.slug, item.provider)}
                   className="rounded-lg bg-[#2b2d31] hover:bg-[#383a40] p-2 text-left flex items-center gap-2.5 transition"
                 >
                   <div className="w-10 h-14 rounded bg-[#111214] overflow-hidden shrink-0 flex items-center justify-center">
@@ -505,7 +508,9 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white line-clamp-2">{item.title}</div>
-                    <div className="text-[11px] text-amber-300 mt-0.5">{item.episode}</div>
+                    <div className="text-[11px] text-amber-300 mt-0.5 truncate">
+                      {item.sourceLabel ? `${item.type} · ${item.sourceLabel} · ${item.episode}` : item.episode}
+                    </div>
                   </div>
                 </button>
               ))}
@@ -547,12 +552,24 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
               hasNext={Boolean(watchData.nextEpisodeSlug && canControlPlayback)}
               onPrevEpisode={() => {
                 if (watchData.prevEpisodeSlug) {
-                  void handleSwitchEpisodeInNobar(watchData.prevEpisodeSlug);
+                  void handleSwitchEpisodeInNobar(
+                    watchData.prevEpisodeSlug,
+                    watchData.seriesSlug,
+                    watchData.seriesTitle,
+                    watchData.posterUrl,
+                    watchData.provider
+                  );
                 }
               }}
               onNextEpisode={() => {
                 if (watchData.nextEpisodeSlug) {
-                  void handleSwitchEpisodeInNobar(watchData.nextEpisodeSlug);
+                  void handleSwitchEpisodeInNobar(
+                    watchData.nextEpisodeSlug,
+                    watchData.seriesSlug,
+                    watchData.seriesTitle,
+                    watchData.posterUrl,
+                    watchData.provider
+                  );
                 }
               }}
               nobarMode

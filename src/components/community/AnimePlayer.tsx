@@ -185,21 +185,32 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
     setResolvingStream(true);
     setVideoError(null);
 
-    void resolveMirrorDirectStream(activeMirror.embedUrl)
+    void resolveMirrorDirectStream(activeMirror)
       .then((res) => {
         if (cancelled) return;
+        const fallbackEmbed = res.embedUrl || activeMirror.embedUrl;
         if (res.streamUrl && (res.kind === 'hls' || res.kind === 'mp4')) {
           setResolvedUrl(res.streamUrl);
           setResolvedKind(res.kind);
-        } else {
-          setResolvedUrl(activeMirror.embedUrl);
+        } else if (fallbackEmbed) {
+          setResolvedUrl(fallbackEmbed);
           setResolvedKind('iframe');
+        } else {
+          setResolvedUrl('');
+          setResolvedKind('iframe');
+          setVideoError('Mirror ini gagal dimuat / offline. Silakan pilih mirror atau resolusi lain.');
         }
       })
       .catch(() => {
         if (!cancelled) {
-          setResolvedUrl(activeMirror.embedUrl);
-          setResolvedKind('iframe');
+          if (activeMirror.embedUrl) {
+            setResolvedUrl(activeMirror.embedUrl);
+            setResolvedKind('iframe');
+          } else {
+            setResolvedUrl('');
+            setResolvedKind('iframe');
+            setVideoError('Gagal memuat mirror video. Silakan pilih server lain.');
+          }
         }
       })
       .finally(() => {

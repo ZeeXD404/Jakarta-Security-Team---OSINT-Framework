@@ -25,6 +25,7 @@ import type {
   AnimeCardItem,
   AnimeHomePayload,
   AnimeMediaKind,
+  AnimeProviderId,
   AnimeSeriesDetail,
   AnimeStreamMirror,
   AnimeWatchData
@@ -163,13 +164,13 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
     }
   };
 
-  const handleOpenSeries = async (slug: string) => {
+  const handleOpenSeries = async (slug: string, providerHint?: AnimeProviderId) => {
     if (!slug) return;
     setLoadingSeries(true);
     setErrorMsg(null);
     setSubView('series');
     try {
-      const detail = await fetchAnimeSeriesDetail(slug);
+      const detail = await fetchAnimeSeriesDetail(slug, providerHint);
       setActiveSeries(detail);
     } catch (err) {
       setErrorMsg(formatFriendlyError(err, 'Gagal membuka detail seri.'));
@@ -179,18 +180,24 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
     }
   };
 
-  const handleOpenEpisode = async (episodeSlug: string, fallbackSeriesSlug?: string) => {
+  const handleOpenEpisode = async (
+    episodeSlug: string,
+    fallbackSeriesSlug?: string,
+    providerHint?: AnimeProviderId
+  ) => {
     if (!episodeSlug) return;
     setLoadingWatch(true);
     setErrorMsg(null);
     setSubView('watch');
     setActiveMirrorIndex(0);
     try {
-      const watchData = await fetchAnimeEpisodeWatch(episodeSlug);
+      const watchData = await fetchAnimeEpisodeWatch(episodeSlug, providerHint);
       if (!watchData.seriesSlug && fallbackSeriesSlug) {
         watchData.seriesSlug = fallbackSeriesSlug;
       }
-      // Prefer direct MP4/HLS mirrors first so custom controls & speed/skip work smoothly
+      if (!watchData.provider && providerHint) {
+        watchData.provider = providerHint;
+      }
       const bestDirectIdx = watchData.mirrors.findIndex((m) => m.streamKind !== 'iframe');
       setActiveMirrorIndex(bestDirectIdx >= 0 ? bestDirectIdx : 0);
       setActiveWatch(watchData);
@@ -220,6 +227,28 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
     const eps = activeSeries?.episodes || [];
     return epSortAsc ? [...eps].reverse() : eps;
   }, [activeSeries, epSortAsc]);
+
+  const { inferredPrevSlug, inferredNextSlug } = useMemo(() => {
+    if (!activeWatch) return { inferredPrevSlug: '', inferredNextSlug: '' };
+    if (activeWatch.prevEpisodeSlug || activeWatch.nextEpisodeSlug) {
+      return {
+        inferredPrevSlug: activeWatch.prevEpisodeSlug,
+        inferredNextSlug: activeWatch.nextEpisodeSlug
+      };
+    }
+    const list = activeWatch.episodes.length > 0 ? activeWatch.episodes : activeSeries?.episodes || [];
+    const idx = list.findIndex((e) => e.slug === activeWatch.episodeSlug);
+    if (idx < 0 || list.length <= 1) return { inferredPrevSlug: '', inferredNextSlug: '' };
+    const firstNum = parseFloat(list[0].episodeNumber) || 0;
+    const lastNum = parseFloat(list[list.length - 1].episodeNumber) || 0;
+    const descOrder = firstNum > lastNum;
+    const prevIdx = descOrder ? idx + 1 : idx - 1;
+    const nextIdx = descOrder ? idx - 1 : idx + 1;
+    return {
+      inferredPrevSlug: prevIdx >= 0 && prevIdx < list.length ? list[prevIdx].slug : '',
+      inferredNextSlug: nextIdx >= 0 && nextIdx < list.length ? list[nextIdx].slug : ''
+    };
+  }, [activeWatch, activeSeries]);
 
   const handleLaunchNobar = async (groupId: string) => {
     if (!activeWatch) return;
@@ -430,6 +459,27 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                 </div>
               ) : (
                 <>
+                  {homeData?.activeSources && homeData.activeSources.length > 0 && (
+                    <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#949ba4]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#dbdee1]">Sumber Aktif:</span>
+                        {homeData.activeSources.map((src) => (
+                          <span
+                            key={src}
+                            className="rounded-md bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-emerald-300 font-medium"
+                          >
+                            {src}
+                          </span>
+                        ))}
+                      </div>
+                      {homeData.failedSources && homeData.failedSources.length > 0 && (
+                        <span className="text-[10px] text-amber-300/80">
+                          Dialihkan dari: {homeData.failedSources.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {filteredPopular.length > 0 && (
                     <section className="space-y-2.5">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#949ba4] flex items-center gap-1.5">
@@ -439,9 +489,9 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                         {filteredPopular.slice(0, 10).map((item) => (
                           <button
-                            key={item.slug}
+                            key={`${item.provider || 'p'}:${item.slug}`}
                             type="button"
-                            onClick={() => void handleOpenSeries(item.slug)}
+                            onClick={() => void handleOpenSeries(item.seriesSlug || item.slug, item.provider)}
                             className="group text-left rounded-xl bg-[#1e1f22] border border-[#2b2d31] hover:border-[#5865f2] overflow-hidden flex flex-col transition"
                           >
                             <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#111214]">
@@ -454,6 +504,11 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                               <span className="absolute top-2 left-2 rounded bg-[#5865f2] px-1.5 py-0.5 text-[10px] font-bold text-white">
                                 {item.type}
                               </span>
+                              {item.sourceLabel && (
+                                <span className="absolute top-2 right-2 rounded bg-black/75 border border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-[#dbdee1]">
+                                  {item.sourceLabel}
+                                </span>
+                              )}
                               <span className="absolute bottom-2 left-2 right-2 text-[11px] font-semibold text-amber-300 truncate">
                                 {item.episode}
                               </span>
@@ -497,16 +552,27 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                     </div>
 
                     {filteredLatest.length === 0 ? (
-                      <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-6 text-center text-xs text-[#949ba4]">
-                        Belum ada judul pada kategori ini. Coba filter &ldquo;Semua&rdquo; atau lakukan pencarian.
+                      <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-6 text-center space-y-2.5">
+                        <p className="text-xs text-[#949ba4]">
+                          Belum ada judul pada kategori ini. Coba filter &ldquo;Semua&rdquo;, pencarian, atau muat ulang sumber cadangan.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void loadHome(homePage)}
+                          disabled={loadingHome}
+                          className="min-h-[36px] px-3.5 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingHome ? 'animate-spin' : ''}`} />
+                          <span>Muat Ulang Katalog</span>
+                        </button>
                       </div>
                     ) : (
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                         {filteredLatest.map((item) => (
                           <button
-                            key={item.slug}
+                            key={`${item.provider || 'l'}:${item.slug}`}
                             type="button"
-                            onClick={() => void handleOpenSeries(item.slug)}
+                            onClick={() => void handleOpenSeries(item.seriesSlug || item.slug, item.provider)}
                             className="group text-left rounded-xl bg-[#1e1f22] border border-[#2b2d31] hover:border-[#5865f2] overflow-hidden flex flex-col transition"
                           >
                             <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#111214]">
@@ -519,6 +585,11 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                               <span className="absolute top-2 left-2 rounded bg-black/75 border border-white/10 px-1.5 py-0.5 text-[10px] font-semibold text-[#dbdee1]">
                                 {item.type}
                               </span>
+                              {item.sourceLabel && (
+                                <span className="absolute top-2 right-2 rounded bg-black/75 border border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-[#b5bac1]">
+                                  {item.sourceLabel}
+                                </span>
+                              )}
                               <span className="absolute bottom-2 left-2 right-2 text-[11px] font-semibold text-emerald-300 truncate">
                                 {item.episode}
                               </span>
@@ -543,7 +614,7 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
             <div className="space-y-3">
               {searching ? (
                 <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-8 text-center text-xs text-[#b5bac1]">
-                  Mencari &ldquo;{searchInput}&rdquo;...
+                  Mencari &ldquo;{searchInput}&rdquo; di seluruh sumber Anime & Donghua...
                 </div>
               ) : searchResults.filter(filterCard).length === 0 ? (
                 <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-8 text-center text-xs text-[#949ba4]">
@@ -555,9 +626,9 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                   {searchResults.filter(filterCard).map((item) => (
                     <button
-                      key={item.slug}
+                      key={`${item.provider || 's'}:${item.slug}`}
                       type="button"
-                      onClick={() => void handleOpenSeries(item.slug)}
+                      onClick={() => void handleOpenSeries(item.seriesSlug || item.slug, item.provider)}
                       className="group text-left rounded-xl bg-[#1e1f22] border border-[#2b2d31] hover:border-[#5865f2] overflow-hidden flex flex-col transition"
                     >
                       <div className="relative aspect-[3/4] w-full overflow-hidden bg-[#111214]">
@@ -570,6 +641,11 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                         <span className="absolute top-2 left-2 rounded bg-[#5865f2] px-1.5 py-0.5 text-[10px] font-bold text-white">
                           {item.type}
                         </span>
+                        {item.sourceLabel && (
+                          <span className="absolute top-2 right-2 rounded bg-black/75 border border-white/10 px-1.5 py-0.5 text-[9px] font-medium text-[#dbdee1]">
+                            {item.sourceLabel}
+                          </span>
+                        )}
                         <span className="absolute bottom-2 left-2 right-2 text-[11px] font-semibold text-amber-300 truncate">
                           {item.episode}
                         </span>
@@ -682,7 +758,13 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                     <div className="flex flex-wrap gap-2 pt-1">
                       <button
                         type="button"
-                        onClick={() => void handleOpenEpisode(activeSeries.episodes[0].slug, activeSeries.slug)}
+                        onClick={() =>
+                          void handleOpenEpisode(
+                            activeSeries.episodes[0].slug,
+                            activeSeries.slug,
+                            activeSeries.episodes[0].provider || activeSeries.provider
+                          )
+                        }
                         className="min-h-[40px] px-4 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
                       >
                         <Play className="w-4 h-4" />
@@ -691,12 +773,14 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                       {activeSeries.episodes.length > 1 && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const firstEp = activeSeries.episodes[activeSeries.episodes.length - 1];
                             void handleOpenEpisode(
-                              activeSeries.episodes[activeSeries.episodes.length - 1].slug,
-                              activeSeries.slug
-                            )
-                          }
+                              firstEp.slug,
+                              activeSeries.slug,
+                              firstEp.provider || activeSeries.provider
+                            );
+                          }}
                           className="min-h-[40px] px-4 rounded-lg bg-[#2b2d31] hover:bg-[#383a40] text-[#f2f3f5] text-xs font-semibold transition"
                         >
                           Mulai dari Awal ({activeSeries.episodes[activeSeries.episodes.length - 1].episodeNumber})
@@ -729,7 +813,9 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                       <button
                         key={ep.slug}
                         type="button"
-                        onClick={() => void handleOpenEpisode(ep.slug, activeSeries.slug)}
+                        onClick={() =>
+                          void handleOpenEpisode(ep.slug, activeSeries.slug, ep.provider || activeSeries.provider)
+                        }
                         className="min-h-[44px] rounded-lg bg-[#2b2d31] hover:bg-[#383a40] border border-transparent hover:border-[#5865f2] px-3 py-2 text-left flex items-center justify-between gap-2 transition"
                       >
                         <div className="min-w-0">
@@ -765,7 +851,7 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (activeWatch.seriesSlug) void handleOpenSeries(activeWatch.seriesSlug);
+                      if (activeWatch.seriesSlug) void handleOpenSeries(activeWatch.seriesSlug, activeWatch.provider);
                     }}
                     className="text-xs font-semibold text-[#8ea1e1] hover:underline truncate"
                   >
@@ -811,16 +897,24 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                 currentUserUid={profile.uid}
                 isMuted={isMuted}
                 onExpGranted={onExpGranted}
-                hasPrev={Boolean(activeWatch.prevEpisodeSlug)}
-                hasNext={Boolean(activeWatch.nextEpisodeSlug)}
+                hasPrev={Boolean(inferredPrevSlug)}
+                hasNext={Boolean(inferredNextSlug)}
                 onPrevEpisode={() => {
-                  if (activeWatch.prevEpisodeSlug) {
-                    void handleOpenEpisode(activeWatch.prevEpisodeSlug, activeWatch.seriesSlug);
+                  if (inferredPrevSlug) {
+                    void handleOpenEpisode(
+                      inferredPrevSlug,
+                      activeWatch.seriesSlug,
+                      activeWatch.provider || activeSeries?.provider
+                    );
                   }
                 }}
                 onNextEpisode={() => {
-                  if (activeWatch.nextEpisodeSlug) {
-                    void handleOpenEpisode(activeWatch.nextEpisodeSlug, activeWatch.seriesSlug);
+                  if (inferredNextSlug) {
+                    void handleOpenEpisode(
+                      inferredNextSlug,
+                      activeWatch.seriesSlug,
+                      activeWatch.provider || activeSeries?.provider
+                    );
                   }
                 }}
               />
@@ -838,7 +932,13 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                         <button
                           key={ep.slug}
                           type="button"
-                          onClick={() => void handleOpenEpisode(ep.slug, activeWatch.seriesSlug)}
+                          onClick={() =>
+                            void handleOpenEpisode(
+                              ep.slug,
+                              activeWatch.seriesSlug,
+                              ep.provider || activeWatch.provider || activeSeries?.provider
+                            )
+                          }
                           className={`min-h-[40px] px-2.5 rounded-lg text-xs font-semibold truncate border transition ${
                             active
                               ? 'bg-[#5865f2] border-[#5865f2] text-white'

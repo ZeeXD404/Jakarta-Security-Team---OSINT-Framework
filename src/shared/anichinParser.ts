@@ -11,12 +11,32 @@ import type {
 } from './anichinTypes';
 
 export const ANICHIN_BASE_CANDIDATES = [
+  'https://z1.anichin.blog',
+  'https://donghive.vip',
+  'https://anichin.moe',
   'https://anichin.cafe',
   'https://anichin.team',
-  'https://anichin.club',
-  'https://anichin.moe',
   'https://anichin.vip'
 ] as const;
+
+export function labelForThemesiaBase(baseUrl: string): string {
+  try {
+    const host = new URL(baseUrl).hostname.replace(/^www\./i, '');
+    if (host.includes('donghive')) return 'Donghive';
+    if (host.includes('anichin')) return 'Anichin Mirror';
+    return host;
+  } catch {
+    return 'Donghua Mirror';
+  }
+}
+
+export function extractParentSeriesSlugFromHtml(html: string): string {
+  const m =
+    html.match(/<div\b[^>]*class=["'][^"']*\bnvsc\b[^"']*["'][^>]*>[\s\S]*?<a\b[^>]*href=["']([^"']+)["'][^>]*>/i) ||
+    html.match(/<span\b[^>]*class=["'][^"']*\bdetpost\b[^"']*["'][^>]*>[\s\S]*?<a\b[^>]*href=["']([^"']+)["'][^>]*>/i);
+  if (!m?.[1]) return '';
+  return extractSlugFromUrl(m[1]);
+}
 
 export function decodeHtmlEntities(raw: string): string {
   if (!raw) return '';
@@ -194,17 +214,29 @@ function parseArticleCards(chunk: string, baseUrl: string): AnimeCardItem[] {
     const status = stripHtmlTags(statusMatch?.[1] || '') || (episode.toLowerCase().includes('end') ? 'Completed' : 'Ongoing');
     const score = stripHtmlTags(scoreMatch?.[1] || '');
 
+    const isSeriesUrl = /\/seri\/|\/anime\//i.test(url || href);
+    const derivedSeriesSlug = isSeriesUrl
+      ? slug
+      : slug
+          .replace(/-(?:episode|ep)-\d+(?:-\d+)?(?:-subtitle-indonesia|-sub-indo)?$/i, '')
+          .replace(/-subtitle-indonesia$/i, '')
+          .trim() || slug;
+    const sourceLabel = labelForThemesiaBase(baseUrl);
+
     seen.add(slug);
     out.push({
       slug,
+      seriesSlug: derivedSeriesSlug,
       title,
       type: normalizeMediaKind(typeRaw || title),
       status,
       episode,
       posterUrl,
-      url: url || `${baseUrl}/seri/${slug}/`,
+      url: url || `${baseUrl}/seri/${derivedSeriesSlug}/`,
       score,
-      sourceBaseUrl: baseUrl
+      sourceBaseUrl: baseUrl,
+      provider: 'themesia-donghua',
+      sourceLabel
     });
   }
   return out;
@@ -255,7 +287,8 @@ export function parseAnichinHomeHtml(html: string, baseUrl: string, page = 1): A
     latest: latest.slice(0, 32),
     page,
     hasNextPage,
-    sourceBaseUrl: baseUrl
+    sourceBaseUrl: baseUrl,
+    activeSources: [labelForThemesiaBase(baseUrl)]
   };
 }
 
@@ -272,7 +305,8 @@ export function parseAnichinSearchHtml(
     query: queryStr,
     page,
     hasNextPage,
-    sourceBaseUrl: baseUrl
+    sourceBaseUrl: baseUrl,
+    activeSources: [labelForThemesiaBase(baseUrl)]
   };
 }
 
@@ -315,7 +349,8 @@ function parseEpisodeList(html: string, baseUrl: string): AnimeEpisodeLink[] {
       episodeNumber,
       title,
       url: url || `${baseUrl}/${slug}/`,
-      releaseDate
+      releaseDate,
+      provider: 'themesia-donghua'
     });
   }
 
@@ -384,7 +419,9 @@ export function parseAnichinSeriesHtml(html: string, baseUrl: string, slug: stri
     rating,
     genres: genres.slice(0, 12),
     episodes,
-    sourceBaseUrl: baseUrl
+    sourceBaseUrl: baseUrl,
+    provider: 'themesia-donghua',
+    sourceLabel: labelForThemesiaBase(baseUrl)
   };
 }
 
@@ -550,6 +587,8 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     prevEpisodeSlug: prevEpisodeSlug !== episodeSlug ? prevEpisodeSlug : '',
     nextEpisodeSlug: nextEpisodeSlug !== episodeSlug ? nextEpisodeSlug : '',
     episodes,
-    sourceBaseUrl: baseUrl
+    sourceBaseUrl: baseUrl,
+    provider: 'themesia-donghua',
+    sourceLabel: labelForThemesiaBase(baseUrl)
   };
 }
