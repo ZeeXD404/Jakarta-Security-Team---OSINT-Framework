@@ -36,6 +36,8 @@ import {
 } from 'lucide-react';
 import {
   auth,
+  getNativeAndroidSigningInfo,
+  isNativeAndroidApp,
   signInWithGooglePopup,
   signOutAccount
 } from '../services/firebaseClient';
@@ -303,6 +305,13 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [authLoading, setAuthLoading] = useState(true);
   const [authActionBusy, setAuthActionBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [signingInfo, setSigningInfo] = useState<{
+    packageName: string;
+    sha1: string;
+    sha256: string;
+  } | null>(null);
+  const [showSigningInfo, setShowSigningInfo] = useState(false);
+  const [copiedFingerprint, setCopiedFingerprint] = useState<'sha1' | 'sha256' | null>(null);
 
   const [themeId, setThemeId] = useState<OwnCordThemeId>(() => readSavedTheme());
   const theme = OWNCORD_THEMES[themeId];
@@ -1137,6 +1146,95 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <LogIn className="size-4" />
               <span>{authActionBusy ? 'Membuka Google Sign-In...' : 'Masuk dengan Google'}</span>
             </button>
+
+            {isNativeAndroidApp() && (
+              <div className="pt-1 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = !showSigningInfo;
+                    setShowSigningInfo(next);
+                    if (next && !signingInfo) {
+                      const info = await getNativeAndroidSigningInfo();
+                      if (info) setSigningInfo(info);
+                    }
+                  }}
+                  className="w-full min-h-[38px] text-xs font-medium text-zinc-400 hover:text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <KeyRound className="size-3.5" />
+                  <span>{showSigningInfo ? 'Sembunyikan SHA-1 APK' : 'Lihat SHA-1 APK'}</span>
+                </button>
+
+                {showSigningInfo && (
+                  <div className="p-3 rounded-xl bg-[#1e1f22] border border-white/[0.08] space-y-2 text-[11px] text-zinc-300">
+                    <div>
+                      <span className="text-zinc-500">Package: </span>
+                      <span className="font-mono text-zinc-200 select-all">
+                        {signingInfo?.packageName || 'com.jstosint.app'}
+                      </span>
+                    </div>
+                    {signingInfo?.sha1 ? (
+                      <>
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="text-zinc-500 font-semibold">SHA-1</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(signingInfo.sha1);
+                                setCopiedFingerprint('sha1');
+                                setTimeout(() => setCopiedFingerprint(null), 1800);
+                              }}
+                              className="text-indigo-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedFingerprint === 'sha1' ? (
+                                <Check className="size-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="size-3" />
+                              )}
+                              <span>{copiedFingerprint === 'sha1' ? 'Tersalin' : 'Salin'}</span>
+                            </button>
+                          </div>
+                          <div className="font-mono text-[10px] break-all select-all text-zinc-100 bg-black/30 rounded-lg p-2">
+                            {signingInfo.sha1}
+                          </div>
+                        </div>
+                        {signingInfo.sha256 && (
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between">
+                              <span className="text-zinc-500 font-semibold">SHA-256</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(signingInfo.sha256);
+                                  setCopiedFingerprint('sha256');
+                                  setTimeout(() => setCopiedFingerprint(null), 1800);
+                                }}
+                                className="text-indigo-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedFingerprint === 'sha256' ? (
+                                  <Check className="size-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="size-3" />
+                                )}
+                                <span>{copiedFingerprint === 'sha256' ? 'Tersalin' : 'Salin'}</span>
+                              </button>
+                            </div>
+                            <div className="font-mono text-[10px] break-all select-all text-zinc-100 bg-black/30 rounded-lg p-2">
+                              {signingInfo.sha256}
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-zinc-500">
+                        SHA-1 tidak terbaca dari perangkat. Kamu juga bisa melihatnya di GitHub Actions → Summary / step Print APK Signing SHA-1.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

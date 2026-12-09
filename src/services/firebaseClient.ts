@@ -105,6 +105,29 @@ export async function testConnection(): Promise<void> {
 
 void testConnection();
 
+export function isNativeAndroidApp(): boolean {
+  return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+}
+
+export async function getNativeAndroidSigningInfo(): Promise<{
+  packageName: string;
+  sha1: string;
+  sha256: string;
+} | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const info = await NativeGoogleAuth.getSigningInfo();
+    if (!info) return null;
+    return {
+      packageName: String(info.packageName || 'com.jstosint.app'),
+      sha1: String(info.sha1 || ''),
+      sha256: String(info.sha256 || '')
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function signInNativeAndroid(): Promise<User> {
   const serverClientId = String(firebaseConfig.oAuthClientId || '').trim();
   if (!serverClientId) {
@@ -124,8 +147,36 @@ async function signInNativeAndroid(): Promise<User> {
     const rawMsg = String(err?.message || '');
     const lower = rawMsg.toLowerCase();
 
+    const isLikelyShaOrConfigError =
+      code === 'NO_CREDENTIAL' ||
+      code === 'CREDENTIAL_ERROR' ||
+      lower.includes('developer console') ||
+      lower.includes('28444') ||
+      lower.includes('16:') ||
+      lower.includes('[16]') ||
+      lower.includes('10:') ||
+      lower.includes('[10]') ||
+      lower.includes('not whitelisted') ||
+      lower.includes('reauth') ||
+      lower.includes('caller has been temporarily blocked') ||
+      lower.includes('cannot find a matching credential') ||
+      lower.includes('no credentials available');
+
+    if (isLikelyShaOrConfigError) {
+      const info = await getNativeAndroidSigningInfo();
+      const hint = info?.sha1
+        ? `\nPackage: ${info.packageName}\nSHA-1: ${info.sha1}` +
+          (info.sha256 ? `\nSHA-256: ${info.sha256}` : '')
+        : '';
+      throw new Error(
+        `Login Google gagal (${rawMsg || code}). Daftarkan SHA-1 APK ini di Firebase Console (${firebaseConfig.projectId}):${hint}`
+      );
+    }
+
     if (code === 'CANCELLED' || lower.includes('cancel')) {
-      throw new Error('Login Google dibatalkan.');
+      throw new Error(
+        'Login Google dibatalkan. Jika jendela Google langsung tertutup sendiri, pastikan SHA-1 APK sudah ditambahkan di Firebase Console (ketuk "Lihat SHA-1 APK" di bawah).'
+      );
     }
     if (code === 'PROVIDER_CONFIG') {
       throw new Error(
@@ -134,35 +185,6 @@ async function signInNativeAndroid(): Promise<User> {
     }
     if (code === 'INTERRUPTED') {
       throw new Error('Proses login Google terputus. Silakan coba lagi.');
-    }
-
-    const isLikelyShaOrConfigError =
-      code === 'NO_CREDENTIAL' ||
-      code === 'CREDENTIAL_ERROR' ||
-      lower.includes('developer console') ||
-      lower.includes('28444') ||
-      lower.includes('10:') ||
-      lower.includes('not whitelisted') ||
-      lower.includes('reauth') ||
-      lower.includes('cannot find a matching credential') ||
-      lower.includes('no credentials available');
-
-    if (isLikelyShaOrConfigError) {
-      let hint = '';
-      try {
-        const info = await NativeGoogleAuth.getSigningInfo();
-        if (info?.sha1) {
-          hint =
-            `\nPackage: ${info.packageName}` +
-            `\nSHA-1: ${info.sha1}` +
-            (info.sha256 ? `\nSHA-256: ${info.sha256}` : '');
-        }
-      } catch {
-        // ignore signing info error
-      }
-      throw new Error(
-        `Login Google native gagal (${rawMsg || code}). Pastikan perangkat sudah login akun Google dan aplikasi Android ini sudah didaftarkan di Firebase Console (${firebaseConfig.projectId}) dengan SHA-1 berikut:${hint}`
-      );
     }
 
     if (code === 'UNIMPLEMENTED') {
