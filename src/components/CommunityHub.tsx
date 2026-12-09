@@ -118,6 +118,7 @@ import ModeratorPanel from './community/ModeratorPanel';
 import { AnimeStreamingPanel, type StartNobarPayload } from './community/AnimeStreamingPanel';
 import { GroupWatchPartyPanel } from './community/GroupWatchPartyPanel';
 import { ChannelInfoPanel } from './community/ChannelInfoPanel';
+import { tacticalAudio } from '../utils/tacticalAudio';
 import { OwnerSecurityVaultPanel } from './community/OwnerSecurityVaultPanel';
 
 interface CommunityHubProps {
@@ -571,6 +572,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       unsubAuth();
       cleanupUserListeners();
     };
+  }, []);
+
+  useEffect(() => {
+    tacticalAudio.stop(true);
   }, []);
 
   // Sync live active session telemetry (IP, Gmail, Username) whenever profile loads or username updates
@@ -3075,6 +3080,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 <AnimeStreamingPanel
                   profile={myProfile}
                   isMuted={isMyMuteActive}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  isStaff={isStaff}
                   canStartNobar={isStaff}
                   groups={groups}
                   watchedEpisodes={watchedEpisodes}

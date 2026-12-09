@@ -35,7 +35,7 @@ import {
   calculateCultivationProgress,
   isValidFrameId
 } from '../shared/cultivationSystem';
-import type { VideoResolutionLabel } from '../shared/anichinTypes';
+import type { AnimeMediaKind, VideoResolutionLabel } from '../shared/anichinTypes';
 import {
   AchievementBadgeRecord,
   BadgeAnimationSpeed,
@@ -188,6 +188,25 @@ export interface WatchedEpisodeRecord {
   durationSeconds: number;
   expGranted: number;
   createdAtMs: number;
+}
+
+export interface MediaCommentRecord {
+  id: string;
+  mediaKey: string;
+  seriesSlug: string;
+  episodeSlug: string;
+  mediaTitle: string;
+  mediaKind: AnimeMediaKind;
+  uid: string;
+  username: string;
+  avatarUrl: string;
+  equippedFrame: AnimatedFrameId;
+  level: number;
+  realmName: string;
+  isDaoSovereign: boolean;
+  text: string;
+  createdAtMs: number;
+  expiresAtMs: number;
 }
 
 export interface WatchPartyState {
@@ -3499,6 +3518,171 @@ export async function deleteActiveSessionOwner(params: {
     handleFirestoreError(err, OperationType.DELETE, `active_sessions/${params.targetUid}`);
   }
 }
+
+// ==================== 24-HOUR AUTO-EXPIRING WATCH COMMENTS ====================
+
+export const MEDIA_COMMENT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export async function computeMediaThreadKey(seriesSlug: string, episodeSlug: string): Promise<string> {
+  const normalized = `${(seriesSlug || episodeSlug).trim().toLowerCase()}::${episodeSlug.trim().toLowerCase()}`;
+  const encoder = new TextEncoder();
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(normalized));
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 40);
+  return `mt_${hex}`;
+}
+
+export function subscribeMediaComments(
+  mediaKey: string,
+  onComments: (comments: MediaCommentRecord[]) => void,
+  onError?: (friendlyError: string) => void
+): () => void {
+  if (!mediaKey || !DOC_ID_REGEX.test(mediaKey)) {
+    onComments([]);
+    return () => {};
+  }
+
+  const q = query(
+    collection(db, 'media_threads', mediaKey, 'comments'),
+    orderBy('createdAt', 'desc'),
+    limit(60)
+  );
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowMs = Date.now();
+      const active: MediaCommentRecord[] = [];
+      const expiredRefs: ReturnType<typeof doc>[] = [];
+
+      for (const docSnap of snap.docs) {
+        const d = docSnap.data() || {};
+        const createdAtMs = tsToMs(d.createdAt) || nowMs;
+        const expiresAtMs = tsToMs(d.expiresAt) || createdAtMs + MEDIA_COMMENT_TTL_MS;
+
+        if (expiresAtMs <= nowMs) {
+          if (expiredRefs.length < 20) {
+            expiredRefs.push(docSnap.ref);
+          }
+          continue;
+        }
+
+        const kindRaw = String(d.mediaKind || 'Anime');
+        const mediaKind: AnimeMediaKind =
+          kindRaw === 'Donghua' || kindRaw === 'Movie' || kindRaw === 'Drakor' || kindRaw === 'Special'
+            ? kindRaw
+            : 'Anime';
+
+        active.push({
+          id: String(d.id || docSnap.id),
+          mediaKey: String(d.mediaKey || mediaKey),
+          seriesSlug: String(d.seriesSlug || ''),
+          episodeSlug: String(d.episodeSlug || ''),
+          mediaTitle: String(d.mediaTitle || ''),
+          mediaKind,
+          uid: String(d.uid || ''),
+          username: String(d.username || 'Operator'),
+          avatarUrl: sanitizeSafeMediaUrl(d.avatarUrl, 28000),
+          equippedFrame: isValidFrameId(d.equippedFrame) ? d.equippedFrame : 'none',
+          level: typeof d.level === 'number' && Number.isFinite(d.level) ? d.level : 1,
+          realmName: String(d.realmName || 'Alam Pembangunan Fondasi'),
+          isDaoSovereign: Boolean(d.isDaoSovereign),
+          text: String(d.text || ''),
+          createdAtMs,
+          expiresAtMs
+        });
+      }
+
+      onComments(active);
+
+      if (expiredRefs.length > 0) {
+        const batch = writeBatch(db);
+        for (const ref of expiredRefs) {
+          batch.delete(ref);
+        }
+        void batch.commit().catch(() => {
+          // Non-fatal: concurrent viewer or permissions cleanup safely ignored
+        });
+      }
+    },
+    (err) => {
+      onComments([]);
+      if (onError) {
+        onError(formatFriendlyError(err, 'Gagal memuat komentar tontonan.'));
+      }
+    }
+  );
+}
+
+export async function postMediaComment(params: {
+  mediaKey: string;
+  seriesSlug: string;
+  episodeSlug: string;
+  mediaTitle: string;
+  mediaKind: AnimeMediaKind;
+  profile: PublicProfile;
+  isVerifiedAdmin: boolean;
+  text: string;
+}): Promise<void> {
+  if (!DOC_ID_REGEX.test(params.mediaKey)) {
+    throw new Error('Identitas video komentar tidak valid.');
+  }
+  if (!DOC_ID_REGEX.test(params.profile.uid)) {
+    throw new Error('UID akun tidak valid.');
+  }
+  const cleanText = params.text.replace(/\r\n/g, '\n').trim().slice(0, 600);
+  if (!cleanText) {
+    throw new Error('Tulis komentar terlebih dahulu sebelum mengirim.');
+  }
+
+  const isDao = Boolean(params.isVerifiedAdmin && params.profile.isDaoSovereign);
+  const progress = calculateCultivationProgress(params.profile.exp, isDao);
+  const effectiveLevel = isDao ? 99999 : Math.max(1, Math.min(100, progress.level));
+  const cleanUsername = (params.profile.displayName || params.profile.username || 'Operator').trim().slice(0, 32) || 'Operator';
+  const cleanAvatar = sanitizeSafeMediaUrl(params.profile.avatarUrl, 28000);
+  const cleanFrame = isValidFrameId(params.profile.equippedFrame) ? params.profile.equippedFrame : 'none';
+  const cleanSeriesSlug = (params.seriesSlug.trim() || params.episodeSlug.trim() || 'video').slice(0, 140);
+  const cleanEpisodeSlug = (params.episodeSlug.trim() || cleanSeriesSlug).slice(0, 140);
+  const cleanTitle = (params.mediaTitle.trim() || 'Streaming JST').slice(0, 140);
+
+  const commentRef = doc(collection(db, 'media_threads', params.mediaKey, 'comments'));
+  const expiresAt = Timestamp.fromMillis(Date.now() + MEDIA_COMMENT_TTL_MS);
+
+  try {
+    await setDoc(commentRef, {
+      id: commentRef.id,
+      mediaKey: params.mediaKey,
+      seriesSlug: cleanSeriesSlug,
+      episodeSlug: cleanEpisodeSlug,
+      mediaTitle: cleanTitle,
+      mediaKind: params.mediaKind,
+      uid: params.profile.uid,
+      username: cleanUsername,
+      avatarUrl: cleanAvatar,
+      equippedFrame: cleanFrame,
+      level: effectiveLevel,
+      realmName: progress.realmName.slice(0, 48),
+      isDaoSovereign: isDao,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+      expiresAt
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `media_threads/${params.mediaKey}/comments/${commentRef.id}`);
+  }
+}
+
+export async function deleteMediaComment(mediaKey: string, commentId: string): Promise<void> {
+  if (!DOC_ID_REGEX.test(mediaKey) || !DOC_ID_REGEX.test(commentId)) return;
+  try {
+    await deleteDoc(doc(db, 'media_threads', mediaKey, 'comments', commentId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `media_threads/${mediaKey}/comments/${commentId}`);
+  }
+}
+
 
 
 

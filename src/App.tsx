@@ -141,6 +141,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (isRoomChatOpen) {
+      tacticalAudio.stop(true);
+    }
+  }, [isRoomChatOpen]);
+
+  useEffect(() => {
     let unsubBan: (() => void) | null = null;
     let unsubIpBan: (() => void) | null = null;
     let unsubEmailBan: (() => void) | null = null;
@@ -473,6 +479,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => {
+                tacticalAudio.stop(true);
                 setIsMenuOpen(false);
                 setIsRoomChatOpen(true);
               }}

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Rewind,
   Server,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Volume2,
@@ -130,6 +131,8 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
 
   const [hlsLevels, setHlsLevels] = useState<HlsQualityOption[]>([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1); // -1 = Auto
+  const [sandboxEnabled, setSandboxEnabled] = useState(true);
+  const directFallbackTriedRef = useRef<Set<string>>(new Set());
 
   // Anti-exploit EXP verification telemetry
   const [episodeKey, setEpisodeKey] = useState<string>('');
@@ -174,6 +177,9 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
       setResolvedKind('iframe');
       return;
     }
+
+    setSandboxEnabled(true);
+    setVideoError(null);
 
     if (activeMirror.directVideoUrl && (activeMirror.streamKind === 'hls' || activeMirror.streamKind === 'mp4')) {
       setResolvedUrl(activeMirror.directVideoUrl);
@@ -267,10 +273,24 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (data.fatal) {
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            hls.recoverMediaError();
+            return;
+          }
+          const fbKey = `${episodeSlug}:${activeMirror?.id || ''}:${resolvedUrl}`;
+          if (
+            activeMirror?.embedUrl &&
+            activeMirror.embedUrl !== resolvedUrl &&
+            !directFallbackTriedRef.current.has(fbKey)
+          ) {
+            directFallbackTriedRef.current.add(fbKey);
+            setResolvedUrl(activeMirror.embedUrl);
+            setResolvedKind('iframe');
+            setVideoError(null);
+            return;
+          }
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             setVideoError('Stream HLS gagal dimuat dari mirror ini. Coba ganti mirror/server di bawah.');
-          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            hls.recoverMediaError();
           } else {
             setVideoError('Terjadi gangguan pemutaran. Coba server lain.');
           }
@@ -615,15 +635,29 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
                 }
               }}
               onError={() => {
+                const fbKey = `${episodeSlug}:${activeMirror?.id || ''}:${resolvedUrl}`;
+                if (
+                  resolvedKind !== 'iframe' &&
+                  activeMirror?.embedUrl &&
+                  activeMirror.embedUrl !== resolvedUrl &&
+                  !directFallbackTriedRef.current.has(fbKey)
+                ) {
+                  directFallbackTriedRef.current.add(fbKey);
+                  setResolvedUrl(activeMirror.embedUrl);
+                  setResolvedKind('iframe');
+                  setVideoError(null);
+                  return;
+                }
                 setVideoError('Pemutar video gagal memuat sumber ini. Pilih Server / Mirror lain di bawah.');
               }}
               className="w-full h-full object-contain bg-black cursor-pointer"
             />
           ) : resolvedUrl ? (
             <iframe
-              key={resolvedUrl}
+              key={`${resolvedUrl}:${sandboxEnabled ? 'sb' : 'raw'}`}
               src={resolvedUrl}
               title={episodeTitle}
+              sandbox={sandboxEnabled ? 'allow-scripts allow-same-origin allow-forms allow-presentation' : undefined}
               allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
               allowFullScreen
               referrerPolicy="no-referrer"
@@ -833,12 +867,30 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
       {/* Episode Navigation + Server / Resolution Selector */}
       <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Server className="w-4 h-4 text-[#5865f2] shrink-0" />
             <span className="text-xs font-semibold text-[#f2f3f5]">Server & Resolusi</span>
             <span className="text-[11px] text-[#949ba4] tabular-nums">
-              ({mirrors.length} tersedia)
+              ({mirrors.length} bersih tersedia)
             </span>
+            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              <ShieldCheck className="w-3 h-3" />
+              <span>Bebas Iklan</span>
+            </span>
+            {resolvedKind === 'iframe' && resolvedUrl && (
+              <button
+                type="button"
+                onClick={() => setSandboxEnabled((prev) => !prev)}
+                className={`rounded-md px-2 py-0.5 text-[10px] font-semibold border transition ${
+                  sandboxEnabled
+                    ? 'bg-[#2b2d31] border-emerald-500/35 text-emerald-300 hover:bg-[#383a40]'
+                    : 'bg-amber-500/15 border-amber-500/40 text-amber-200 hover:bg-amber-500/25'
+                }`}
+                title="Sandbox memblokir tab popup & pengalihan iklan secara otomatis."
+              >
+                {sandboxEnabled ? 'Blokir Popup: Aktif' : 'Blokir Popup: Nonaktif'}
+              </button>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -879,7 +931,7 @@ export const AnimePlayer: React.FC<AnimePlayerProps> = ({
                   }`}
                 >
                   {m.label}
-                  {m.streamKind !== 'iframe' ? ' · Direct' : ''}
+                  {m.streamKind !== 'iframe' ? ' · Direct HD' : ''}
                 </button>
               );
             })}

@@ -168,7 +168,7 @@ export const PROFILE_FRAMES_CATALOG: ProfileFrameCatalogItem[] = [
   {
     id: 'dao_supreme',
     name: 'DAO SURGAWI — Lotus Takhta Langit',
-    subtitle: 'Mahkota ilahi khusus Pemilik Tertinggi Level 99999 DAO SURGAWI',
+    subtitle: 'Mahkota ilahi khusus Pemilik JST Framework Level 99999 DAO SURGAWI',
     category: 'sovereign',
     categoryLabel: 'Eksklusif DAO SURGAWI',
     priceIdr: 0,

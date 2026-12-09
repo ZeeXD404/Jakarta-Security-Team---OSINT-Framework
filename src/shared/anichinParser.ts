@@ -20,13 +20,21 @@ export const ANICHIN_BASE_CANDIDATES = [
 ] as const;
 
 const AD_ONLY_HOST_REGEX =
-  /(?:safelink|shortlink|ouo\.io|ouo\.press|shrinkme|shrinkearn|adf\.ly|clk\.sh|exe\.io|fc\.lc|za\.gl|linkvertise|sfile\.mobi\/ads|minunetclose|highperformanceformat|popads\.net|popcash|onclickads|exoclick|juicyads|adsterra|propellerads|trafficjunky|hilltopads|doubleclick\.net|googlesyndication|adservice\.google|revenuehits|mgid\.com|taboola\.com|outbrain\.com)/i;
+  /(?:safelink|shortlink|ouo\.io|ouo\.press|shrinkme|shrinkearn|adf\.ly|clk\.sh|exe\.io|fc\.lc|za\.gl|linkvertise|sfile\.mobi\/ads|minunetclose|highperformanceformat|popads\.net|popcash|onclickads|exoclick|juicyads|adsterra|propellerads|trafficjunky|hilltopads|doubleclick\.net|googlesyndication|adservice\.google|revenuehits|mgid\.com|taboola\.com|outbrain\.com|driverhugoverblown|semuadisini|upfiles\.com|send\.now|fileq\.net)/i;
 
 const AD_SPAM_LABEL_REGEX =
-  /\b(?:iklan|ads?\b|promo|slot|togel|gacor|judol|judi|betting|casino|safelink|shortlink|vpn\s*gratis|download\s*apk\s*vip)\b/i;
+  /(?:\[ads?\]|\[iklan\]|\b(?:iklan|ads?|adsterra|popunder|popup|promo|slot|togel|gacor|judol|judi|betting|casino|safelink|shortlink|vpn\s*gratis|download\s*apk\s*vip)\b)/i;
+
+const AD_PRONE_EMBED_HOST_REGEX =
+  /(?:abyssplayer|abysscdn|nuvorel\.top|vidara\.to|morencius\.com|streamruby|rubystream|streamwish|wishembed|filelions|vidhide|earnvid|hglink|dood\.|ds2play|d000d|lulustream|luluvdo|voe\.sx|upn\.one|strmup)/i;
+
+const DEAD_PLACEHOLDER_EMBED_REGEX =
+  /(?:plyr\.freeon\.site|playsobat\.xyz\/e\/y81zml4bpcwl)/i;
 
 const CLEAN_EMBED_HOST_REGEX =
-  /(?:blogger\.com|googlevideo\.com|pixeldrain\.com|ok\.ru|odnoklassniki|krakenfiles\.com|mp4upload\.com|dailymotion\.com|youtube\.com|youtu\.be|drive\.google\.com|plyr\.freeon\.site|acefile\.co)/i;
+  /(?:blogger\.com|googlevideo\.com|okcdn\.ru|ok\.ru|odnoklassniki|odysee\.com|rumble\.com|play\.d\.tube|playsobat\.xyz|asiastream\.cc|mp4upload\.com|dailymotion\.com|youtube\.com|youtu\.be|drive\.google\.com|acefile\.co|sametv\.online|desustream\.net)/i;
+
+const DOWNLOAD_FOLDER_HOST_REGEX = /(?:gofile\.io|mediafire\.com|mega\.nz|krakenfiles\.com|pixeldrain\.com|terabox)/i;
 
 export function isBlockedAdMirrorUrl(rawUrl: string, rawLabel = ''): boolean {
   const url = String(rawUrl || '').trim();
@@ -34,19 +42,45 @@ export function isBlockedAdMirrorUrl(rawUrl: string, rawLabel = ''): boolean {
   if (label && AD_SPAM_LABEL_REGEX.test(label)) return true;
   if (!url) return false;
   if (AD_ONLY_HOST_REGEX.test(url)) return true;
+  if (DEAD_PLACEHOLDER_EMBED_REGEX.test(url)) return true;
   if (/\/(?:ads?|banner|popunder|popup|click|redirect)\b/i.test(url) && !/\.(m3u8|mp4)(\?|$)/i.test(url)) {
     return true;
   }
   return false;
 }
 
+export function isAdProneEmbedUrl(rawUrl: string): boolean {
+  const url = String(rawUrl || '').trim();
+  if (!url) return false;
+  if (/\.(m3u8|mp4)(\?|$|#)/i.test(url)) return false;
+  return AD_PRONE_EMBED_HOST_REGEX.test(url);
+}
+
+export function stripAdTrackingParams(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    const trackingKeys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid'];
+    for (const k of trackingKeys) {
+      u.searchParams.delete(k);
+    }
+    if (u.hostname.toLowerCase().includes('rumble.com')) {
+      u.searchParams.delete('pub');
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 export function scoreMirrorPriority(m: AnimeStreamMirror): number {
   let score = 0;
-  if (m.streamKind === 'hls') score += 500;
-  else if (m.streamKind === 'mp4') score += 450;
-  else if (m.embedUrl && CLEAN_EMBED_HOST_REGEX.test(m.embedUrl)) score += 220;
-  else if (m.embedUrl) score += 100;
-  else score += 30; // lazy server
+  if (m.streamKind === 'hls') score += 600;
+  else if (m.streamKind === 'mp4') score += 550;
+  else if (m.embedUrl && CLEAN_EMBED_HOST_REGEX.test(m.embedUrl)) score += 300;
+  else if (m.embedUrl && DOWNLOAD_FOLDER_HOST_REGEX.test(m.embedUrl)) score += 45;
+  else if (m.embedUrl && isAdProneEmbedUrl(m.embedUrl)) score += 20;
+  else if (m.embedUrl) score += 140;
+  else score += 60; // lazy server
 
   if (m.resolution === '1080p') score += 40;
   else if (m.resolution === '720p') score += 30;
@@ -57,17 +91,29 @@ export function scoreMirrorPriority(m: AnimeStreamMirror): number {
 }
 
 export function sanitizeAndRankMirrors(mirrors: AnimeStreamMirror[], limitCount = 20): AnimeStreamMirror[] {
-  const clean: AnimeStreamMirror[] = [];
+  const nonSpam: AnimeStreamMirror[] = [];
   const seen = new Set<string>();
   for (const m of mirrors) {
-    if (isBlockedAdMirrorUrl(m.directVideoUrl || m.embedUrl, m.label)) continue;
-    const dedup = `${m.resolution}|${m.directVideoUrl || m.embedUrl || m.lazyServerId || m.id}`;
+    const targetUrl = m.directVideoUrl || m.embedUrl;
+    if (isBlockedAdMirrorUrl(targetUrl, m.label)) continue;
+    const cleanedEmbed = m.embedUrl ? stripAdTrackingParams(m.embedUrl) : '';
+    const cleanedDirect = m.directVideoUrl ? stripAdTrackingParams(m.directVideoUrl) : '';
+    const dedup = `${m.resolution}|${cleanedDirect || cleanedEmbed || m.lazyServerId || m.id}`;
     if (seen.has(dedup)) continue;
     seen.add(dedup);
-    clean.push(m);
+    nonSpam.push({
+      ...m,
+      embedUrl: cleanedEmbed,
+      directVideoUrl: cleanedDirect
+    });
   }
-  clean.sort((a, b) => scoreMirrorPriority(b) - scoreMirrorPriority(a));
-  return clean.slice(0, limitCount).map((m, idx) => ({ ...m, id: `m_${idx + 1}` }));
+
+  // Prefer ad-free / clean servers: remove ad-prone embed hosts whenever at least one clean or lazy server exists
+  const cleanOnly = nonSpam.filter((m) => m.streamKind !== 'iframe' || !isAdProneEmbedUrl(m.embedUrl));
+  const pool = cleanOnly.length > 0 ? cleanOnly : nonSpam;
+
+  pool.sort((a, b) => scoreMirrorPriority(b) - scoreMirrorPriority(a));
+  return pool.slice(0, limitCount).map((m, idx) => ({ ...m, id: `m_${idx + 1}` }));
 }
 
 export function labelForThemesiaBase(baseUrl: string): string {
@@ -494,9 +540,36 @@ export function classifyEmbedOrStreamUrl(url: string): 'hls' | 'mp4' | 'iframe' 
   return 'iframe';
 }
 
+export function buildAnichinPosterCandidates(rawPosterUrl: string): string[] {
+  const clean = sanitizeExternalMediaUrl(rawPosterUrl);
+  if (!clean) return [];
+  const candidates: string[] = [];
+  const pushUnique = (u: string) => {
+    if (u && !candidates.includes(u)) candidates.push(u);
+  };
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    if (/anichin\.(moe|cafe|vip|team|blog)/i.test(host) && !host.includes('z1.anichin.blog')) {
+      pushUnique(`https://z1.anichin.blog${parsed.pathname}${parsed.search}`);
+      pushUnique(`https://i0.wp.com/${host}${parsed.pathname}${parsed.search}`);
+    }
+    pushUnique(clean);
+  } catch {
+    pushUnique(clean);
+  }
+  return candidates;
+}
+
 export function extractDirectStreamUrlsFromHtml(html: string, originUrl?: string): { url: string; kind: 'hls' | 'mp4' }[] {
   const results: { url: string; kind: 'hls' | 'mp4' }[] = [];
   const seen = new Set<string>();
+
+  // Decode HTML entities so JSON embedded inside HTML attributes (like ok.ru data-options) parses cleanly
+  const normalizedHtml = decodeHtmlEntities(html)
+    .replace(/\\\//g, '/')
+    .replace(/\\u002F/gi, '/')
+    .replace(/\\u0026/gi, '&');
 
   const pushCandidate = (raw: string) => {
     const unescaped = raw
@@ -514,7 +587,8 @@ export function extractDirectStreamUrlsFromHtml(html: string, originUrl?: string
   };
 
   const patterns = [
-    /["']?(?:file|src|url|hls|mp4|stream_url|playlist)["']?\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+\.(?:m3u8|mp4)[^"'\s<>]*)["']/gi,
+    /"hlsManifestUrl"\s*:\s*"(https?:\/\/[^"\s<>]+)"/gi,
+    /["']?(?:file|src|url|hls|mp4|stream_url|playlist)["']?\s*:\s*["'](https?:\/\/[^"'\s<>]+\.(?:m3u8|mp4)[^"'\s<>]*)["']/gi,
     /["']?(?:file|src|url|hls|mp4)["']?\s*:\s*["']((?:https?:)?\/\/[^"'\s<>]*googlevideo\.com\/videoplayback[^"'\s<>]*)["']/gi,
     /<source\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi,
     /(https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?)/gi
@@ -522,7 +596,7 @@ export function extractDirectStreamUrlsFromHtml(html: string, originUrl?: string
 
   for (const re of patterns) {
     let m: RegExpExecArray | null;
-    while ((m = re.exec(html)) !== null) {
+    while ((m = re.exec(normalizedHtml)) !== null) {
       pushCandidate(m[1] || m[0]);
       if (results.length >= 8) return results;
     }

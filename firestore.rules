@@ -573,6 +573,35 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMediaComment(data) {
+      return data.keys().hasAll([
+          'id', 'mediaKey', 'seriesSlug', 'episodeSlug', 'mediaTitle', 'mediaKind',
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'level', 'realmName',
+          'isDaoSovereign', 'text', 'createdAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'mediaKey', 'seriesSlug', 'episodeSlug', 'mediaTitle', 'mediaKind',
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'level', 'realmName',
+          'isDaoSovereign', 'text', 'createdAt', 'expiresAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.mediaKey) &&
+        data.seriesSlug is string && data.seriesSlug.size() >= 1 && data.seriesSlug.size() <= 140 &&
+        data.episodeSlug is string && data.episodeSlug.size() >= 1 && data.episodeSlug.size() <= 140 &&
+        data.mediaTitle is string && data.mediaTitle.size() >= 1 && data.mediaTitle.size() <= 140 &&
+        data.mediaKind in ['Donghua', 'Anime', 'Movie', 'Drakor', 'Special'] &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        isValidMediaUrl(data.avatarUrl, 28000) &&
+        isValidFrame(data.equippedFrame) &&
+        data.level is int && data.level >= 1 && data.level <= 99999 &&
+        data.realmName is string && data.realmName.size() >= 1 && data.realmName.size() <= 48 &&
+        data.isDaoSovereign is bool &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp;
+    }
+
     // ==================== COLLECTION RULES ====================
 
     // Private User PII & Account Doc (Owner only or strict Admin lolzedever@gmail.com)
@@ -1141,6 +1170,30 @@ service cloud.firestore {
           )
         );
       allow delete: if false;
+    }
+
+    // Ephemeral 24-Hour Viewer Comments for Anime, Donghua, Movie & Drakor
+    match /media_threads/{mediaKey}/comments/{commentId} {
+      allow get: if isValidId(mediaKey) && isValidId(commentId) && (isNotBanned() || isAdmin());
+      allow list: if isValidId(mediaKey) && (isNotBanned() || isAdmin());
+      allow create: if isValidId(mediaKey) && isValidId(commentId) &&
+        isVerifiedUser() && isNotBanned() && isNotMuted() &&
+        isValidMediaComment(incoming()) &&
+        incoming().id == commentId &&
+        incoming().mediaKey == mediaKey &&
+        incoming().uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt >= request.time + duration.value(23, 'h') &&
+        incoming().expiresAt <= request.time + duration.value(25, 'h') &&
+        (incoming().isDaoSovereign == false || isAdmin()) &&
+        (incoming().level <= 100 || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(mediaKey) && isValidId(commentId) && isVerifiedUser() &&
+        (
+          existing().uid == request.auth.uid ||
+          isStaff() ||
+          (isNotBanned() && existing().expiresAt <= request.time)
+        );
     }
   }
 }

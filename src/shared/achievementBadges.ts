@@ -194,7 +194,7 @@ export const SYSTEM_MODERATOR_BADGE: AchievementBadgeRecord = {
 export const SYSTEM_OWNER_BADGE: AchievementBadgeRecord = {
   id: 'sys_owner_dao',
   name: 'DAO SURGAWI',
-  subtitle: 'Founder & Pemilik Tertinggi JST',
+  subtitle: 'PEMILIK JST FRAMEWORK',
   style: 'royal',
   icon: 'crown',
   primaryColor: '#f59e0b',

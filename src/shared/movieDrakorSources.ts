@@ -27,18 +27,19 @@ export const SOHIB21_BASE_URL = 'https://sohib21.ink';
 export const DRAKORINDO_BASE_URL = 'https://drakorindo.autos';
 
 export const MOVIE_PROVIDER_ORDER: readonly AnimeProviderId[] = [
-  'rebahin-movie',
   'dutafilm-movie',
-  'drakorcute-movie',
-  'samehadaku-movie'
+  'sohib21-movie',
+  'samehadaku-movie',
+  'oppadrama-movie',
+  'rebahin-movie'
 ] as const;
 
 export const DRAKOR_PROVIDER_ORDER: readonly AnimeProviderId[] = [
-  'drakorcute-drakor',
-  'oppadrama-drakor',
-  'dutafilm-drakor',
   'sohib21-drakor',
-  'drakorindo-drakor'
+  'dutafilm-drakor',
+  'oppadrama-drakor',
+  'drakorindo-drakor',
+  'drakorcute-drakor'
 ] as const;
 
 export function getMovieOrDrakorProviderBase(provider: AnimeProviderId): { baseUrl: string; label: string; kind: AnimeMediaKind } | null {
@@ -47,6 +48,10 @@ export function getMovieOrDrakorProviderBase(provider: AnimeProviderId): { baseU
       return { baseUrl: REBAHIN_BASE_URL, label: 'Rebahin Movie', kind: 'Movie' };
     case 'dutafilm-movie':
       return { baseUrl: DUTAFILM_BASE_URL, label: 'Dutafilm Movie', kind: 'Movie' };
+    case 'sohib21-movie':
+      return { baseUrl: SOHIB21_BASE_URL, label: 'Sohib21 Movie', kind: 'Movie' };
+    case 'oppadrama-movie':
+      return { baseUrl: OPPADRAMA_BASE_URL, label: 'Oppadrama Movie', kind: 'Movie' };
     case 'drakorcute-movie':
       return { baseUrl: DRAKORCUTE_BASE_URL, label: 'DrakorCute Movie', kind: 'Movie' };
     case 'samehadaku-movie':
@@ -99,6 +104,17 @@ function rawPathFromUrl(urlOrPath: string, baseUrl: string): string {
   }
 }
 
+const NSFW_SPAM_REGEX = /\b(?:bokep|jav\b|porn|xxx\b|hentai|18\+|dewasa|sex\b|slot\b|gacor|togel|judol|casino)\b/i;
+
+export function isNsfwOrSpamMedia(title: string, slugOrUrl: string): boolean {
+  return NSFW_SPAM_REGEX.test(`${title} ${slugOrUrl}`);
+}
+
+export function isUpcomingPlaceholderMedia(title: string, slugOrUrl: string): boolean {
+  const combined = `${title} ${slugOrUrl}`;
+  return /\b(?:2027|2028|2029|2030|upcoming|coming soon)\b/i.test(combined);
+}
+
 // ==================== 1. REBAHIN.ID (PRIMARY MOVIE SUB INDO) ====================
 
 export function parseRebahinCardsHtml(html: string, limitCount = 24): AnimeCardItem[] {
@@ -136,7 +152,7 @@ export function parseRebahinCardsHtml(html: string, limitCount = 24): AnimeCardI
     const h3Title = stripHtmlTags(blk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i)?.[1] || '');
     const altTitle = imgMatch ? getAttr(imgMatch[0], 'alt') : '';
     const title = (h3Title || altTitle).slice(0, 140);
-    if (!title) continue;
+    if (!title || isNsfwOrSpamMedia(title, slug) || isUpcomingPlaceholderMedia(title, slug)) continue;
 
     const yearMatch = stripHtmlTags(blk.match(/<p[^>]*>([\s\S]*?)<\/p>/i)?.[1] || '');
     const scoreRaw = stripHtmlTags(blk.match(/<span\b[^>]*class=["'][^"']*\bb-s\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1] || '');
@@ -338,7 +354,7 @@ export function parseIdmuviCardsHtml(
     const anchorTitle = getAttr(anchor, 'title').replace(/^Permalink ke:\s*/i, '').trim();
     const imgAlt = imgMatch ? getAttr(imgMatch[0], 'alt') : '';
     const title = (h2Title || anchorTitle || imgAlt).slice(0, 140);
-    if (!title) continue;
+    if (!title || isNsfwOrSpamMedia(title, href) || isUpcomingPlaceholderMedia(title, href)) continue;
 
     const epBadge = stripHtmlTags(
       blk.match(/<div\b[^>]*class=["'][^"']*\bgmr-numbeps\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)?.[1] || ''
@@ -484,6 +500,7 @@ export function parseIdmuviSeriesHtml(
   let em: RegExpExecArray | null;
   while ((em = epRe.exec(html)) !== null) {
     const epHref = decodeHtmlEntities(em[1]);
+    if (isNsfwOrSpamMedia('', epHref)) continue;
     const epSlug = encodeStructuredMediaSlug(epHref, baseUrl);
     if (!epSlug || seenEp.has(epSlug)) continue;
     seenEp.add(epSlug);
@@ -502,10 +519,11 @@ export function parseIdmuviSeriesHtml(
     });
   }
 
-  // If no `/eps/` list exists (single movie or standalone watch page), expose current slug as playable "Full"
+  // If no `/eps/` list exists (single movie or standalone watch page), expose current slug when mirrors or player tabs exist
   if (episodes.length === 0) {
-    const directMirrors = extractIdmuviMirrorsFromHtml(html, baseUrl);
-    if (directMirrors.length > 0 || !rawSlug.startsWith('tv__')) {
+    const directMirrors = sanitizeAndRankMirrors(extractIdmuviMirrorsFromHtml(html, baseUrl), 8);
+    const hasPlayerTabs = parseIdmuviPlayerTabUrls(html, baseUrl).length > 0;
+    if (directMirrors.length > 0 || hasPlayerTabs) {
       episodes.push({
         slug: rawSlug,
         episodeNumber: 'Full',
@@ -629,7 +647,7 @@ export function parseDrakorindoCardsHtml(html: string, limitCount = 20): AnimeCa
 
     const h3 = stripHtmlTags(blk.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i)?.[1] || '');
     const title = (h3 || (img ? getAttr(img, 'alt') : '')).replace(/^Download\s+/i, '').replace(/\s+Subtitle Indonesia$/i, '').trim().slice(0, 140);
-    if (!title) continue;
+    if (!title || isNsfwOrSpamMedia(title, href)) continue;
 
     seen.add(slug);
     out.push({
@@ -761,4 +779,22 @@ export function normalizeSamehadakuMoviesList(json: any): AnimeCardItem[] {
     });
   }
   return out;
+}
+
+/**
+ * Extracts a clean search phrase from a movie/drakor/anime slug for cross-provider title failover
+ * when the exact slug does not exist on backup APIs (e.g. `nonton__969681-spider-man-brand-new-day` -> `spider man brand new day`).
+ */
+export function extractSearchQueryFromSlug(rawSlug: string): string {
+  const leaf = String(rawSlug || '')
+    .split('__')
+    .pop() || '';
+  const cleaned = leaf
+    .replace(/^\d{4,9}-/, '')
+    .replace(/(?:subtitle-indonesia|sub-indo|full-movie|nonton|film|episode-\d+(?:-\d+)?|season-\d+)$/gi, '')
+    .replace(/\b(19\d\d|20\d\d)\b/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 64);
 }

@@ -12,6 +12,7 @@ class TacticalAudioEngine {
   private volume = 0.55; // 0.0 - 1.0 default
   private listeners: Set<AudioStateListener> = new Set();
   private fadeInterval: number | null = null;
+  private sessionSeq = 0;
 
   private getAudio(): HTMLAudioElement {
     if (!this.audioElement) {
@@ -39,6 +40,7 @@ class TacticalAudioEngine {
   }
 
   public async start(): Promise<boolean> {
+    const mySeq = ++this.sessionSeq;
     try {
       const audio = this.getAudio();
       if (this.fadeInterval) {
@@ -52,6 +54,15 @@ class TacticalAudioEngine {
         await playPromise;
       }
 
+      // If stop() was invoked while play() was still resolving (e.g. quick Room Chat entry on APK), abort immediately
+      if (mySeq !== this.sessionSeq) {
+        audio.pause();
+        audio.currentTime = 0;
+        this.isPlaying = false;
+        this.notifyListeners();
+        return false;
+      }
+
       this.isPlaying = true;
       this.notifyListeners();
 
@@ -59,6 +70,13 @@ class TacticalAudioEngine {
       const targetVol = this.volume;
       let cur = 0.05;
       this.fadeInterval = window.setInterval(() => {
+        if (mySeq !== this.sessionSeq) {
+          if (this.fadeInterval) {
+            clearInterval(this.fadeInterval);
+            this.fadeInterval = null;
+          }
+          return;
+        }
         cur += 0.05;
         if (cur >= targetVol) {
           cur = targetVol;
@@ -81,20 +99,43 @@ class TacticalAudioEngine {
     }
   }
 
-  public stop(): void {
-    if (!this.audioElement || !this.isPlaying) {
-      this.isPlaying = false;
-      this.notifyListeners();
-      return;
-    }
+  public stop(immediate = false): void {
+    this.sessionSeq += 1;
 
     if (this.fadeInterval) {
       clearInterval(this.fadeInterval);
       this.fadeInterval = null;
     }
 
+    if (!this.audioElement) {
+      this.isPlaying = false;
+      this.notifyListeners();
+      return;
+    }
+
+    if (immediate || !this.isPlaying) {
+      try {
+        this.audioElement.pause();
+        this.audioElement.currentTime = 0;
+        this.audioElement.volume = this.volume;
+      } catch {
+        // ignore
+      }
+      this.isPlaying = false;
+      this.notifyListeners();
+      return;
+    }
+
+    const mySeq = this.sessionSeq;
     let cur = this.audioElement.volume;
     this.fadeInterval = window.setInterval(() => {
+      if (mySeq !== this.sessionSeq) {
+        if (this.fadeInterval) {
+          clearInterval(this.fadeInterval);
+          this.fadeInterval = null;
+        }
+        return;
+      }
       cur -= 0.08;
       if (cur <= 0.02) {
         cur = 0;

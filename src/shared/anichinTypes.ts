@@ -10,6 +10,8 @@ export type AnimeProviderId =
   | 'themesia-donghua'
   | 'rebahin-movie'
   | 'dutafilm-movie'
+  | 'sohib21-movie'
+  | 'oppadrama-movie'
   | 'drakorcute-movie'
   | 'samehadaku-movie'
   | 'drakorcute-drakor'

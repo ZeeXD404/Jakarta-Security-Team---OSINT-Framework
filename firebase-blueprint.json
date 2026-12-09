@@ -619,6 +619,52 @@
         "bannedByUid",
         "bannedAt"
       ]
+    },
+    "MediaComment": {
+      "title": "MediaComment",
+      "description": "Ephemeral viewer comment on Anime, Donghua, Movie, or Drakor watch threads that automatically expires and deletes after 24 hours.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mediaKey": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "seriesSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "episodeSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mediaTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mediaKind": { "type": "string", "enum": ["Donghua", "Anime", "Movie", "Drakor", "Special"] },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 28000 },
+        "equippedFrame": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+        },
+        "level": { "type": "integer" },
+        "realmName": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "isDaoSovereign": { "type": "boolean" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "mediaKey",
+        "seriesSlug",
+        "episodeSlug",
+        "mediaTitle",
+        "mediaKind",
+        "uid",
+        "username",
+        "avatarUrl",
+        "equippedFrame",
+        "level",
+        "realmName",
+        "isDaoSovereign",
+        "text",
+        "createdAt",
+        "expiresAt"
+      ]
     }
   },
   "firestore": {
@@ -717,6 +763,10 @@
     "/groups/{groupId}/watch_party/{docId}": {
       "schema": { "$ref": "#/entities/WatchPartyState" },
       "description": "Synchronized group Nobar playback state document ('state')."
+    },
+    "/media_threads/{mediaKey}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/MediaComment" },
+      "description": "Viewer comments while watching Anime, Donghua, Movie, or Drakor with enforced 24-hour expiration."
     }
   }
 }
