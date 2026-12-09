@@ -31,7 +31,6 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
 
 import java.security.MessageDigest;
 import java.util.Locale;
@@ -92,8 +91,9 @@ public class GoogleAuthPlugin extends Plugin {
                                             }
                                             call.resolve(ret);
                                             return;
-                                        } catch (GoogleIdTokenParsingException e) {
-                                            call.reject("Gagal membaca token Google Sign-In: " + e.getMessage(), "TOKEN_PARSE_ERROR");
+                                        } catch (Exception e) {
+                                            String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                                            call.reject("Gagal membaca token Google Sign-In: " + msg, "TOKEN_PARSE_ERROR");
                                             return;
                                         }
                                     }
