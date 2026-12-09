@@ -52,6 +52,7 @@ export interface StartNobarPayload {
 interface AnimeStreamingPanelProps {
   profile: PublicProfile;
   isMuted: boolean;
+  canStartNobar: boolean;
   groups: ChatGroupRecord[];
   watchedEpisodes: WatchedEpisodeRecord[];
   watchedEpisodeKeys: Set<string>;
@@ -92,6 +93,7 @@ const AnimePosterThumb: React.FC<{ src: string; alt: string; className?: string 
 export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
   profile,
   isMuted,
+  canStartNobar,
   groups,
   watchedEpisodes,
   watchedEpisodeKeys,
@@ -251,6 +253,10 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
   }, [activeWatch, activeSeries]);
 
   const handleLaunchNobar = async (groupId: string) => {
+    if (!canStartNobar) {
+      setErrorMsg('Hanya Moderator atau Admin yang dapat memulai Nobar.');
+      return;
+    }
     if (!activeWatch) return;
     const mirror = activeWatch.mirrors[activeMirrorIndex] || activeWatch.mirrors[0];
     if (!mirror) {
@@ -872,15 +878,17 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    disabled={isMuted}
-                    onClick={() => setShowNobarModal(true)}
-                    className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Nobar di Grup</span>
-                  </button>
+                  {canStartNobar && (
+                    <button
+                      type="button"
+                      disabled={isMuted}
+                      onClick={() => setShowNobarModal(true)}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                    >
+                      <Users className="w-3.5 h-3.5" />
+                      <span>Nobar di Grup</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -957,8 +965,8 @@ export const AnimeStreamingPanel: React.FC<AnimeStreamingPanelProps> = ({
         </div>
       )}
 
-      {/* NOBAR GROUP PICKER MODAL */}
-      {showNobarModal && activeWatch && (
+      {/* NOBAR GROUP PICKER MODAL (Strictly Moderator & Admin) */}
+      {canStartNobar && showNobarModal && activeWatch && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl bg-[#1e1f22] border border-[#2b2d31] p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">

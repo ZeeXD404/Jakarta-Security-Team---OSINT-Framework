@@ -514,6 +514,44 @@
         "updatedByName",
         "updatedAt"
       ]
+    },
+    "ChannelPost": {
+      "title": "ChannelPost",
+      "description": "Official announcement/information post published exclusively by Owner/Admin for read-only viewing by members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "channelTopic": {
+          "type": "string",
+          "enum": ["pengumuman", "event", "update", "aturan"]
+        },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "isPinned": { "type": "boolean" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorFrame": { "type": "string" },
+        "authorLevel": { "type": "integer" },
+        "authorIsDao": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "channelTopic",
+        "title",
+        "content",
+        "imageUrl",
+        "isPinned",
+        "authorUid",
+        "authorName",
+        "authorFrame",
+        "authorLevel",
+        "authorIsDao",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -552,6 +590,10 @@
     "/public_messages/{messageId}": {
       "schema": { "$ref": "#/entities/PublicChatMessage" },
       "description": "Global public chat room feed (latest 50 messages)."
+    },
+    "/channel_posts/{postId}": {
+      "schema": { "$ref": "#/entities/ChannelPost" },
+      "description": "Official information channel posts created/managed exclusively by Admin/Owner (read-only for members)."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/ChatGroup" },

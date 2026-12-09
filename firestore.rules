@@ -288,6 +288,32 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidChannelPost(data) {
+      return data.keys().hasAll([
+          'id', 'channelTopic', 'title', 'content', 'imageUrl', 'isPinned',
+          'authorUid', 'authorName', 'authorFrame', 'authorLevel', 'authorIsDao',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'channelTopic', 'title', 'content', 'imageUrl', 'isPinned',
+          'authorUid', 'authorName', 'authorFrame', 'authorLevel', 'authorIsDao',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.channelTopic in ['pengumuman', 'event', 'update', 'aturan'] &&
+        data.title is string && data.title.size() >= 3 && data.title.size() <= 100 &&
+        data.content is string && data.content.size() >= 5 && data.content.size() <= 3000 &&
+        isValidMediaUrl(data.imageUrl, 140000) &&
+        data.isPinned is bool &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 32 &&
+        isValidFrame(data.authorFrame) &&
+        data.authorLevel is int && data.authorLevel >= 1 && data.authorLevel <= 99999 &&
+        data.authorIsDao is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidPublicMessage(data) {
       return data.keys().hasAll([
           'id', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
@@ -851,39 +877,46 @@ service cloud.firestore {
 
       match /watch_party/{docId} {
         allow get: if isValidId(groupId) && docId == 'state' && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isStaff());
         allow list: if isValidId(groupId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
-        allow create: if isValidId(groupId) && docId == 'state' && isVerifiedUser() && isNotBanned() && isNotMuted() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isStaff());
+        allow create: if isValidId(groupId) && docId == 'state' && isStaff() && isNotMuted() &&
           isValidWatchPartyState(incoming()) &&
           incoming().hostUid == request.auth.uid &&
           incoming().updatedByUid == request.auth.uid &&
           incoming().updatedAt == request.time;
-        allow update: if isValidId(groupId) && docId == 'state' && isVerifiedUser() && isNotBanned() && isNotMuted() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+        allow update: if isValidId(groupId) && docId == 'state' && isStaff() && isNotMuted() &&
           isValidWatchPartyState(incoming()) &&
           incoming().updatedByUid == request.auth.uid &&
           incoming().updatedAt == request.time &&
           (
-            existing().hostOnlyControl == false ||
-            existing().hostUid == request.auth.uid ||
-            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid) ||
-            isAdmin()
-          ) &&
-          (
             incoming().hostUid == existing().hostUid ||
-            existing().hostUid == request.auth.uid ||
-            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid) ||
-            isAdmin()
+            isStaff()
           );
-        allow delete: if isValidId(groupId) && docId == 'state' && isVerifiedUser() &&
-          (
-            isAdmin() ||
-            existing().hostUid == request.auth.uid ||
-            (exists(/databases/$(database)/documents/groups/$(groupId)) && get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid)
-          );
+        allow delete: if isValidId(groupId) && docId == 'state' && isStaff();
       }
+    }
+
+    // Official JST Information Channel (strictly Admin/Owner writes; Members read-only)
+    match /channel_posts/{postId} {
+      allow get: if isValidId(postId) && (isNotBanned() || isAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
+      allow create: if isValidId(postId) && isAdmin() &&
+        isValidChannelPost(incoming()) &&
+        incoming().id == postId &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(postId) && isAdmin() &&
+        isValidChannelPost(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'channelTopic', 'title', 'content', 'imageUrl', 'isPinned', 'updatedAt'
+        ]);
+      allow delete: if isValidId(postId) && isAdmin();
     }
 
     // QRIS Frame Purchase Orders (Rp 15.000 — verified strictly by Admin)

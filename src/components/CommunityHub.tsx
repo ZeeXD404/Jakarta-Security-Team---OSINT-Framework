@@ -15,6 +15,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Megaphone,
   MessageCircle,
   Palette,
   PhoneCall,
@@ -44,11 +45,13 @@ import {
 } from '../services/firebaseClient';
 import {
   BannedUserRecord,
+  ChannelPostRecord,
   ChatGroupRecord,
   ChatMessageRecord,
   ModeratorRecord,
   MutedUserRecord,
   PublicProfile,
+  WatchPartyState,
   WatchedEpisodeRecord,
   checkIsGroupMember,
   compressImageFileToDataUrl,
@@ -70,6 +73,7 @@ import {
   subscribeAllBannedUsersAdmin,
   subscribeAllMutedUsers,
   subscribeAllUserBadges,
+  subscribeChannelPosts,
   subscribeGroupMessages,
   subscribeGroupMetadata,
   subscribeModerators,
@@ -78,6 +82,7 @@ import {
   subscribeMyMuteStatus,
   subscribeMyProfile,
   subscribePublicMessages,
+  subscribeWatchPartyState,
   subscribeWatchedEpisodes,
   upsertWatchPartyState
 } from '../services/communityService';
@@ -104,6 +109,7 @@ import AdminBanPanel from './community/AdminBanPanel';
 import ModeratorPanel from './community/ModeratorPanel';
 import { AnimeStreamingPanel, type StartNobarPayload } from './community/AnimeStreamingPanel';
 import { GroupWatchPartyPanel } from './community/GroupWatchPartyPanel';
+import { ChannelInfoPanel } from './community/ChannelInfoPanel';
 
 interface CommunityHubProps {
   onClose?: () => void;
@@ -111,6 +117,7 @@ interface CommunityHubProps {
 
 type StageView =
   | 'public_chat'
+  | 'channels'
   | 'group_chat'
   | 'group_call'
   | 'group_nobar'
@@ -369,12 +376,17 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     [watchedEpisodes]
   );
 
+  // Official Channel Informasi
+  const [channelPosts, setChannelPosts] = useState<ChannelPostRecord[]>([]);
+  const [channelError, setChannelError] = useState<string | null>(null);
+
   // Groups
   const [groups, setGroups] = useState<ChatGroupRecord[]>([]);
   const [groupSearch, setGroupSearch] = useState('');
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [activeGroup, setActiveGroup] = useState<ChatGroupRecord | null>(null);
   const [isGroupMember, setIsGroupMember] = useState(false);
+  const [activeGroupWatchParty, setActiveGroupWatchParty] = useState<WatchPartyState | null>(null);
   const [leavingGroup, setLeavingGroup] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
 
@@ -616,6 +628,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     return () => unsub();
   }, [myProfile?.uid, isCurrentlyBanned]);
 
+  // Official Information Channel subscription (Admin writes, all non-banned members read)
+  useEffect(() => {
+    if (!myProfile || isCurrentlyBanned) {
+      setChannelPosts([]);
+      setChannelError(null);
+      return;
+    }
+    setChannelError(null);
+    const unsub = subscribeChannelPosts(setChannelPosts, setChannelError);
+    return () => unsub();
+  }, [myProfile?.uid, isCurrentlyBanned]);
+
   // Accessible groups list
   useEffect(() => {
     if (!myProfile || isCurrentlyBanned) return;
@@ -689,6 +713,16 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       if (unsubMsgs) unsubMsgs();
     };
   }, [myProfile?.uid, activeGroup?.id, isCurrentlyBanned]);
+
+  // Active group Watch Party (Nobar) live presence for gating member join visibility
+  useEffect(() => {
+    if (!activeGroup?.id || !isGroupMember || isCurrentlyBanned) {
+      setActiveGroupWatchParty(null);
+      return;
+    }
+    const unsub = subscribeWatchPartyState(activeGroup.id, setActiveGroupWatchParty);
+    return () => unsub();
+  }, [activeGroup?.id, isGroupMember, isCurrentlyBanned]);
 
   // Smart auto-scroll when entering a chat room or receiving new messages near bottom
   const prevRoomKeyRef = useRef<string>('');
@@ -1059,7 +1093,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   };
 
   const handleStartNobarInGroup = async (payload: StartNobarPayload) => {
-    if (!myProfile) return;
+    if (!myProfile || !isStaff) {
+      throw new Error('Hanya Moderator atau Admin yang dapat memulai Nobar.');
+    }
     let targetGroup = groups.find((g) => g.id === payload.groupId) || null;
     const alreadyMember = await checkIsGroupMember(payload.groupId, myProfile.uid);
     if (!alreadyMember) {
@@ -1085,7 +1121,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       isPlaying: true,
       positionSec: 0,
       playbackRate: 1,
-      takeOverHost: true
+      takeOverHost: true,
+      actorIsStaff: isStaff
     });
 
     setActiveGroup(targetGroup);
@@ -1381,23 +1418,25 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const stageTitle =
     stageView === 'public_chat'
       ? 'ruang-publik'
-      : stageView === 'group_chat'
-        ? activeGroup?.name || 'obrolan-grup'
-        : stageView === 'group_call'
-          ? `Suara · ${activeGroup?.name || 'Grup'}`
-          : stageView === 'group_nobar'
-            ? `Nobar · ${activeGroup?.name || 'Grup'}`
-            : stageView === 'anime'
-              ? 'Anime & Donghua'
-              : stageView === 'profile'
-                ? 'Profil & Peringkat'
-                : stageView === 'marketplace'
-                  ? 'Marketplace JST'
-                  : stageView === 'mod_desk'
-                    ? 'Panel Moderator'
-                    : stageView === 'moderation'
-                      ? 'Panel Admin'
-                      : 'Toko Bingkai (QRIS)';
+      : stageView === 'channels'
+        ? 'Channel Informasi'
+        : stageView === 'group_chat'
+          ? activeGroup?.name || 'obrolan-grup'
+          : stageView === 'group_call'
+            ? `Suara · ${activeGroup?.name || 'Grup'}`
+            : stageView === 'group_nobar'
+              ? `Nobar · ${activeGroup?.name || 'Grup'}`
+              : stageView === 'anime'
+                ? 'Anime & Donghua'
+                : stageView === 'profile'
+                  ? 'Profil & Peringkat'
+                  : stageView === 'marketplace'
+                    ? 'Marketplace JST'
+                    : stageView === 'mod_desk'
+                      ? 'Panel Moderator'
+                      : stageView === 'moderation'
+                        ? 'Panel Admin'
+                        : 'Toko Bingkai (QRIS)';
 
   // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call/nobar for screen & keyboard space)
   const showMobileBottomBar =
@@ -1517,6 +1556,19 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           </button>
         ) : (
           <>
+            <button
+              type="button"
+              onClick={() => openNonChatView('channels')}
+              title="Channel Informasi Resmi"
+              className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                stageView === 'channels'
+                  ? `${theme.accentBg} text-white rounded-2xl`
+                  : 'bg-[#313338] text-amber-300 hover:bg-[#404249] hover:text-white'
+              }`}
+            >
+              <Megaphone className="size-4" />
+            </button>
+
             <button
               type="button"
               onClick={() => openNonChatView('anime')}
@@ -1730,24 +1782,32 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStageView('group_nobar');
-                  setMobilePane('stage');
-                }}
-                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                  stageView === 'group_nobar'
-                    ? theme.activeNav
-                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <Tv className="size-4 text-amber-400 shrink-0" />
-                  <span className="truncate">nobar-grup</span>
-                </span>
-                <span className="text-[10px] font-semibold text-amber-300">+100</span>
-              </button>
+              {(isStaff || Boolean(activeGroupWatchParty)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStageView('group_nobar');
+                    setMobilePane('stage');
+                  }}
+                  className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    stageView === 'group_nobar'
+                      ? theme.activeNav
+                      : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Tv className="size-4 text-amber-400 shrink-0" />
+                    <span className="truncate">
+                      {activeGroupWatchParty && !isStaff ? 'Ikut Nobar' : 'nobar-grup'}
+                    </span>
+                  </span>
+                  {activeGroupWatchParty ? (
+                    <span className="text-[10px] font-bold text-emerald-400">● LIVE</span>
+                  ) : (
+                    <span className="text-[10px] font-semibold text-amber-300">+100</span>
+                  )}
+                </button>
+              )}
 
               {activeGroup.ownerUid !== myProfile.uid && (
                 <button
@@ -1824,6 +1884,23 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   {publicMessages.length}
                 </span>
               </button>
+              <button
+                type="button"
+                onClick={() => openNonChatView('channels')}
+                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  stageView === 'channels'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Megaphone className="size-4 text-amber-400 shrink-0" />
+                  <span>channel-informasi</span>
+                </span>
+                <span className="text-[11px] text-zinc-500 tabular-nums">
+                  {channelPosts.length}
+                </span>
+              </button>
             </div>
 
             {/* Groups Directory */}
@@ -1878,6 +1955,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <div className="px-2 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
                 Fitur Komunitas
               </div>
+              <button
+                type="button"
+                onClick={() => openNonChatView('channels')}
+                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'channels'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <Megaphone className="size-4 text-amber-400 shrink-0" />
+                <span>Channel Informasi</span>
+              </button>
               <button
                 type="button"
                 onClick={() => openNonChatView('anime')}
@@ -2486,6 +2575,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
             {isChatStage ? (
               <Hash className="size-4.5 text-zinc-400 shrink-0" />
+            ) : stageView === 'channels' ? (
+              <Megaphone className="size-4.5 text-amber-400 shrink-0" />
             ) : stageView === 'group_call' ? (
               <Volume2 className="size-4.5 text-emerald-400 shrink-0" />
             ) : stageView === 'group_nobar' || stageView === 'anime' ? (
@@ -2525,15 +2616,27 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
             {stageView === 'group_chat' && activeGroup && isGroupMember && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setStageView('group_nobar')}
-                  title="Buka ruang Nobar Anime & Donghua"
-                  className="min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl text-amber-400 hover:text-white hover:bg-amber-600/80 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <Tv className="size-4.5" />
-                  <span className="hidden sm:inline text-xs font-semibold">Nobar</span>
-                </button>
+                {(isStaff || Boolean(activeGroupWatchParty)) && (
+                  <button
+                    type="button"
+                    onClick={() => setStageView('group_nobar')}
+                    title={
+                      activeGroupWatchParty
+                        ? 'Masuk & Ikut Nobar yang sedang berlangsung'
+                        : 'Mulai atau kelola ruang Nobar grup'
+                    }
+                    className={`min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      activeGroupWatchParty
+                        ? 'text-emerald-300 bg-emerald-500/15 hover:bg-emerald-600/80 hover:text-white'
+                        : 'text-amber-400 hover:text-white hover:bg-amber-600/80'
+                    }`}
+                  >
+                    <Tv className="size-4.5" />
+                    <span className="hidden sm:inline text-xs font-semibold">
+                      {activeGroupWatchParty ? 'Ikut Nobar ●' : 'Nobar'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setStageView('group_call')}
@@ -2805,11 +2908,20 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   activeMute={isMyMuteActive ? myMute : null}
                 />
               </div>
+            ) : stageView === 'channels' ? (
+              <ChannelInfoPanel
+                myProfile={myProfile}
+                isVerifiedAdmin={isVerifiedAdmin}
+                posts={channelPosts}
+                channelError={channelError}
+                onZoomImage={(url) => setZoomedImageUrl(url)}
+              />
             ) : stageView === 'group_nobar' && activeGroup ? (
               <GroupWatchPartyPanel
                 group={activeGroup}
                 profile={myProfile}
                 isAdmin={isVerifiedAdmin}
+                isModerator={isVerifiedModerator}
                 isMuted={isMyMuteActive}
                 messages={groupMessages}
                 watchedEpisodeKeys={watchedEpisodeKeys}
@@ -2822,6 +2934,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 <AnimeStreamingPanel
                   profile={myProfile}
                   isMuted={isMyMuteActive}
+                  canStartNobar={isStaff}
                   groups={groups}
                   watchedEpisodes={watchedEpisodes}
                   watchedEpisodeKeys={watchedEpisodeKeys}
@@ -2929,6 +3042,17 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             >
               <MessageCircle className="size-4.5" />
               <span>Ruang</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNonChatView('channels')}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'stage' && stageView === 'channels' ? 'text-amber-300' : 'text-zinc-500'
+              }`}
+            >
+              <Megaphone className="size-4.5" />
+              <span>Channel</span>
             </button>
 
             <button

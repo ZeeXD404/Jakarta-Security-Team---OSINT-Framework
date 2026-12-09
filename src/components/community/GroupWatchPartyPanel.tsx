@@ -42,6 +42,7 @@ interface GroupWatchPartyPanelProps {
   group: ChatGroupRecord;
   profile: PublicProfile;
   isAdmin: boolean;
+  isModerator: boolean;
   isMuted: boolean;
   messages: ChatMessageRecord[];
   watchedEpisodeKeys: Set<string>;
@@ -54,6 +55,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
   group,
   profile,
   isAdmin,
+  isModerator,
   isMuted,
   messages,
   watchedEpisodeKeys,
@@ -164,13 +166,10 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     }
   }, [messages.length]);
 
-  const isHostOrLeader = Boolean(
-    partyState &&
-      (partyState.hostUid === profile.uid || group.ownerUid === profile.uid || isAdmin)
-  );
-  const canControlPlayback = Boolean(
-    !isMuted && (!partyState || !partyState.hostOnlyControl || isHostOrLeader)
-  );
+  // Strictly Moderator & Admin (staff) can initiate, switch episodes, control playback, or end Nobar.
+  // Regular members can only watch when a Nobar session is actively running.
+  const canManageNobar = isAdmin || isModerator;
+  const canControlPlayback = Boolean(!isMuted && canManageNobar);
 
   const handleBroadcastPlayback = (patch: {
     isPlaying: boolean;
@@ -195,7 +194,8 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
       resolution: mirror?.resolution || partyState.resolution,
       isPlaying: patch.isPlaying,
       positionSec: patch.positionSec,
-      playbackRate: patch.playbackRate
+      playbackRate: patch.playbackRate,
+      actorIsStaff: canManageNobar
     }).catch((err) => {
       setErrorMsg(formatFriendlyError(err, 'Gagal menyinkronkan status Nobar.'));
     });
@@ -233,7 +233,8 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         resolution: mirror.resolution,
         isPlaying: true,
         positionSec: 0,
-        playbackRate: partyState?.playbackRate || 1
+        playbackRate: partyState?.playbackRate || 1,
+        actorIsStaff: canManageNobar
       });
       setShowPicker(false);
     } catch (err) {
@@ -244,7 +245,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
   };
 
   const handleToggleHostOnly = async () => {
-    if (!partyState || !isHostOrLeader || isMuted) return;
+    if (!partyState || !canManageNobar || isMuted) return;
     try {
       await upsertWatchPartyState({
         groupId: group.id,
@@ -262,7 +263,8 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         isPlaying: partyState.isPlaying,
         positionSec: partyState.positionSec,
         playbackRate: partyState.playbackRate,
-        hostOnlyControl: !partyState.hostOnlyControl
+        hostOnlyControl: !partyState.hostOnlyControl,
+        actorIsStaff: canManageNobar
       });
     } catch (err) {
       setErrorMsg(formatFriendlyError(err, 'Gagal mengubah izin kontrol Nobar.'));
@@ -270,7 +272,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
   };
 
   const handleCloseNobar = async () => {
-    if (!isHostOrLeader) return;
+    if (!canManageNobar) return;
     try {
       await clearWatchPartyState(group.id);
     } catch (err) {
@@ -345,13 +347,15 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
             <p className="text-[11px] text-[#949ba4] truncate">
               {partyState
                 ? `Host: ${partyState.hostName} · ${partyState.episodeTitle}`
-                : 'Belum ada tayangan aktif di grup ini. Pilih episode untuk mulai Nobar!'}
+                : canManageNobar
+                  ? 'Belum ada tayangan aktif di grup ini. Pilih episode untuk mulai Nobar!'
+                  : 'Belum ada Nobar berlangsung. Kamu dapat ikut menonton saat Moderator atau Admin memulai Nobar.'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {canControlPlayback && (
+          {canControlPlayback ? (
             <button
               type="button"
               onClick={() => setShowPicker((p) => !p)}
@@ -360,25 +364,30 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
               <Tv className="w-3.5 h-3.5" />
               <span>{partyState ? 'Ganti Tayangan' : 'Pilih Episode'}</span>
             </button>
+          ) : (
+            <span className="min-h-[34px] px-2.5 rounded-lg bg-[#2b2d31] text-[#b5bac1] text-[11px] font-medium inline-flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-amber-300" />
+              <span>Mode Penonton</span>
+            </span>
           )}
 
-          {partyState && isHostOrLeader && (
+          {partyState && canManageNobar && (
             <>
               <button
                 type="button"
                 onClick={() => void handleToggleHostOnly()}
                 className="min-h-[36px] px-2.5 rounded-lg bg-[#2b2d31] hover:bg-[#383a40] text-xs font-medium text-[#dbdee1] inline-flex items-center gap-1.5 transition"
-                title="Atur siapa yang boleh Play/Pause/Seek"
+                title="Status kontrol khusus staff"
               >
                 {partyState.hostOnlyControl ? (
                   <>
                     <Lock className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Hanya Host</span>
+                    <span>Kunci Host</span>
                   </>
                 ) : (
                   <>
                     <Unlock className="w-3.5 h-3.5 text-emerald-300" />
-                    <span>Bebas Anggota</span>
+                    <span>Staff Bebas</span>
                   </>
                 )}
               </button>
@@ -410,8 +419,8 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         </div>
       )}
 
-      {/* Quick Inline Episode Picker Drawer */}
-      {(showPicker || !partyState) && (
+      {/* Quick Inline Episode Picker Drawer (Strictly Moderator & Admin) */}
+      {canControlPlayback && (showPicker || !partyState) && (
         <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-white flex items-center gap-1.5">
@@ -585,11 +594,23 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
             />
           ) : (
             <div className="aspect-video rounded-xl bg-[#1e1f22] border border-[#2b2d31] flex flex-col items-center justify-center p-6 text-center space-y-2">
-              <Tv className="w-10 h-10 text-[#5865f2] opacity-80" />
-              <div className="text-sm font-bold text-white">Ruang Nobar Siap Digunakan</div>
-              <p className="text-xs text-[#949ba4] max-w-sm">
-                Cari Anime/Donghua di kotak di atas atau klik &ldquo;Nobar di Grup&rdquo; dari halaman Streaming untuk menonton bareng dan klaim +100 EXP.
-              </p>
+              {canManageNobar ? (
+                <>
+                  <Tv className="w-10 h-10 text-[#5865f2] opacity-80" />
+                  <div className="text-sm font-bold text-white">Ruang Nobar Siap Digunakan</div>
+                  <p className="text-xs text-[#949ba4] max-w-sm">
+                    Cari Anime/Donghua di kotak di atas atau klik &ldquo;Nobar di Grup&rdquo; dari halaman Streaming untuk memulai Nobar bersama anggota grup.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-10 h-10 text-amber-400 opacity-85" />
+                  <div className="text-sm font-bold text-white">Belum Ada Nobar Aktif</div>
+                  <p className="text-xs text-[#949ba4] max-w-sm">
+                    Memulai Nobar hanya dapat dilakukan oleh Moderator atau Admin. Kamu bisa ikut bergabung &amp; menonton otomatis begitu sesi Nobar dibuka.
+                  </p>
+                </>
+              )}
             </div>
           )}
         </div>

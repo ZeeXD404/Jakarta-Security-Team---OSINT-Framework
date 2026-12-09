@@ -247,6 +247,25 @@ export interface FrameOrderRecord {
   updatedAtMs: number;
 }
 
+export const CHANNEL_TOPICS = ['pengumuman', 'event', 'update', 'aturan'] as const;
+export type ChannelTopic = (typeof CHANNEL_TOPICS)[number];
+
+export interface ChannelPostRecord {
+  id: string;
+  channelTopic: ChannelTopic;
+  title: string;
+  content: string;
+  imageUrl: string;
+  isPinned: boolean;
+  authorUid: string;
+  authorName: string;
+  authorFrame: AnimatedFrameId;
+  authorLevel: number;
+  authorIsDao: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
 const ALL_OWNER_FRAMES: AnimatedFrameId[] = [
   'none',
   ...PAID_FRAME_IDS,
@@ -2674,7 +2693,11 @@ export async function upsertWatchPartyState(params: {
   playbackRate: number;
   hostOnlyControl?: boolean;
   takeOverHost?: boolean;
+  actorIsStaff?: boolean;
 }): Promise<void> {
+  if (params.actorIsStaff === false) {
+    throw new Error('Hanya Moderator atau Admin yang dapat memulai atau mengendalikan Nobar.');
+  }
   if (!DOC_ID_REGEX.test(params.groupId)) {
     throw new Error('ID grup tidak valid.');
   }
@@ -2742,6 +2765,175 @@ export async function clearWatchPartyState(groupId: string): Promise<void> {
     handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}/watch_party/state`);
   }
 }
+
+// ==================== OFFICIAL INFORMATION CHANNEL (ADMIN/OWNER WRITE, MEMBER READ-ONLY) ====================
+
+function mapChannelPostDoc(id: string, d: Record<string, unknown>): ChannelPostRecord {
+  const rawTopic = String(d.channelTopic || 'pengumuman');
+  const channelTopic: ChannelTopic = CHANNEL_TOPICS.includes(rawTopic as ChannelTopic)
+    ? (rawTopic as ChannelTopic)
+    : 'pengumuman';
+  return {
+    id: String(d.id || id),
+    channelTopic,
+    title: String(d.title || 'Informasi'),
+    content: String(d.content || ''),
+    imageUrl: sanitizeSafeMediaUrl(d.imageUrl, 140000),
+    isPinned: Boolean(d.isPinned),
+    authorUid: String(d.authorUid || ''),
+    authorName: String(d.authorName || 'Administrator'),
+    authorFrame: isValidFrameId(String(d.authorFrame || ''))
+      ? (String(d.authorFrame) as AnimatedFrameId)
+      : 'none',
+    authorLevel: typeof d.authorLevel === 'number' && Number.isFinite(d.authorLevel) ? d.authorLevel : 99999,
+    authorIsDao: Boolean(d.authorIsDao),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt)
+  };
+}
+
+export function subscribeChannelPosts(
+  onPosts: (posts: ChannelPostRecord[]) => void,
+  onError?: (friendlyError: string) => void
+): () => void {
+  const q = query(
+    collection(db, 'channel_posts'),
+    orderBy('createdAt', 'desc'),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapChannelPostDoc(d.id, (d.data() || {}) as Record<string, unknown>))
+        .sort((a, b) => {
+          if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+          return b.createdAtMs - a.createdAtMs;
+        });
+      onPosts(list);
+    },
+    (error) => {
+      onPosts([]);
+      if (onError) {
+        onError(
+          formatFriendlyError(
+            error,
+            'Saluran informasi belum dapat diakses (pastikan aturan Firestore terbaru sudah dipublikasikan).'
+          )
+        );
+      }
+    }
+  );
+}
+
+export async function publishChannelPost(params: {
+  author: PublicProfile;
+  isVerifiedAdmin: boolean;
+  channelTopic: ChannelTopic;
+  title: string;
+  content: string;
+  imageUrl?: string;
+  isPinned?: boolean;
+}): Promise<ChannelPostRecord> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Administrator atau Owner yang dapat memposting di Channel Informasi.');
+  }
+  const cleanTitle = params.title.trim().slice(0, 100);
+  if (cleanTitle.length < 3) {
+    throw new Error('Judul informasi minimal 3 karakter.');
+  }
+  const cleanContent = params.content.trim().slice(0, 3000);
+  if (cleanContent.length < 5) {
+    throw new Error('Isi informasi minimal 5 karakter.');
+  }
+  const safeTopic: ChannelTopic = CHANNEL_TOPICS.includes(params.channelTopic)
+    ? params.channelTopic
+    : 'pengumuman';
+  const rawImg = (params.imageUrl || '').trim();
+  const cleanImage = sanitizeSafeMediaUrl(rawImg, 140000);
+  if (rawImg && !cleanImage) {
+    throw new Error('Gambar harus berupa URL HTTPS valid atau berkas terkompresi (<= 140KB).');
+  }
+
+  const postId = generateDocId('chp');
+  const authorName = (params.author.displayName || params.author.username || 'Owner').trim().slice(0, 32) || 'Owner';
+  const progress = calculateCultivationProgress(params.author.exp, true);
+  const payload = {
+    id: postId,
+    channelTopic: safeTopic,
+    title: cleanTitle,
+    content: cleanContent,
+    imageUrl: cleanImage,
+    isPinned: Boolean(params.isPinned),
+    authorUid: params.author.uid,
+    authorName,
+    authorFrame: params.author.equippedFrame,
+    authorLevel: progress.level,
+    authorIsDao: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+
+  try {
+    await setDoc(doc(db, 'channel_posts', postId), payload);
+    return {
+      id: postId,
+      channelTopic: safeTopic,
+      title: cleanTitle,
+      content: cleanContent,
+      imageUrl: cleanImage,
+      isPinned: Boolean(params.isPinned),
+      authorUid: params.author.uid,
+      authorName,
+      authorFrame: params.author.equippedFrame,
+      authorLevel: progress.level,
+      authorIsDao: true,
+      createdAtMs: Date.now(),
+      updatedAtMs: Date.now()
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `channel_posts/${postId}`);
+  }
+}
+
+export async function togglePinChannelPost(params: {
+  postId: string;
+  nextPinned: boolean;
+  isVerifiedAdmin: boolean;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Administrator atau Owner yang dapat menyematkan informasi.');
+  }
+  if (!DOC_ID_REGEX.test(params.postId)) {
+    throw new Error('ID postingan channel tidak valid.');
+  }
+  try {
+    await updateDoc(doc(db, 'channel_posts', params.postId), {
+      isPinned: Boolean(params.nextPinned),
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `channel_posts/${params.postId}`);
+  }
+}
+
+export async function deleteChannelPost(params: {
+  postId: string;
+  isVerifiedAdmin: boolean;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Administrator atau Owner yang dapat menghapus informasi.');
+  }
+  if (!DOC_ID_REGEX.test(params.postId)) {
+    throw new Error('ID postingan channel tidak valid.');
+  }
+  try {
+    await deleteDoc(doc(db, 'channel_posts', params.postId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `channel_posts/${params.postId}`);
+  }
+}
+
 
 
 
