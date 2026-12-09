@@ -75,16 +75,20 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: cd android && gradle assembleDebug --no-daemon
       - name: Print APK Signing SHA-1 / SHA-256
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          KS="${ANDROID_KEYSTORE_PATH:-$HOME/.android/debug.keystore}"
-          PASS="${ANDROID_KEYSTORE_PASSWORD:-android}"
-          ALIAS="${ANDROID_KEY_ALIAS:-androiddebugkey}"
-          if [ -f "$KS" ]; then
-            INFO=$(keytool -list -v -keystore "$KS" -alias "$ALIAS" -storepass "$PASS" 2>/dev/null | grep -E "SHA1:|SHA256:" || true)
-            echo "=== APK Signing Fingerprints (com.jstosint.app) ==="
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          INFO=""
+          if [ -f "$APK" ]; then
+            INFO=$(keytool -printcert -jarfile "$APK" 2>/dev/null | grep -E "SHA1:|SHA256:" || true)
+            if [ -z "$INFO" ]; then
+              APKSIGNER=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+              if [ -n "$APKSIGNER" ]; then
+                INFO=$("$APKSIGNER" verify --print-certs "$APK" 2>/dev/null | grep -iE "SHA-1|SHA-256" || true)
+              fi
+            fi
+          fi
+          echo "=== APK Signing Fingerprints (com.jstosint.app) ==="
+          if [ -n "$INFO" ]; then
             echo "$INFO"
             {
               echo "### APK Signing Fingerprints (\`com.jstosint.app\`)"
@@ -92,6 +96,8 @@ jobs:
               echo "$INFO"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Warning: Tidak dapat membaca sertifikat dari $APK"
           fi
       - name: Upload APK
         uses: actions/upload-artifact@v4
