@@ -424,28 +424,45 @@ function parseEpisodeList(html: string, baseUrl: string): AnimeEpisodeLink[] {
   const epListBlock =
     html.match(/<div\b[^>]*class=["'][^"']*\beplister\b[^"']*["'][^>]*>[\s\S]*?<\/ul>/i)?.[0] ||
     html.match(/<ul\b[^>]*class=["'][^"']*\beplister\b[^"']*["'][^>]*>[\s\S]*?<\/ul>/i)?.[0] ||
+    html.match(/<div\b[^>]*class=["'][^"']*\bepisodelist\b[^"']*["'][^>]*>[\s\S]*?<\/ul>/i)?.[0] ||
     html;
 
-  const liRe = /<li\b[^>]*>([\s\S]*?)<\/li>/gi;
+  const isDedicatedEpList = /\b(?:eplister|episodelist)\b/i.test(epListBlock);
+  const liRe = /<li\b[^>]*>([\s\S]*?)(?=<li\b|<\/ul>|$)/gi;
   let m: RegExpExecArray | null;
   while ((m = liRe.exec(epListBlock)) !== null) {
-    const li = m[1];
+    const li = m[1].replace(/<\/li>/gi, '');
     const anchor = li.match(/<a\b[^>]*>/i);
     if (!anchor) continue;
     const href = getAttr(anchor[0], 'href');
     const url = sanitizeExternalMediaUrl(href, baseUrl);
     const slug = extractSlugFromUrl(url || href);
     if (!slug || seen.has(slug)) continue;
-    if (!li.includes('epl-num') && !li.includes('epl-title') && !/episode|ep-|-ep-/i.test(slug)) {
+    if (
+      !isDedicatedEpList &&
+      !li.includes('epl-num') &&
+      !li.includes('epl-title') &&
+      !li.includes('playinfo') &&
+      !/episode|ep-|-ep-/i.test(slug)
+    ) {
       continue;
     }
 
     const numMatch = li.match(/<div\b[^>]*class=["'][^"']*\bepl-num\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
-    const titleMatch = li.match(/<div\b[^>]*class=["'][^"']*\bepl-title\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
-    const dateMatch = li.match(/<div\b[^>]*class=["'][^"']*\bepl-date\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const titleMatch =
+      li.match(/<div\b[^>]*class=["'][^"']*\bepl-title\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+      li.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
+    const dateMatch =
+      li.match(/<div\b[^>]*class=["'][^"']*\bepl-date\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+      li.match(/<div\b[^>]*class=["'][^"']*\bplayinfo\b[^"']*["'][^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i);
 
-    const epNumFromSlug = slug.match(/episode-(\d+(?:-\d+)?)/i)?.[1]?.replace('-', '.') || '';
-    const episodeNumber = stripHtmlTags(numMatch?.[1] || '') || epNumFromSlug || String(episodes.length + 1);
+    const epNumFromSlug = slug.match(/(?:episode|ep)-(\d+(?:-\d+)?)/i)?.[1]?.replace('-', '.') || '';
+    const epNumFromInfo = stripHtmlTags(dateMatch?.[1] || '').match(/(?:Eps|Ep|Episode)\s*(\d+(?:\.\d+)?)/i)?.[1] || '';
+    const episodeNumber =
+      stripHtmlTags(numMatch?.[1] || '') ||
+      epNumFromSlug ||
+      epNumFromInfo ||
+      String(episodes.length + 1);
     const title = stripHtmlTags(titleMatch?.[1] || '') || `Episode ${episodeNumber}`;
     const releaseDate = stripHtmlTags(dateMatch?.[1] || '');
 
