@@ -33,6 +33,16 @@ import {
   calculateCultivationProgress,
   isValidFrameId
 } from '../shared/cultivationSystem';
+import {
+  AchievementBadgeRecord,
+  BadgeAnimationSpeed,
+  BadgeAnimationStyle,
+  BadgeIconKey,
+  isValidBadgeIcon,
+  isValidBadgeSpeed,
+  isValidBadgeStyle,
+  sanitizeHexColor
+} from '../shared/achievementBadges';
 
 export type ActivityType = 'none' | 'listen' | 'game';
 
@@ -67,6 +77,24 @@ export interface BannedUserRecord {
   bannedAtMs: number;
 }
 
+export interface ModeratorRecord {
+  uid: string;
+  username: string;
+  grantedByUid: string;
+  grantedAtMs: number;
+}
+
+export interface MutedUserRecord {
+  uid: string;
+  username: string;
+  reason: string;
+  mutedByUid: string;
+  mutedByName: string;
+  durationMinutes: number;
+  mutedAtMs: number;
+  mutedUntilMs: number;
+}
+
 export const MARKETPLACE_CATEGORIES = [
   'Elektronik',
   'Digital & Akun',
@@ -92,7 +120,9 @@ export interface MarketplaceItemRecord {
   priceIdr: number;
   imageUrl: string;
   contactInfo: string;
-  status: 'available' | 'sold';
+  status: 'available' | 'sold' | 'rejected';
+  rejectedReason: string;
+  rejectedByUid: string;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -338,7 +368,7 @@ function mapProfileDoc(uid: string, d: Record<string, any>): PublicProfile {
     bannerUrl: String(d.bannerUrl || ''),
     equippedFrame,
     unlockedFrames,
-    equippedNameplate: String(d.equippedNameplate || (d.isDaoSovereign ? '2035' : 'aurora')),
+    equippedNameplate: String(d.equippedNameplate || (d.isDaoSovereign ? 'oc_amber' : 'oc_blurple')),
     activityType,
     activityTitle: String(d.activityTitle || ''),
     activitySubtitle: String(d.activitySubtitle || ''),
@@ -369,23 +399,10 @@ export function subscribeMyAdminStatus(
   user: User,
   onStatus: (isAdmin: boolean) => void
 ): () => void {
-  if (isVerifiedOwnerDaoUser(user)) {
-    onStatus(true);
-    return () => {};
-  }
-  if (!user.emailVerified) {
-    onStatus(false);
-    return () => {};
-  }
-  return onSnapshot(
-    doc(db, 'admins', user.uid),
-    (snap) => {
-      onStatus(snap.exists());
-    },
-    () => {
-      onStatus(false);
-    }
-  );
+  // Strictly locked to verified Owner Admin email (lolzedever@gmail.com).
+  // Never read /admins/{uid} for non-owner users so admin remains completely invisible.
+  onStatus(isVerifiedOwnerDaoUser(user));
+  return () => {};
 }
 
 export async function ensureUserAccountAndProfile(user: User): Promise<PublicProfile> {
@@ -436,38 +453,35 @@ export async function ensureUserAccountAndProfile(user: User): Promise<PublicPro
   try {
     const banSnap = await getDoc(doc(db, 'banned_users', uid));
     if (banSnap.exists() && !isOwnerDao) {
-      const adminSnap = await getDoc(doc(db, 'admins', uid)).catch(() => null);
-      if (!adminSnap?.exists()) {
-        try {
-          const existingProfile = await fetchPublicProfile(uid);
-          if (existingProfile) return existingProfile;
-        } catch {
-          // Banned users cannot read /profiles when rules deny get
-        }
-        const now = Date.now();
-        return {
-          uid,
-          username: defaultUsername,
-          displayName: defaultUsername,
-          bio: '',
-          avatarUrl: '',
-          bannerUrl: '',
-          equippedFrame: 'none',
-          unlockedFrames: ['none'],
-          equippedNameplate: 'none',
-          activityType: 'none',
-          activityTitle: '',
-          activitySubtitle: '',
-          activityExtra: '',
-          roles: [],
-          exp: 0,
-          messageCount: 0,
-          isDaoSovereign: false,
-          lastExpAtMs: now,
-          createdAtMs: now,
-          updatedAtMs: now
-        };
+      try {
+        const existingProfile = await fetchPublicProfile(uid);
+        if (existingProfile) return existingProfile;
+      } catch {
+        // Banned users cannot read /profiles when rules deny get
       }
+      const now = Date.now();
+      return {
+        uid,
+        username: defaultUsername,
+        displayName: defaultUsername,
+        bio: '',
+        avatarUrl: '',
+        bannerUrl: '',
+        equippedFrame: 'none',
+        unlockedFrames: ['none'],
+        equippedNameplate: 'oc_blurple',
+        activityType: 'none',
+        activityTitle: '',
+        activitySubtitle: '',
+        activityExtra: '',
+        roles: [],
+        exp: 0,
+        messageCount: 0,
+        isDaoSovereign: false,
+        lastExpAtMs: now,
+        createdAtMs: now,
+        updatedAtMs: now
+      };
     }
   } catch {
     // non-fatal check
@@ -491,7 +505,7 @@ export async function ensureUserAccountAndProfile(user: User): Promise<PublicPro
         bannerUrl: '',
         equippedFrame: isOwnerDao ? 'dao_supreme' : 'none',
         unlockedFrames: isOwnerDao ? ALL_OWNER_FRAMES : ['none'],
-        equippedNameplate: isOwnerDao ? '2035' : 'aurora',
+        equippedNameplate: isOwnerDao ? 'oc_amber' : 'oc_blurple',
         activityType: 'none',
         activityTitle: '',
         activitySubtitle: '',
@@ -629,7 +643,7 @@ export async function updateMyCosmeticProfile(
   const cleanActivityTitle = (patch.activityTitle ?? current.activityTitle ?? '').trim().slice(0, 64);
   const cleanActivitySubtitle = (patch.activitySubtitle ?? current.activitySubtitle ?? '').trim().slice(0, 64);
   const cleanActivityExtra = (patch.activityExtra ?? current.activityExtra ?? '').trim().slice(0, 64);
-  const cleanNameplate = (patch.equippedNameplate ?? current.equippedNameplate ?? 'aurora')
+  const cleanNameplate = (patch.equippedNameplate ?? current.equippedNameplate ?? 'oc_blurple')
     .trim()
     .slice(0, 64);
   const cleanRoles = (patch.roles ?? current.roles ?? [])
@@ -1538,6 +1552,8 @@ export async function reviewQrisFrameOrder(params: {
 
 function mapMarketplaceItemDoc(id: string, d: Record<string, any>): MarketplaceItemRecord {
   const cat = MARKETPLACE_CATEGORIES.includes(d.category) ? d.category : 'Lainnya';
+  const status: MarketplaceItemRecord['status'] =
+    d.status === 'sold' ? 'sold' : d.status === 'rejected' ? 'rejected' : 'available';
   return {
     id: String(d.id || id),
     sellerUid: String(d.sellerUid || ''),
@@ -1552,7 +1568,9 @@ function mapMarketplaceItemDoc(id: string, d: Record<string, any>): MarketplaceI
     priceIdr: typeof d.priceIdr === 'number' ? d.priceIdr : 1000,
     imageUrl: String(d.imageUrl || ''),
     contactInfo: String(d.contactInfo || ''),
-    status: d.status === 'sold' ? 'sold' : 'available',
+    status,
+    rejectedReason: String(d.rejectedReason || ''),
+    rejectedByUid: String(d.rejectedByUid || ''),
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt)
   };
@@ -1657,6 +1675,8 @@ export async function createMarketplaceItem(params: {
     await setDoc(doc(db, 'marketplace_items', itemId), payload);
     return {
       ...payload,
+      rejectedReason: '',
+      rejectedByUid: '',
       createdAtMs: Date.now(),
       updatedAtMs: Date.now()
     };
@@ -1672,6 +1692,38 @@ export async function updateMarketplaceItemStatus(
   try {
     await updateDoc(doc(db, 'marketplace_items', itemId), {
       status,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `marketplace_items/${itemId}`);
+  }
+}
+
+export async function rejectMarketplaceItem(params: {
+  itemId: string;
+  reason: string;
+  actorUid: string;
+}): Promise<void> {
+  const cleanReason =
+    params.reason.trim().slice(0, 200) || 'Dagangan melanggar ketentuan Marketplace JST.';
+  try {
+    await updateDoc(doc(db, 'marketplace_items', params.itemId), {
+      status: 'rejected',
+      rejectedReason: cleanReason,
+      rejectedByUid: params.actorUid,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `marketplace_items/${params.itemId}`);
+  }
+}
+
+export async function restoreMarketplaceItem(itemId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'marketplace_items', itemId), {
+      status: 'available',
+      rejectedReason: '',
+      rejectedByUid: '',
       updatedAt: serverTimestamp()
     });
   } catch (err) {
@@ -1697,6 +1749,9 @@ export async function createMarketplaceOrder(params: {
   if (params.item.sellerUid === params.buyer.uid) {
     throw new Error('Anda tidak dapat membeli barang milik Anda sendiri.');
   }
+  if (params.item.status === 'rejected') {
+    throw new Error('Dagangan ini ditolak oleh moderasi dan tidak dapat dibeli.');
+  }
   if (params.item.status !== 'available') {
     throw new Error('Maaf, barang ini sudah terjual.');
   }
@@ -1715,6 +1770,9 @@ export async function createMarketplaceOrder(params: {
       throw new Error('Barang ini sudah dihapus oleh penjual.');
     }
     const liveItem = mapMarketplaceItemDoc(params.item.id, liveItemSnap.data() || {});
+    if (liveItem.status === 'rejected') {
+      throw new Error('Dagangan ini baru saja ditolak oleh moderasi.');
+    }
     if (liveItem.status !== 'available') {
       throw new Error('Maaf, barang ini baru saja ditandai terjual.');
     }
@@ -1812,8 +1870,7 @@ export async function updateMarketplaceOrderStatus(
 export async function adminUpdateUserRolesAndExp(
   targetUid: string,
   roles: string[],
-  exp: number,
-  isDaoSovereign?: boolean
+  exp: number
 ): Promise<void> {
   const cleanUid = targetUid.trim();
   if (!DOC_ID_REGEX.test(cleanUid)) {
@@ -1827,58 +1884,413 @@ export async function adminUpdateUserRolesAndExp(
   const cleanExp = Math.max(0, Math.min(999999999, Math.floor(safeExp)));
 
   try {
-    const batch = writeBatch(db);
-    const payload: Record<string, any> = {
+    // Admin stays exclusively locked to lolzedever@gmail.com; never promote other users to DAO Sovereign.
+    await updateDoc(doc(db, 'profiles', cleanUid), {
       roles: cleanRoles,
       exp: cleanExp,
       updatedAt: serverTimestamp()
-    };
-    if (typeof isDaoSovereign === 'boolean') {
-      payload.isDaoSovereign = isDaoSovereign;
-    }
-    batch.update(doc(db, 'profiles', cleanUid), payload);
-
-    // Keep /admins/{uid} & /users/{uid}.role aligned with isDaoSovereign so promoted
-    // users can actually pass Firestore isAdmin() rules and demoted users lose privileges.
-    if (typeof isDaoSovereign === 'boolean') {
-      const adminRef = doc(db, 'admins', cleanUid);
-      const userRef = doc(db, 'users', cleanUid);
-      const [adminSnap, userSnap] = await Promise.all([
-        getDoc(adminRef).catch(() => null),
-        getDoc(userRef).catch(() => null)
-      ]);
-
-      if (isDaoSovereign) {
-        if (!adminSnap?.exists()) {
-          const userEmail = String(userSnap?.data()?.email || '').trim();
-          const sentinelEmail = userEmail.length >= 3 ? userEmail.slice(0, 160) : `${cleanUid.slice(0, 40)}@jst.local`;
-          batch.set(adminRef, {
-            email: sentinelEmail,
-            grantedAt: serverTimestamp()
-          });
-        }
-        if (userSnap?.exists() && userSnap.data()?.role !== 'admin') {
-          batch.update(userRef, {
-            role: 'admin',
-            updatedAt: serverTimestamp()
-          });
-        }
-      } else {
-        if (adminSnap?.exists()) {
-          batch.delete(adminRef);
-        }
-        if (userSnap?.exists() && userSnap.data()?.role !== 'user') {
-          batch.update(userRef, {
-            role: 'user',
-            updatedAt: serverTimestamp()
-          });
-        }
-      }
-    }
-
-    await batch.commit();
+    });
   } catch (err: any) {
     handleFirestoreError(err, OperationType.UPDATE, `profiles/${cleanUid}`);
   }
 }
+
+// ==================== MODERATOR MANAGEMENT (ADMIN-ONLY) ====================
+
+function mapModeratorDoc(uid: string, d: Record<string, any>): ModeratorRecord {
+  return {
+    uid: String(d.uid || uid),
+    username: String(d.username || 'Moderator'),
+    grantedByUid: String(d.grantedByUid || ''),
+    grantedAtMs: tsToMs(d.grantedAt)
+  };
+}
+
+export function subscribeModerators(
+  onList: (mods: ModeratorRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'moderators'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapModeratorDoc(d.id, d.data() || {}))
+        .sort((a, b) => b.grantedAtMs - a.grantedAtMs);
+      onList(list);
+    },
+    () => {
+      // Graceful fallback if updated firestore.rules are not yet published
+      onList([]);
+    }
+  );
+}
+
+export async function addModerator(params: {
+  targetUid: string;
+  targetUsername: string;
+  adminUid: string;
+}): Promise<void> {
+  const cleanTargetUid = params.targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID pengguna tidak valid.');
+  }
+  if (cleanTargetUid === params.adminUid) {
+    throw new Error('Akun Admin utama sudah memiliki seluruh kewenangan.');
+  }
+  const cleanUsername = params.targetUsername.trim().slice(0, 32) || 'Moderator JST';
+  try {
+    await setDoc(doc(db, 'moderators', cleanTargetUid), {
+      uid: cleanTargetUid,
+      username: cleanUsername,
+      grantedByUid: params.adminUid,
+      grantedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `moderators/${cleanTargetUid}`);
+  }
+}
+
+export async function removeModerator(targetUid: string): Promise<void> {
+  const cleanTargetUid = targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID tidak valid.');
+  }
+  try {
+    await deleteDoc(doc(db, 'moderators', cleanTargetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `moderators/${cleanTargetUid}`);
+  }
+}
+
+// ==================== TIMED MUTE SYSTEM (ADMIN & MODERATORS) ====================
+
+function mapMutedUserDoc(uid: string, d: Record<string, any>): MutedUserRecord {
+  return {
+    uid: String(d.uid || uid),
+    username: String(d.username || 'Pengguna'),
+    reason: String(d.reason || 'Dibisukan oleh staf moderasi'),
+    mutedByUid: String(d.mutedByUid || ''),
+    mutedByName: String(d.mutedByName || 'Staf'),
+    durationMinutes:
+      typeof d.durationMinutes === 'number' && Number.isFinite(d.durationMinutes)
+        ? Math.max(1, Math.floor(d.durationMinutes))
+        : 15,
+    mutedAtMs: tsToMs(d.mutedAt),
+    mutedUntilMs: tsToMs(d.mutedUntil)
+  };
+}
+
+export function isMuteActive(mute: MutedUserRecord | null | undefined, nowMs = Date.now()): boolean {
+  return Boolean(mute && mute.mutedUntilMs > nowMs);
+}
+
+export function formatRemainingMute(mutedUntilMs: number, nowMs = Date.now()): string {
+  const diffSec = Math.max(0, Math.ceil((mutedUntilMs - nowMs) / 1000));
+  if (diffSec <= 0) return 'Selesai';
+  const days = Math.floor(diffSec / 86400);
+  const hours = Math.floor((diffSec % 86400) / 3600);
+  const mins = Math.floor((diffSec % 3600) / 60);
+  const secs = diffSec % 60;
+  if (days > 0) return `${days}h ${hours}j ${mins}m`;
+  if (hours > 0) return `${hours}j ${mins}m ${secs}d`;
+  if (mins > 0) return `${mins}m ${secs}d`;
+  return `${secs}d`;
+}
+
+export function subscribeMyMuteStatus(
+  uid: string,
+  onMute: (mute: MutedUserRecord | null) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'muted_users', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onMute(null);
+        return;
+      }
+      onMute(mapMutedUserDoc(uid, snap.data() || {}));
+    },
+    () => {
+      // Graceful fallback before updated firestore.rules are published
+      onMute(null);
+    }
+  );
+}
+
+export function subscribeAllMutedUsers(
+  onList: (mutes: MutedUserRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'muted_users'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapMutedUserDoc(d.id, d.data() || {}))
+        .sort((a, b) => b.mutedUntilMs - a.mutedUntilMs);
+      onList(list);
+    },
+    () => {
+      onList([]);
+    }
+  );
+}
+
+export async function muteUserAccount(params: {
+  targetUid: string;
+  targetUsername: string;
+  durationMinutes: number;
+  reason: string;
+  actorUid: string;
+  actorName: string;
+}): Promise<void> {
+  const cleanTargetUid = params.targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID pengguna tidak valid.');
+  }
+  if (cleanTargetUid === params.actorUid) {
+    throw new Error('Tidak dapat melakukan mute pada akun sendiri.');
+  }
+  const mins = Math.floor(Number(params.durationMinutes));
+  if (!Number.isFinite(mins) || mins < 1 || mins > 525600) {
+    throw new Error('Durasi mute harus antara 1 menit hingga 365 hari (525.600 menit).');
+  }
+  const cleanUsername = params.targetUsername.trim().slice(0, 32) || 'Pengguna';
+  const cleanActorName = params.actorName.trim().slice(0, 32) || 'Staf';
+  const cleanReason =
+    params.reason.trim().slice(0, 160) || 'Melanggar tata tertib ruang obrolan JST.';
+  const mutedUntilTs = Timestamp.fromMillis(Date.now() + mins * 60_000);
+
+  try {
+    await setDoc(doc(db, 'muted_users', cleanTargetUid), {
+      uid: cleanTargetUid,
+      username: cleanUsername,
+      reason: cleanReason,
+      mutedByUid: params.actorUid,
+      mutedByName: cleanActorName,
+      durationMinutes: mins,
+      mutedAt: serverTimestamp(),
+      mutedUntil: mutedUntilTs
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `muted_users/${cleanTargetUid}`);
+  }
+}
+
+export async function unmuteUserAccount(targetUid: string): Promise<void> {
+  const cleanTargetUid = targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID tidak valid.');
+  }
+  try {
+    await deleteDoc(doc(db, 'muted_users', cleanTargetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `muted_users/${cleanTargetUid}`);
+  }
+}
+
+// ==================== CUSTOM SVG ACHIEVEMENT BADGES (ADMIN-ONLY WRITE) ====================
+
+function mapAchievementBadgeDoc(id: string, d: Record<string, any>): AchievementBadgeRecord {
+  return {
+    id: String(d.id || id),
+    name: String(d.name || 'BADGE').slice(0, 28),
+    subtitle: String(d.subtitle || '').slice(0, 64),
+    style: isValidBadgeStyle(d.style) ? d.style : 'neon',
+    icon: isValidBadgeIcon(d.icon) ? d.icon : 'star',
+    primaryColor: sanitizeHexColor(d.primaryColor, '#5865f2'),
+    secondaryColor: sanitizeHexColor(d.secondaryColor, '#a855f7'),
+    bgColor: sanitizeHexColor(d.bgColor, '#0f1016'),
+    textColor: sanitizeHexColor(d.textColor, '#ffffff'),
+    speed: isValidBadgeSpeed(d.speed) ? d.speed : 'normal',
+    createdByUid: String(d.createdByUid || ''),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt)
+  };
+}
+
+export function subscribeAchievementBadges(
+  onList: (badges: AchievementBadgeRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'achievement_badges'), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapAchievementBadgeDoc(d.id, d.data() || {}))
+        .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      onList(list);
+    },
+    () => {
+      onList([]);
+    }
+  );
+}
+
+export async function saveAchievementBadge(params: {
+  id?: string;
+  name: string;
+  subtitle: string;
+  style: BadgeAnimationStyle;
+  icon: BadgeIconKey;
+  primaryColor: string;
+  secondaryColor: string;
+  bgColor: string;
+  textColor: string;
+  speed: BadgeAnimationSpeed;
+  adminUid: string;
+}): Promise<string> {
+  const cleanName = params.name.replace(/\s+/g, ' ').trim().slice(0, 28);
+  if (cleanName.length < 1) {
+    throw new Error('Nama lencana tidak boleh kosong.');
+  }
+  const cleanSubtitle = params.subtitle.replace(/\s+/g, ' ').trim().slice(0, 64);
+  const safeStyle: BadgeAnimationStyle = isValidBadgeStyle(params.style) ? params.style : 'neon';
+  const safeIcon: BadgeIconKey = isValidBadgeIcon(params.icon) ? params.icon : 'star';
+  const safeSpeed: BadgeAnimationSpeed = isValidBadgeSpeed(params.speed) ? params.speed : 'normal';
+  const primaryColor = sanitizeHexColor(params.primaryColor, '#5865f2');
+  const secondaryColor = sanitizeHexColor(params.secondaryColor, '#a855f7');
+  const bgColor = sanitizeHexColor(params.bgColor, '#0f1016');
+  const textColor = sanitizeHexColor(params.textColor, '#ffffff');
+
+  const isEditing = Boolean(params.id && DOC_ID_REGEX.test(params.id));
+  const badgeId = isEditing ? params.id! : generateDocId('bdg');
+
+  try {
+    if (isEditing) {
+      await updateDoc(doc(db, 'achievement_badges', badgeId), {
+        name: cleanName,
+        subtitle: cleanSubtitle,
+        style: safeStyle,
+        icon: safeIcon,
+        primaryColor,
+        secondaryColor,
+        bgColor,
+        textColor,
+        speed: safeSpeed,
+        updatedAt: serverTimestamp()
+      });
+    } else {
+      await setDoc(doc(db, 'achievement_badges', badgeId), {
+        id: badgeId,
+        name: cleanName,
+        subtitle: cleanSubtitle,
+        style: safeStyle,
+        icon: safeIcon,
+        primaryColor,
+        secondaryColor,
+        bgColor,
+        textColor,
+        speed: safeSpeed,
+        createdByUid: params.adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+    }
+    return badgeId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `achievement_badges/${badgeId}`);
+  }
+}
+
+export async function deleteAchievementBadge(badgeId: string): Promise<void> {
+  if (!DOC_ID_REGEX.test(badgeId)) {
+    throw new Error('ID lencana tidak valid.');
+  }
+  try {
+    await deleteDoc(doc(db, 'achievement_badges', badgeId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `achievement_badges/${badgeId}`);
+  }
+}
+
+export function subscribeAllUserBadges(
+  onMap: (map: Record<string, string[]>) => void
+): () => void {
+  const q = query(collection(db, 'user_badges'), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const next: Record<string, string[]> = {};
+      for (const d of snap.docs) {
+        const data = d.data() || {};
+        const ids = Array.isArray(data.badgeIds)
+          ? data.badgeIds.filter((x: unknown): x is string => typeof x === 'string').slice(0, 24)
+          : [];
+        if (ids.length > 0) {
+          next[d.id] = ids;
+        }
+      }
+      onMap(next);
+    },
+    () => {
+      onMap({});
+    }
+  );
+}
+
+export async function assignBadgeToUser(params: {
+  targetUid: string;
+  badgeId: string;
+  adminUid: string;
+}): Promise<void> {
+  const cleanUid = params.targetUid.trim();
+  const cleanBadgeId = params.badgeId.trim();
+  if (!DOC_ID_REGEX.test(cleanUid) || !DOC_ID_REGEX.test(cleanBadgeId)) {
+    throw new Error('ID pengguna atau lencana tidak valid.');
+  }
+  try {
+    const ref = doc(db, 'user_badges', cleanUid);
+    const snap = await getDoc(ref);
+    const current =
+      snap.exists() && Array.isArray(snap.data()?.badgeIds)
+        ? (snap.data()!.badgeIds as unknown[]).filter((x): x is string => typeof x === 'string')
+        : [];
+    if (current.includes(cleanBadgeId)) return;
+    if (current.length >= 24) {
+      throw new Error('Pengguna sudah mencapai batas maksimal 24 lencana.');
+    }
+    const nextIds = [...current, cleanBadgeId];
+    await setDoc(ref, {
+      uid: cleanUid,
+      badgeIds: nextIds,
+      updatedByUid: params.adminUid,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err: any) {
+    if (err instanceof Error && err.message.includes('maksimal 24 lencana')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `user_badges/${cleanUid}`);
+  }
+}
+
+export async function revokeBadgeFromUser(params: {
+  targetUid: string;
+  badgeId: string;
+  adminUid: string;
+}): Promise<void> {
+  const cleanUid = params.targetUid.trim();
+  const cleanBadgeId = params.badgeId.trim();
+  if (!DOC_ID_REGEX.test(cleanUid) || !DOC_ID_REGEX.test(cleanBadgeId)) {
+    throw new Error('ID pengguna atau lencana tidak valid.');
+  }
+  try {
+    const ref = doc(db, 'user_badges', cleanUid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const current = Array.isArray(snap.data()?.badgeIds)
+      ? (snap.data()!.badgeIds as unknown[]).filter((x): x is string => typeof x === 'string')
+      : [];
+    const nextIds = current.filter((id) => id !== cleanBadgeId);
+    await setDoc(ref, {
+      uid: cleanUid,
+      badgeIds: nextIds,
+      updatedByUid: params.adminUid,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `user_badges/${cleanUid}`);
+  }
+}
+
 

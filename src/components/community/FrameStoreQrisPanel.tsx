@@ -88,6 +88,7 @@ export default function FrameStoreQrisPanel({
     return () => unsub();
   }, [myProfile.uid]);
 
+  // Strictly Admin-only QRIS order subscription (invisible to moderators & members)
   useEffect(() => {
     if (!isVerifiedAdmin) {
       setAdminOrders([]);
@@ -169,6 +170,7 @@ export default function FrameStoreQrisPanel({
   };
 
   const handleAdminReview = async (order: FrameOrderRecord, approve: boolean) => {
+    if (!isVerifiedAdmin) return;
     setActionError(null);
     setReviewingOrderId(order.id);
     try {
@@ -186,8 +188,8 @@ export default function FrameStoreQrisPanel({
 
   if (checkoutFrame) {
     return (
-      <div className="space-y-6 text-gray-900">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-4">
+      <div className="space-y-5 text-[#f2f3f5]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
           <button
             type="button"
             onClick={() => {
@@ -196,31 +198,31 @@ export default function FrameStoreQrisPanel({
               setActionError(null);
               onClearPreselected?.();
             }}
-            className="min-h-[44px] px-4 py-2 border border-gray-200 bg-white hover:bg-gray-50 text-gray-900 text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer"
+            className="min-h-[42px] px-4 py-2 border border-white/[0.08] bg-[#1e1f22] hover:bg-[#2b2d31] text-[#f2f3f5] text-xs font-semibold rounded-xl flex items-center gap-2 cursor-pointer"
           >
-            <ArrowLeft className="size-4 text-gray-700" />
+            <ArrowLeft className="size-4" />
             <span>Kembali ke Katalog Bingkai</span>
           </button>
 
-          <div className="text-xs font-semibold text-gray-900">
+          <div className="text-xs font-semibold text-[#6ee7a0] tabular-nums">
             Pembayaran QRIS · {formatRupiah(FRAME_PRICE_IDR)}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* QRIS Merchant Card */}
-          <div className="lg:col-span-5 border border-gray-200 bg-white rounded-xl p-5 space-y-4 shadow-xs">
-            <div className="flex items-center justify-between gap-2 border-b border-gray-100 pb-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-                <QrCode className="size-4 text-gray-800" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* QRIS Merchant Card — Crisp White Inner Pad for reliable camera scanning */}
+          <div className="lg:col-span-5 bg-[#1e1f22] border border-white/[0.08] rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#f2f3f5]">
+                <QrCode className="size-4 text-[#5865f2]" />
                 <span>QRIS Resmi Merchant</span>
               </div>
-              <span className="text-xs font-bold text-emerald-700 tabular-nums">
+              <span className="text-xs font-bold text-[#6ee7a0] tabular-nums">
                 {formatRupiah(FRAME_PRICE_IDR)}
               </span>
             </div>
 
-            <div className="bg-gray-50 p-3 rounded-xl max-w-[300px] mx-auto border border-gray-200">
+            <div className="bg-white p-3.5 rounded-xl max-w-[300px] mx-auto shadow-md">
               <img
                 src={QRIS_MERCHANT_IMAGE_PATH}
                 alt="QRIS WINTERR STORE NMID ID1026619248689"
@@ -229,8 +231,8 @@ export default function FrameStoreQrisPanel({
             </div>
 
             <div className="text-center space-y-1 text-xs">
-              <p className="text-gray-900 font-bold">WINTERR STORE</p>
-              <p className="text-gray-500">
+              <p className="text-[#f2f3f5] font-bold">WINTERR STORE</p>
+              <p className="text-[#949ba4]">
                 NMID: ID1026619248689 · GoPay / BCA / Mandiri / BNI / BRI / E-Wallet
               </p>
             </div>
@@ -238,28 +240,25 @@ export default function FrameStoreQrisPanel({
             <a
               href={QRIS_MERCHANT_IMAGE_PATH}
               download="QRIS_WINTERR_STORE_JST_15000.png"
-              className="w-full min-h-[44px] px-4 py-2 border border-gray-200 hover:bg-gray-50 bg-white text-gray-900 text-xs font-semibold flex items-center justify-center gap-2 rounded-lg transition-colors"
+              className="w-full min-h-[44px] px-4 py-2 border border-white/[0.08] bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] text-xs font-semibold flex items-center justify-center gap-2 rounded-xl transition-colors"
             >
-              <Download className="size-4 text-gray-700" />
+              <Download className="size-4" />
               <span>Simpan Gambar QRIS</span>
             </a>
 
-            <div className="border-t border-gray-100 pt-3 space-y-1.5 text-xs text-gray-600 leading-relaxed">
+            <div className="border-t border-white/[0.06] pt-3 space-y-1.5 text-xs text-[#b5bac1] leading-relaxed">
               <p>1. Pindai atau unggah gambar QRIS di atas melalui aplikasi e-wallet / mobile banking.</p>
               <p>
-                2. Transfer sesuai nominal tepat <strong className="text-gray-900">Rp 15.000</strong>.
+                2. Transfer sesuai nominal tepat <strong className="text-[#f2f3f5]">Rp 15.000</strong>.
               </p>
               <p>3. Isi formulir konfirmasi di samping agar pesanan bingkai dapat segera diverifikasi.</p>
             </div>
           </div>
 
           {/* Order Confirmation Form */}
-          <div className="lg:col-span-7 border border-gray-200 bg-white rounded-xl p-5 space-y-5 shadow-xs">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-gray-100 pb-4">
-              <div
-                className="p-3 rounded-2xl shrink-0 self-start border border-[#383a40] shadow-inner"
-                style={{ background: 'radial-gradient(circle, #383a40 0%, #222328 100%)' }}
-              >
+          <div className="lg:col-span-7 bg-[#1e1f22] border border-white/[0.08] rounded-2xl p-5 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-white/[0.06] pb-4">
+              <div className="p-3 rounded-2xl shrink-0 self-start bg-[#111214] border border-white/[0.08]">
                 <LuxuryAvatarFrame
                   avatarUrl={myProfile.avatarUrl}
                   username={myProfile.username}
@@ -269,29 +268,27 @@ export default function FrameStoreQrisPanel({
                 />
               </div>
               <div className="space-y-1 min-w-0">
-                <div className="text-xs font-semibold text-gray-500">
+                <div className="text-[11px] font-semibold text-[#949ba4]">
                   {checkoutFrame.rarityLabel}
                 </div>
-                <h3 className="text-lg font-bold text-gray-900">{checkoutFrame.name}</h3>
-                <p className="text-xs text-gray-600 leading-relaxed">
-                  {checkoutFrame.subtitle}
-                </p>
+                <h3 className="text-lg font-bold text-[#f2f3f5]">{checkoutFrame.name}</h3>
+                <p className="text-xs text-[#b5bac1] leading-relaxed">{checkoutFrame.subtitle}</p>
               </div>
             </div>
 
             {actionError && (
-              <div className="p-3 border border-red-200 bg-red-50 rounded-lg text-xs text-red-700">
+              <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
                 {actionError}
               </div>
             )}
 
             {lastCreatedOrder || existingPendingForCheckout ? (
-              <div className="border border-emerald-200 bg-emerald-50 p-4 rounded-xl space-y-2.5">
-                <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
+              <div className="border border-[#23a55a]/35 bg-[#23a55a]/10 p-4 rounded-xl space-y-2.5">
+                <div className="flex items-center gap-2 text-[#6ee7a0] font-semibold text-sm">
                   {lastCreatedOrder ? (
                     <CheckCircle2 className="size-5 shrink-0" />
                   ) : (
-                    <Clock className="size-5 shrink-0 text-amber-600" />
+                    <Clock className="size-5 shrink-0 text-[#f0b232]" />
                   )}
                   <span>
                     {lastCreatedOrder
@@ -299,10 +296,10 @@ export default function FrameStoreQrisPanel({
                       : 'Pesanan Sedang Menunggu Verifikasi'}
                   </span>
                 </div>
-                <div className="text-xs text-gray-700 space-y-1">
+                <div className="text-xs text-[#dbdee1] space-y-1">
                   <p>
                     Kode Pesanan:{' '}
-                    <strong className="text-gray-900">
+                    <strong className="text-white font-mono">
                       {(lastCreatedOrder || existingPendingForCheckout)!.paymentCode}
                     </strong>
                   </p>
@@ -314,15 +311,15 @@ export default function FrameStoreQrisPanel({
                   <p>
                     Pengirim: {(lastCreatedOrder || existingPendingForCheckout)!.payerAccountName}
                   </p>
-                  <p className="text-gray-600 pt-1">
-                    Pesanan Anda menunggu verifikasi admin DAO SURGAWI. Setelah disetujui, bingkai langsung aktif di profil Anda.
+                  <p className="text-[#949ba4] pt-1">
+                    Setelah pembayaran diverifikasi, bingkai langsung aktif otomatis di profil Anda.
                   </p>
                 </div>
               </div>
             ) : (
               <form onSubmit={handleSubmitQrisOrder} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
                     Nama Pengirim / Akun E-Wallet atau Bank
                   </label>
                   <input
@@ -333,12 +330,12 @@ export default function FrameStoreQrisPanel({
                     value={payerAccountName}
                     onChange={(e) => setPayerAccountName(e.target.value)}
                     placeholder="Contoh: DANA - Budi Santoso / BCA - Raka"
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-sm text-gray-900 rounded-lg"
+                    className="w-full min-h-[44px] px-3.5 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-sm text-[#f2f3f5] placeholder:text-[#80848e] rounded-xl"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
                     Nomor Referensi / RRN Transaksi (Opsional)
                   </label>
                   <input
@@ -347,17 +344,19 @@ export default function FrameStoreQrisPanel({
                     value={txReference}
                     onChange={(e) => setTxReference(e.target.value)}
                     placeholder="Contoh: 418920331992 atau jam transfer 19:42"
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-sm text-gray-900 rounded-lg"
+                    className="w-full min-h-[44px] px-3.5 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-sm text-[#f2f3f5] placeholder:text-[#80848e] rounded-xl"
                   />
                 </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full min-h-[46px] px-5 py-3 bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full min-h-[46px] px-5 py-3 bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Send className="size-4" />
-                  <span>{submitting ? 'Mengirim Konfirmasi...' : 'Konfirmasi Sudah Bayar Rp 15.000'}</span>
+                  <span>
+                    {submitting ? 'Mengirim Konfirmasi...' : 'Konfirmasi Sudah Bayar Rp 15.000'}
+                  </span>
                 </button>
               </form>
             )}
@@ -368,26 +367,26 @@ export default function FrameStoreQrisPanel({
   }
 
   return (
-    <div className="space-y-5 text-gray-900">
-      <div className="border-b border-gray-200 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-5 text-[#f2f3f5]">
+      <div className="border-b border-white/[0.07] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <Sparkles className="size-5 text-amber-500" />
-            <span>Katalog Bingkai Profil Animasi ({paidFrames.length} Bingkai)</span>
+          <h3 className="text-base sm:text-lg font-bold text-[#f2f3f5] flex items-center gap-2">
+            <Sparkles className="size-5 text-[#f0b232]" />
+            <span>Toko Bingkai Animasi ({paidFrames.length} APNG)</span>
           </h3>
-          <p className="text-xs text-gray-600 mt-1">
-            Seluruh {paidFrames.length} koleksi bingkai Avatar Decorations (Animated APNG) tersedia seharga Rp 15.000 via QRIS.
+          <p className="text-xs text-[#949ba4] mt-0.5">
+            Koleksi bingkai avatar animasi (APNG) tersedia seharga Rp 15.000 via QRIS resmi.
           </p>
         </div>
 
-        <div className="relative w-full sm:w-64 shrink-0">
-          <Search className="size-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="relative w-full sm:w-60 shrink-0">
+          <Search className="size-4 text-[#80848e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Cari nama bingkai..."
-            className="w-full min-h-[40px] pl-9 pr-3 py-1.5 bg-white border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none"
+            className="w-full min-h-[40px] pl-9 pr-3 py-1.5 bg-[#1e1f22] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
           />
         </div>
       </div>
@@ -399,8 +398,8 @@ export default function FrameStoreQrisPanel({
           onClick={() => setSelectedCategory('all')}
           className={`px-3 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
             selectedCategory === 'all'
-              ? 'bg-gray-900 text-white'
-              : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+              ? 'bg-[#5865f2] text-white'
+              : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
           }`}
         >
           Semua ({paidFrames.length})
@@ -412,8 +411,8 @@ export default function FrameStoreQrisPanel({
             onClick={() => setSelectedCategory(cat.key)}
             className={`px-3 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               selectedCategory === cat.key
-                ? 'bg-gray-900 text-white'
-                : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                ? 'bg-[#5865f2] text-white'
+                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
             }`}
           >
             {cat.label}
@@ -422,21 +421,20 @@ export default function FrameStoreQrisPanel({
       </div>
 
       {actionError && (
-        <div className="p-3 border border-red-200 bg-red-50 rounded-lg text-xs text-red-700">
+        <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
           {actionError}
         </div>
       )}
 
       {/* Animated APNG Frames Grid */}
       {filteredFrames.length === 0 ? (
-        <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs text-gray-500">
-          Tidak ada bingkai yang cocok dengan kata kunci &ldquo;{searchQuery}&rdquo;.
+        <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-8 text-center text-xs text-[#80848e]">
+          Tidak ada bingkai yang cocok dengan &ldquo;{searchQuery}&rdquo;.
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
           {filteredFrames.map((frame) => {
-            const isUnlocked =
-              isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+            const isUnlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
             const isEquipped = myProfile.equippedFrame === frame.id;
             const pendingOrder = myOrders.find(
               (o) => o.frameId === frame.id && o.status === 'pending'
@@ -445,26 +443,25 @@ export default function FrameStoreQrisPanel({
             return (
               <div
                 key={frame.id}
-                className="border border-gray-200 bg-white rounded-xl p-4 flex flex-col justify-between gap-3.5 shadow-xs hover:border-gray-300 transition-colors"
+                className="bg-[#1e1f22] border border-white/[0.07] hover:border-white/[0.16] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-3 transition-colors"
               >
                 <div className="flex flex-col items-center text-center gap-2.5">
-                  <div
-                    className="p-3 rounded-2xl border border-[#383a40] shadow-inner"
-                    style={{ background: 'radial-gradient(circle, #383a40 0%, #222328 100%)' }}
-                  >
+                  <div className="p-2.5 sm:p-3 rounded-2xl bg-[#111214] border border-white/[0.06]">
                     <LuxuryAvatarFrame
                       avatarUrl={myProfile.avatarUrl}
                       username={myProfile.username}
                       frameId={frame.id}
-                      size="lg"
+                      size="md"
                       isDaoSovereign={myProfile.isDaoSovereign}
                     />
                   </div>
                   <div className="space-y-0.5 min-w-0 w-full">
-                    <div className="text-[11px] font-medium text-gray-500 truncate">
+                    <div className="text-[10px] font-medium text-[#80848e] truncate">
                       {frame.rarityLabel}
                     </div>
-                    <h4 className="text-sm font-bold text-gray-900 truncate">{frame.name}</h4>
+                    <h4 className="text-xs sm:text-sm font-bold text-[#f2f3f5] truncate">
+                      {frame.name}
+                    </h4>
                   </div>
                 </div>
 
@@ -473,17 +470,17 @@ export default function FrameStoreQrisPanel({
                     type="button"
                     disabled={isEquipped || equippingId === frame.id}
                     onClick={() => void handleEquipFrame(frame.id)}
-                    className={`w-full min-h-[42px] px-3 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    className={`w-full min-h-[40px] px-2.5 py-2 text-xs font-semibold rounded-xl transition-colors cursor-pointer ${
                       isEquipped
-                        ? 'bg-emerald-50 border border-emerald-200 text-emerald-700 cursor-default'
-                        : 'bg-gray-900 text-white hover:bg-gray-800'
+                        ? 'bg-[#23a55a]/15 border border-[#23a55a]/35 text-[#6ee7a0] cursor-default'
+                        : 'bg-[#5865f2] text-white hover:bg-[#4752c4]'
                     }`}
                   >
                     {isEquipped
-                      ? 'Sedang Dipakai'
+                      ? 'Dipakai'
                       : equippingId === frame.id
                         ? 'Memasang...'
-                        : 'Pasang Bingkai'}
+                        : 'Pasang'}
                   </button>
                 ) : (
                   <button
@@ -493,11 +490,11 @@ export default function FrameStoreQrisPanel({
                       setLastCreatedOrder(null);
                       setCheckoutFrameId(frame.id);
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full min-h-[40px] px-2.5 py-2 bg-[#2b2d31] hover:bg-[#5865f2] text-[#f2f3f5] text-[11px] sm:text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <QrCode className="size-4 shrink-0" />
+                    <QrCode className="size-3.5 shrink-0" />
                     <span className="truncate">
-                      {pendingOrder ? 'Menunggu Verifikasi' : `Beli QRIS · ${formatRupiah(frame.priceIdr)}`}
+                      {pendingOrder ? 'Menunggu' : formatRupiah(frame.priceIdr)}
                     </span>
                   </button>
                 )}
@@ -509,41 +506,41 @@ export default function FrameStoreQrisPanel({
 
       {/* User's QRIS Order History */}
       {myOrders.length > 0 && (
-        <div className="border border-gray-200 bg-white rounded-xl p-4 space-y-3 shadow-xs">
-          <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide">
+        <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-4 space-y-3">
+          <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider">
             Riwayat Pesanan QRIS Anda
           </h4>
-          <div className="divide-y divide-gray-100">
+          <div className="divide-y divide-white/[0.06]">
             {myOrders.map((ord) => (
               <div
                 key={ord.id}
                 className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
               >
                 <div className="space-y-0.5">
-                  <div className="text-gray-900 font-semibold">
+                  <div className="text-[#f2f3f5] font-semibold">
                     {ord.frameName}{' '}
-                    <span className="text-gray-500 font-normal">({ord.paymentCode})</span>
+                    <span className="text-[#80848e] font-mono text-[11px]">({ord.paymentCode})</span>
                   </div>
-                  <div className="text-gray-600">
+                  <div className="text-[#b5bac1]">
                     Pengirim: {ord.payerAccountName}
                     {ord.txReference ? ` · Ref: ${ord.txReference}` : ''}
                   </div>
-                  {ord.adminNote && <div className="text-gray-700">Catatan: {ord.adminNote}</div>}
+                  {ord.adminNote && <div className="text-[#949ba4]">Catatan: {ord.adminNote}</div>}
                 </div>
 
                 <div className="shrink-0 flex items-center gap-1.5 font-semibold">
                   {ord.status === 'approved' && (
-                    <span className="text-emerald-700 flex items-center gap-1">
+                    <span className="text-[#23a55a] flex items-center gap-1">
                       <CheckCircle2 className="size-4" /> Terverifikasi
                     </span>
                   )}
                   {ord.status === 'pending' && (
-                    <span className="text-amber-700 flex items-center gap-1">
+                    <span className="text-[#f0b232] flex items-center gap-1">
                       <Clock className="size-4" /> Menunggu Verifikasi
                     </span>
                   )}
                   {ord.status === 'rejected' && (
-                    <span className="text-red-600 flex items-center gap-1">
+                    <span className="text-[#ff8b8e] flex items-center gap-1">
                       <XCircle className="size-4" /> Ditolak
                     </span>
                   )}
@@ -554,44 +551,44 @@ export default function FrameStoreQrisPanel({
         </div>
       )}
 
-      {/* Owner DAO SURGAWI QRIS Verification Panel */}
+      {/* STRICTLY ADMIN-ONLY QRIS Verification Panel (invisible to moderators & members) */}
       {isVerifiedAdmin && (
-        <div className="border border-amber-300 bg-amber-50/40 rounded-xl p-5 space-y-4">
-          <div className="flex items-center gap-2 border-b border-amber-200 pb-3">
-            <ShieldCheck className="size-5 text-amber-600" />
+        <div className="bg-[#1e1f22] border border-[#f0b232]/35 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center gap-2 border-b border-white/[0.07] pb-3">
+            <ShieldCheck className="size-5 text-[#f0b232] shrink-0" />
             <div>
-              <h4 className="text-sm font-bold text-gray-900">
-                Panel Verifikasi Pembayaran QRIS — DAO SURGAWI
+              <h4 className="text-sm font-bold text-[#f2f3f5]">
+                Verifikasi Pembayaran QRIS — Khusus Admin
               </h4>
-              <p className="text-xs text-gray-600">
+              <p className="text-xs text-[#949ba4]">
                 Setujui pembayaran masuk di WINTERR STORE untuk membuka bingkai pembeli secara otomatis.
               </p>
             </div>
           </div>
 
           {adminOrders.length === 0 ? (
-            <p className="text-xs text-gray-600">Belum ada pesanan bingkai QRIS masuk.</p>
+            <p className="text-xs text-[#80848e]">Belum ada pesanan bingkai QRIS masuk.</p>
           ) : (
             <div className="space-y-3">
               {adminOrders.map((ord) => (
                 <div
                   key={ord.id}
-                  className="border border-gray-200 bg-white p-4 rounded-xl space-y-3 text-xs"
+                  className="bg-[#111214] border border-white/[0.06] p-4 rounded-xl space-y-3 text-xs"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
-                      <div className="text-gray-900 font-bold">
+                      <div className="text-[#f2f3f5] font-bold">
                         {ord.buyerName} · {ord.frameName} ({formatRupiah(ord.amountIdr)})
                       </div>
-                      <div className="text-gray-600">
+                      <div className="text-[#949ba4]">
                         Kode: {ord.paymentCode} · Pengirim: {ord.payerAccountName}
                         {ord.txReference ? ` · Ref: ${ord.txReference}` : ''}
                       </div>
                     </div>
                     <div className="font-bold uppercase">
-                      {ord.status === 'pending' && <span className="text-amber-700">PENDING</span>}
-                      {ord.status === 'approved' && <span className="text-emerald-700">APPROVED</span>}
-                      {ord.status === 'rejected' && <span className="text-red-600">REJECTED</span>}
+                      {ord.status === 'pending' && <span className="text-[#f0b232]">PENDING</span>}
+                      {ord.status === 'approved' && <span className="text-[#23a55a]">APPROVED</span>}
+                      {ord.status === 'rejected' && <span className="text-[#ff8b8e]">REJECTED</span>}
                     </div>
                   </div>
 
@@ -605,21 +602,21 @@ export default function FrameStoreQrisPanel({
                           setAdminNotesByOrder((prev) => ({ ...prev, [ord.id]: e.target.value }))
                         }
                         placeholder="Catatan verifikasi (opsional)"
-                        className="flex-1 min-h-[44px] px-3 py-2 bg-gray-50 border border-gray-200 text-gray-900 rounded-lg outline-none focus:border-gray-900"
+                        className="flex-1 min-h-[42px] px-3 py-2 bg-[#1e1f22] border border-white/[0.08] text-[#f2f3f5] placeholder:text-[#80848e] rounded-lg outline-none focus:border-[#5865f2]"
                       />
                       <button
                         type="button"
                         disabled={reviewingOrderId === ord.id}
                         onClick={() => void handleAdminReview(ord, true)}
-                        className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                        className="min-h-[42px] px-4 py-2 bg-[#23a55a] hover:bg-[#1f904e] text-white font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                       >
-                        Setujui &amp; Buka Bingkai
+                        Setujui &amp; Buka
                       </button>
                       <button
                         type="button"
                         disabled={reviewingOrderId === ord.id}
                         onClick={() => void handleAdminReview(ord, false)}
-                        className="min-h-[44px] px-4 py-2 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-lg cursor-pointer whitespace-nowrap"
+                        className="min-h-[42px] px-4 py-2 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg cursor-pointer whitespace-nowrap"
                       >
                         Tolak
                       </button>

@@ -1,21 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  DISCORD_NAMEPLATE_CATEGORIES,
-  DISCORD_NAMEPLATES_CATALOG,
-  getNameplateFallbackGradient
-} from '../../shared/discordNameplatesSystem';
-import {
-  Camera,
-  Image as ImageIcon,
-  Save,
-  Trophy,
-  Crown,
-  Check,
-  X,
-  QrCode,
-  Plus,
+  Award,
   Ban,
-  ShieldCheck
+  Camera,
+  Check,
+  Crown,
+  Image as ImageIcon,
+  Palette,
+  Plus,
+  QrCode,
+  Save,
+  Shield,
+  ShieldCheck,
+  ShieldOff,
+  Trophy,
+  Volume2,
+  VolumeX,
+  X
 } from 'lucide-react';
 import {
   AnimatedFrameId,
@@ -27,64 +28,200 @@ import {
   calculateCultivationProgress
 } from '../../shared/cultivationSystem';
 import {
+  AchievementBadgeRecord,
+  OWNCORD_PROFILE_THEMES,
+  SYSTEM_MODERATOR_BADGE,
+  SYSTEM_OWNER_BADGE
+} from '../../shared/achievementBadges';
+import {
   ActivityType,
+  MutedUserRecord,
   PublicProfile,
+  addModerator,
+  assignBadgeToUser,
   banUserAccount,
   compressImageFileToDataUrl,
   fetchLeaderboardProfiles,
   formatFriendlyError,
+  formatRemainingMute,
+  isMuteActive,
+  muteUserAccount,
+  removeModerator,
+  revokeBadgeFromUser,
   unbanUserAccount,
+  unmuteUserAccount,
   updateMyCosmeticProfile
 } from '../../services/communityService';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 import DiscordNameplateCard, { encodeRoleTag, parseRoleTags } from './DiscordNameplateCard';
+import AchievementBadgeSvg from './AchievementBadgeSvg';
 
 interface ProfileEditorPanelProps {
   myProfile: PublicProfile;
   isVerifiedAdmin?: boolean;
+  isVerifiedModerator?: boolean;
+  moderatorUids?: Set<string>;
   bannedUids?: Set<string>;
+  allBadges?: AchievementBadgeRecord[];
+  userBadgesMap?: Record<string, string[]>;
+  mutedUsersMap?: Record<string, MutedUserRecord>;
   onOpenFrameStore: (frameId?: PaidFrameId) => void;
+}
+
+const QUICK_MUTE_PRESETS = [
+  { label: '5m', minutes: 5 },
+  { label: '15m', minutes: 15 },
+  { label: '1j', minutes: 60 },
+  { label: '24j', minutes: 1440 }
+];
+
+function resolveBadgesForUser(
+  uid: string,
+  allBadges: AchievementBadgeRecord[],
+  userBadgesMap: Record<string, string[]>
+): AchievementBadgeRecord[] {
+  const ids = userBadgesMap[uid] || [];
+  if (ids.length === 0 || allBadges.length === 0) return [];
+  const byId = new Map(allBadges.map((b) => [b.id, b]));
+  const out: AchievementBadgeRecord[] = [];
+  for (const id of ids) {
+    const found = byId.get(id);
+    if (found) out.push(found);
+  }
+  return out;
 }
 
 export function PublicProfileModal({
   profile,
   onClose,
   viewerIsDaoAdmin = false,
+  viewerIsModerator = false,
+  actorUid = '',
+  actorName = '',
   adminUid = '',
+  isTargetModerator = false,
+  targetBadges = [],
+  allBadges = [],
+  activeMute = null,
   bannedUids,
   onBanChanged
 }: {
   profile: PublicProfile | null;
   onClose: () => void;
   viewerIsDaoAdmin?: boolean;
+  viewerIsModerator?: boolean;
+  actorUid?: string;
+  actorName?: string;
   adminUid?: string;
+  isTargetModerator?: boolean;
+  targetBadges?: AchievementBadgeRecord[];
+  allBadges?: AchievementBadgeRecord[];
+  activeMute?: MutedUserRecord | null;
   bannedUids?: Set<string>;
   onBanChanged?: () => void;
 }) {
+  const effectiveActorUid = actorUid || adminUid;
+
+  // Mute controls (Admin & Moderator)
+  const [muteMinutes, setMuteMinutes] = useState<number>(15);
+  const [muteUnit, setMuteUnit] = useState<'m' | 'h' | 'd'>('m');
+  const [muteAmount, setMuteAmount] = useState<string>('15');
+  const [muteReason, setMuteReason] = useState('');
+  const [muteBusy, setMuteBusy] = useState(false);
+  const [muteFeedback, setMuteFeedback] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Admin-only controls (completely unmounted for moderators & members)
   const [banReason, setBanReason] = useState('');
   const [banBusy, setBanBusy] = useState(false);
   const [banFeedback, setBanFeedback] = useState<string | null>(null);
   const [localBanned, setLocalBanned] = useState<boolean | null>(null);
+  const [modBusy, setModBusy] = useState(false);
+  const [badgeBusyId, setBadgeBusyId] = useState<string | null>(null);
+  const [adminNote, setAdminNote] = useState<string | null>(null);
 
   useEffect(() => {
     setBanReason('');
     setBanFeedback(null);
     setLocalBanned(null);
+    setMuteReason('');
+    setMuteFeedback(null);
+    setAdminNote(null);
+    setMuteMinutes(15);
+    setMuteUnit('m');
+    setMuteAmount('15');
   }, [profile?.uid]);
+
+  const muteCurrentlyActive = isMuteActive(activeMute, nowMs);
+
+  useEffect(() => {
+    if (!muteCurrentlyActive) return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [muteCurrentlyActive]);
 
   if (!profile) return null;
 
   const progress = calculateCultivationProgress(profile.exp, profile.isDaoSovereign);
   const isTargetBanned =
     localBanned !== null ? localBanned : Boolean(bannedUids?.has(profile.uid));
-  const canModerateTarget =
-    viewerIsDaoAdmin &&
-    Boolean(adminUid) &&
-    profile.uid !== adminUid &&
-    !profile.isDaoSovereign;
+
+  const isSelf = Boolean(effectiveActorUid && profile.uid === effectiveActorUid);
+  const canAdminTarget = viewerIsDaoAdmin && Boolean(effectiveActorUid) && !isSelf && !profile.isDaoSovereign;
+  const canMuteTarget =
+    (viewerIsDaoAdmin || viewerIsModerator) &&
+    Boolean(effectiveActorUid) &&
+    !isSelf &&
+    !profile.isDaoSovereign &&
+    (viewerIsDaoAdmin || !isTargetModerator);
+
+  const targetBadgeIdSet = new Set(targetBadges.map((b) => b.id));
+
+  const computeTotalMinutes = (): number => {
+    const raw = Math.max(1, Math.floor(Number(muteAmount) || muteMinutes || 15));
+    const mult = muteUnit === 'd' ? 1440 : muteUnit === 'h' ? 60 : 1;
+    return Math.min(525600, raw * mult);
+  };
+
+  const handleApplyMute = async () => {
+    if (!canMuteTarget) return;
+    setMuteBusy(true);
+    setMuteFeedback(null);
+    try {
+      const mins = computeTotalMinutes();
+      await muteUserAccount({
+        targetUid: profile.uid,
+        targetUsername: profile.displayName || profile.username,
+        durationMinutes: mins,
+        reason: muteReason || 'Melanggar tata tertib ruang obrolan JST.',
+        actorUid: effectiveActorUid,
+        actorName: actorName || (viewerIsDaoAdmin ? 'Admin' : 'Moderator')
+      });
+      setMuteReason('');
+      setMuteFeedback(`${profile.displayName || profile.username} berhasil di-mute selama ${mins} menit.`);
+    } catch (err: any) {
+      setMuteFeedback(formatFriendlyError(err, 'Gagal melakukan mute pengguna.'));
+    } finally {
+      setMuteBusy(false);
+    }
+  };
+
+  const handleUnmute = async () => {
+    if (!canMuteTarget) return;
+    setMuteBusy(true);
+    setMuteFeedback(null);
+    try {
+      await unmuteUserAccount(profile.uid);
+      setMuteFeedback(`Mute untuk ${profile.displayName || profile.username} telah dicabut.`);
+    } catch (err: any) {
+      setMuteFeedback(formatFriendlyError(err, 'Gagal mencabut mute.'));
+    } finally {
+      setMuteBusy(false);
+    }
+  };
 
   const handleToggleBan = async () => {
-    if (!canModerateTarget) return;
+    if (!canAdminTarget) return;
     setBanBusy(true);
     setBanFeedback(null);
     try {
@@ -97,7 +234,7 @@ export function PublicProfileModal({
           targetUid: profile.uid,
           targetUsername: profile.displayName || profile.username,
           reason: banReason || 'Melanggar aturan komunitas JST.',
-          adminUid
+          adminUid: effectiveActorUid
         });
         setLocalBanned(true);
         setBanReason('');
@@ -111,13 +248,61 @@ export function PublicProfileModal({
     }
   };
 
+  const handleToggleModerator = async () => {
+    if (!canAdminTarget) return;
+    setModBusy(true);
+    setAdminNote(null);
+    try {
+      if (isTargetModerator) {
+        await removeModerator(profile.uid);
+        setAdminNote(`${profile.displayName || profile.username} diberhentikan dari Moderator.`);
+      } else {
+        await addModerator({
+          targetUid: profile.uid,
+          targetUsername: profile.displayName || profile.username,
+          adminUid: effectiveActorUid
+        });
+        setAdminNote(`${profile.displayName || profile.username} diangkat sebagai Moderator (lencana aktif otomatis).`);
+      }
+    } catch (err: any) {
+      setAdminNote(formatFriendlyError(err, 'Gagal memperbarui status moderator.'));
+    } finally {
+      setModBusy(false);
+    }
+  };
+
+  const handleToggleBadge = async (badgeId: string) => {
+    if (!viewerIsDaoAdmin || !effectiveActorUid) return;
+    setBadgeBusyId(badgeId);
+    setAdminNote(null);
+    try {
+      if (targetBadgeIdSet.has(badgeId)) {
+        await revokeBadgeFromUser({
+          targetUid: profile.uid,
+          badgeId,
+          adminUid: effectiveActorUid
+        });
+      } else {
+        await assignBadgeToUser({
+          targetUid: profile.uid,
+          badgeId,
+          adminUid: effectiveActorUid
+        });
+      }
+    } catch (err: any) {
+      setAdminNote(formatFriendlyError(err, 'Gagal mengubah lencana pengguna.'));
+    } finally {
+      setBadgeBusyId(null);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] relative my-auto space-y-3"
+        className="w-full max-w-[440px] relative my-auto space-y-2.5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="relative">
@@ -125,86 +310,259 @@ export function PublicProfileModal({
             type="button"
             onClick={onClose}
             aria-label="Tutup Profil"
-            className="absolute top-3 right-3 z-20 min-h-[36px] min-w-[36px] bg-black/75 border border-white/15 hover:bg-black text-white flex items-center justify-center rounded-full cursor-pointer shadow-md"
+            className="absolute top-3 right-3 z-20 min-h-[36px] min-w-[36px] bg-black/70 border border-white/15 hover:bg-black text-white flex items-center justify-center rounded-full cursor-pointer"
           >
             <X className="size-4" />
           </button>
 
-          <DiscordNameplateCard profile={profile} />
+          <DiscordNameplateCard
+            profile={profile}
+            isModerator={isTargetModerator}
+            isMuted={muteCurrentlyActive}
+            awardedBadges={targetBadges}
+          />
         </div>
 
-        {/* Cultivation Stats Strip */}
-        <div className="bg-[#111214] border border-[#2b2d31] rounded-xl p-3.5 grid grid-cols-2 gap-3 text-xs text-white shadow-lg">
+        {/* Quiet Cultivation Stats */}
+        <div className="bg-[#1e1f22] border border-white/[0.08] rounded-xl px-4 py-3 grid grid-cols-2 gap-3 text-xs text-[#f2f3f5]">
           <div>
-            <div className="text-[#949ba4]">Total EXP Kultivasi</div>
-            <div className="font-bold text-sm tabular-nums mt-0.5 text-white">
+            <div className="text-[#949ba4] text-[11px]">Total EXP Kultivasi</div>
+            <div className="font-bold text-sm tabular-nums mt-0.5">
               {profile.isDaoSovereign
                 ? 'Tak Terbatas'
                 : `${progress.currentExp.toLocaleString('id-ID')} EXP`}
             </div>
           </div>
           <div>
-            <div className="text-[#949ba4]">Pesan Terkirim</div>
-            <div className="font-bold text-sm tabular-nums mt-0.5 text-white">
+            <div className="text-[#949ba4] text-[11px]">Pesan Terkirim</div>
+            <div className="font-bold text-sm tabular-nums mt-0.5">
               {profile.messageCount.toLocaleString('id-ID')} pesan
             </div>
           </div>
         </div>
 
-        {/* Admin Moderation Controls (Visible only to DAO SURGAWI Admin) */}
-        {canModerateTarget && (
-          <div className="bg-white border border-red-200 rounded-xl p-3.5 space-y-2.5 shadow-lg text-gray-900">
+        {/* Staff Mute Control (Visible to Moderator & Admin only, hidden for members) */}
+        {canMuteTarget && (
+          <div className="bg-[#1e1f22] border border-white/[0.08] rounded-xl p-3.5 space-y-2.5 text-[#f2f3f5]">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-red-700">
-                <Ban className="size-4 shrink-0" />
-                <span>Kontrol Admin · Banned Pengguna</span>
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#f2f3f5]">
+                <VolumeX className="size-4 text-[#f0b232] shrink-0" />
+                <span>Mute Member (Chat &amp; Call)</span>
               </div>
-              {isTargetBanned && (
-                <span className="px-2 py-0.5 bg-red-100 text-red-700 text-[10px] font-bold rounded">
-                  SEDANG DIBLOKIR
+              {muteCurrentlyActive && activeMute && (
+                <span className="text-[11px] font-semibold text-[#f0b232] tabular-nums">
+                  Sisa {formatRemainingMute(activeMute.mutedUntilMs, nowMs)}
                 </span>
               )}
             </div>
 
-            {banFeedback && (
-              <div className="text-xs px-2.5 py-1.5 rounded-lg bg-gray-50 border border-gray-200 text-gray-800">
-                {banFeedback}
+            {muteFeedback && (
+              <div className="text-xs px-2.5 py-1.5 rounded-lg bg-[#2b2d31] text-[#dbdee1]">
+                {muteFeedback}
               </div>
             )}
 
-            {!isTargetBanned && (
-              <input
-                type="text"
-                maxLength={160}
-                value={banReason}
-                onChange={(e) => setBanReason(e.target.value)}
-                placeholder="Alasan banned (opsional, mis. Spam / Penipuan)..."
-                className="w-full min-h-[38px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-red-500 rounded-lg text-xs text-gray-900 outline-none"
-              />
+            {muteCurrentlyActive && activeMute ? (
+              <div className="space-y-2">
+                <div className="text-[11px] text-[#b5bac1]">
+                  Alasan: <span className="text-[#f2f3f5]">{activeMute.reason}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={muteBusy}
+                  onClick={() => void handleUnmute()}
+                  className="w-full min-h-[40px] px-3 py-2 bg-[#23a55a] hover:bg-[#1f904e] text-white text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Volume2 className="size-4" />
+                  <span>{muteBusy ? 'Memproses...' : 'Cabut Mute Sekarang'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {QUICK_MUTE_PRESETS.map((p) => {
+                    const active = muteUnit === 'm' && Number(muteAmount) === p.minutes;
+                    return (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => {
+                          setMuteMinutes(p.minutes);
+                          setMuteUnit('m');
+                          setMuteAmount(String(p.minutes));
+                        }}
+                        className={`min-h-[34px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#5865f2] text-white'
+                            : 'bg-[#2b2d31] text-[#b5bac1] hover:bg-[#35373c] hover:text-white'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={525600}
+                    value={muteAmount}
+                    onChange={(e) => setMuteAmount(e.target.value)}
+                    aria-label="Durasi Mute"
+                    className="w-24 min-h-[38px] px-2.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] outline-none tabular-nums"
+                  />
+                  <select
+                    value={muteUnit}
+                    onChange={(e) => setMuteUnit(e.target.value as 'm' | 'h' | 'd')}
+                    className="min-h-[38px] px-2.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] outline-none"
+                  >
+                    <option value="m">Menit</option>
+                    <option value="h">Jam</option>
+                    <option value="d">Hari</option>
+                  </select>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={muteReason}
+                    onChange={(e) => setMuteReason(e.target.value)}
+                    placeholder="Alasan mute..."
+                    className="flex-1 min-w-0 min-h-[38px] px-2.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={muteBusy}
+                  onClick={() => void handleApplyMute()}
+                  className="w-full min-h-[40px] px-3 py-2 bg-[#f0b232] hover:bg-[#dda022] text-[#111214] text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <VolumeX className="size-4" />
+                  <span>{muteBusy ? 'Memproses...' : 'Mute Pengguna'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* EXCLUSIVE ADMIN CONTROLS — Strictly lolzedever@gmail.com ONLY (invisible to mods & members) */}
+        {viewerIsDaoAdmin && Boolean(effectiveActorUid) && (
+          <div className="bg-[#1e1f22] border border-[#da373c]/35 rounded-xl p-3.5 space-y-3 text-[#f2f3f5]">
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#f2f3f5]">
+              <span className="inline-flex items-center gap-1.5">
+                <Crown className="size-4 text-[#f0b232]" />
+                Kontrol Khusus Admin
+              </span>
+              {isTargetBanned && (
+                <span className="text-[10px] font-bold text-[#da373c] uppercase">Ter-Banned</span>
+              )}
+            </div>
+
+            {adminNote && (
+              <div className="text-xs px-2.5 py-1.5 rounded-lg bg-[#2b2d31] text-[#dbdee1]">
+                {adminNote}
+              </div>
             )}
 
-            <button
-              type="button"
-              disabled={banBusy}
-              onClick={() => void handleToggleBan()}
-              className={`w-full min-h-[40px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
-                isTargetBanned
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                  : 'bg-red-600 hover:bg-red-700 text-white'
-              }`}
-            >
-              {isTargetBanned ? (
-                <>
-                  <ShieldCheck className="size-4" />
-                  <span>{banBusy ? 'Memproses...' : 'Cabut Status Banned'}</span>
-                </>
-              ) : (
-                <>
-                  <Ban className="size-4" />
-                  <span>{banBusy ? 'Memblokir...' : 'Banned dari APK JST'}</span>
-                </>
-              )}
-            </button>
+            {/* Quick Award / Revoke Custom Badges */}
+            {allBadges.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-[#949ba4] flex items-center gap-1">
+                  <Award className="size-3.5 text-[#5865f2]" />
+                  <span>Berikan / Tarik Lencana SVG</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto oc-scrollbar">
+                  {allBadges.map((b) => {
+                    const owned = targetBadgeIdSet.has(b.id);
+                    const busy = badgeBusyId === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleToggleBadge(b.id)}
+                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                          owned
+                            ? 'bg-[#5865f2]/20 border-[#5865f2] text-white'
+                            : 'bg-[#111214] border-white/[0.08] text-[#b5bac1] hover:border-white/25'
+                        }`}
+                      >
+                        <AchievementBadgeSvg badge={b} variant="compact" />
+                        <span>{owned ? '✓' : '+'}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {canAdminTarget && (
+              <>
+                {/* Promote / Demote Moderator */}
+                <button
+                  type="button"
+                  disabled={modBusy}
+                  onClick={() => void handleToggleModerator()}
+                  className={`w-full min-h-[38px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                    isTargetModerator
+                      ? 'bg-[#2b2d31] hover:bg-[#35373c] text-[#f0b232] border border-[#f0b232]/30'
+                      : 'bg-[#23a55a]/15 hover:bg-[#23a55a]/25 text-[#23a55a] border border-[#23a55a]/35'
+                  }`}
+                >
+                  {isTargetModerator ? (
+                    <>
+                      <ShieldOff className="size-4" />
+                      <span>{modBusy ? 'Memproses...' : 'Berhentikan Moderator'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Shield className="size-4" />
+                      <span>{modBusy ? 'Memproses...' : 'Angkat Jadi Moderator'}</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Ban / Unban */}
+                <div className="border-t border-white/[0.06] pt-2.5 space-y-2">
+                  {banFeedback && (
+                    <div className="text-xs px-2.5 py-1.5 rounded-lg bg-[#2b2d31] text-[#dbdee1]">
+                      {banFeedback}
+                    </div>
+                  )}
+                  {!isTargetBanned && (
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={banReason}
+                      onChange={(e) => setBanReason(e.target.value)}
+                      placeholder="Alasan banned (opsional)..."
+                      className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#da373c] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    disabled={banBusy}
+                    onClick={() => void handleToggleBan()}
+                    className={`w-full min-h-[40px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                      isTargetBanned
+                        ? 'bg-[#23a55a] hover:bg-[#1f904e] text-white'
+                        : 'bg-[#da373c] hover:bg-[#be2d32] text-white'
+                    }`}
+                  >
+                    {isTargetBanned ? (
+                      <>
+                        <ShieldCheck className="size-4" />
+                        <span>{banBusy ? 'Memproses...' : 'Cabut Status Banned'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Ban className="size-4" />
+                        <span>{banBusy ? 'Memblokir...' : 'Banned dari APK JST'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -215,7 +573,12 @@ export function PublicProfileModal({
 export default function ProfileEditorPanel({
   myProfile,
   isVerifiedAdmin = false,
+  isVerifiedModerator = false,
+  moderatorUids,
   bannedUids,
+  allBadges = [],
+  userBadgesMap = {},
+  mutedUsersMap = {},
   onOpenFrameStore
 }: ProfileEditorPanelProps) {
   const [displayName, setDisplayName] = useState(myProfile.displayName || myProfile.username);
@@ -224,23 +587,21 @@ export default function ProfileEditorPanel({
   const [avatarUrl, setAvatarUrl] = useState(myProfile.avatarUrl);
   const [bannerUrl, setBannerUrl] = useState(myProfile.bannerUrl);
   const [equippedFrame, setEquippedFrame] = useState<AnimatedFrameId>(myProfile.equippedFrame);
+  const [equippedTheme, setEquippedTheme] = useState<string>(
+    OWNCORD_PROFILE_THEMES.some((t) => t.id === myProfile.equippedNameplate)
+      ? myProfile.equippedNameplate
+      : myProfile.isDaoSovereign
+        ? 'oc_amber'
+        : 'oc_blurple'
+  );
 
-  // Discord Nameplate fields
   const [activityType, setActivityType] = useState<ActivityType>(myProfile.activityType || 'none');
   const [activityTitle, setActivityTitle] = useState(myProfile.activityTitle || '');
   const [activitySubtitle, setActivitySubtitle] = useState(myProfile.activitySubtitle || '');
   const [activityExtra, setActivityExtra] = useState(myProfile.activityExtra || '');
   const [roles, setRoles] = useState<string[]>(myProfile.roles || []);
-  const [newRoleColor, setNewRoleColor] = useState('#ef3abc');
+  const [newRoleColor, setNewRoleColor] = useState('#5865f2');
   const [newRoleName, setNewRoleName] = useState('');
-
-  const [equippedNameplate, setEquippedNameplate] = useState<string>(
-    myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora')
-  );
-  const [nameplateCatFilter, setNameplateCatFilter] = useState<string>('all');
-  const [nameplateSearch, setNameplateSearch] = useState<string>('');
-  const [hoveredNameplateId, setHoveredNameplateId] = useState<string | null>(null);
-  const [brokenPosterIds, setBrokenPosterIds] = useState<Set<string>>(() => new Set());
 
   const [frameSearch, setFrameSearch] = useState('');
   const [frameCatFilter, setFrameCatFilter] = useState<'all' | 'owned' | DcCategoryKey>('all');
@@ -258,7 +619,6 @@ export default function ProfileEditorPanel({
   const lastSyncedUidRef = useRef<string>(myProfile.uid);
   const lastEquippedFrameRef = useRef<AnimatedFrameId>(myProfile.equippedFrame);
 
-  // Only reset draft inputs when switching accounts; don't clobber unsaved edits on EXP/snapshot ticks
   useEffect(() => {
     if (lastSyncedUidRef.current !== myProfile.uid) {
       lastSyncedUidRef.current = myProfile.uid;
@@ -269,7 +629,13 @@ export default function ProfileEditorPanel({
       setAvatarUrl(myProfile.avatarUrl);
       setBannerUrl(myProfile.bannerUrl);
       setEquippedFrame(myProfile.equippedFrame);
-      setEquippedNameplate(myProfile.equippedNameplate || (myProfile.isDaoSovereign ? '2035' : 'aurora'));
+      setEquippedTheme(
+        OWNCORD_PROFILE_THEMES.some((t) => t.id === myProfile.equippedNameplate)
+          ? myProfile.equippedNameplate
+          : myProfile.isDaoSovereign
+            ? 'oc_amber'
+            : 'oc_blurple'
+      );
       setActivityType(myProfile.activityType || 'none');
       setActivityTitle(myProfile.activityTitle || '');
       setActivitySubtitle(myProfile.activitySubtitle || '');
@@ -289,19 +655,7 @@ export default function ProfileEditorPanel({
 
   const progress = calculateCultivationProgress(myProfile.exp, myProfile.isDaoSovereign);
   const parsedRoleTags = parseRoleTags(roles);
-
-  const filteredNameplates = useMemo(() => {
-    const q = nameplateSearch.trim().toLowerCase();
-    return DISCORD_NAMEPLATES_CATALOG.filter((item) => {
-      if (nameplateCatFilter !== 'all' && item.category !== nameplateCatFilter) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.categoryLabel.toLowerCase().includes(q) ||
-        item.id.toLowerCase().includes(q)
-      );
-    });
-  }, [nameplateCatFilter, nameplateSearch]);
+  const myAwardedBadges = resolveBadgesForUser(myProfile.uid, allBadges, userBadgesMap);
 
   const handleUploadAvatar = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -341,18 +695,17 @@ export default function ProfileEditorPanel({
     const clean = newRoleName.replace(/\|/g, '').trim().slice(0, 24);
     if (!clean) return;
     if (roles.length >= 8) {
-      setSaveError('Maksimal 8 role kustom pada Nameplate.');
+      setSaveError('Maksimal 8 role kustom pada profil.');
       return;
     }
     const isDuplicate = parseRoleTags(roles).some(
       (tag) => tag.name.toLowerCase() === clean.toLowerCase()
     );
     if (isDuplicate) {
-      setSaveError(`Role "${clean}" sudah ada di Nameplate Anda.`);
+      setSaveError(`Role "${clean}" sudah ada di profil Anda.`);
       return;
     }
-    const encoded = encodeRoleTag(newRoleColor, clean);
-    setRoles((prev) => [...prev, encoded]);
+    setRoles((prev) => [...prev, encodeRoleTag(newRoleColor, clean)]);
     setNewRoleName('');
     setSaveError(null);
   };
@@ -361,9 +714,7 @@ export default function ProfileEditorPanel({
     setRoles((prev) => {
       const encoded = `${targetColor}|${targetName}`;
       const matchIdx = prev.findIndex((entry) => entry.trim() === encoded);
-      if (matchIdx >= 0) {
-        return prev.filter((_, i) => i !== matchIdx);
-      }
+      if (matchIdx >= 0) return prev.filter((_, i) => i !== matchIdx);
       return prev.filter((entry) => !entry.endsWith(`|${targetName}`));
     });
   };
@@ -384,7 +735,7 @@ export default function ProfileEditorPanel({
           avatarUrl,
           bannerUrl,
           equippedFrame,
-          equippedNameplate,
+          equippedNameplate: equippedTheme,
           activityType,
           activityTitle,
           activitySubtitle,
@@ -394,7 +745,7 @@ export default function ProfileEditorPanel({
         isVerifiedAdmin
       );
       lastEquippedFrameRef.current = equippedFrame;
-      setSaveMessage('Nameplate & perubahan profil berhasil disimpan.');
+      setSaveMessage('Perubahan kartu profil OwnCord berhasil disimpan.');
     } catch (err: any) {
       setSaveError(formatFriendlyError(err, 'Gagal menyimpan perubahan profil.'));
     } finally {
@@ -402,23 +753,28 @@ export default function ProfileEditorPanel({
     }
   };
 
+  const inputCls =
+    'w-full min-h-[42px] px-3 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-xs sm:text-sm text-[#f2f3f5] placeholder:text-[#80848e] rounded-lg transition-colors';
+
   return (
-    <div className="space-y-6 text-gray-900">
-      {/* Live Discord Nameplate Preview + Cultivation Level Bar */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-6 text-[#f2f3f5]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Live OwnCord Profile Card Preview */}
         <div className="lg:col-span-5 space-y-4">
-          <div className="text-xs font-bold text-gray-500 uppercase tracking-wider">
-            Pratinjau Nameplate Langsung
+          <div className="text-[11px] font-bold text-[#949ba4] uppercase tracking-wider">
+            Pratinjau Kartu Profil Langsung
           </div>
           <DiscordNameplateCard
             profile={myProfile}
+            isModerator={isVerifiedModerator || Boolean(moderatorUids?.has(myProfile.uid))}
+            awardedBadges={myAwardedBadges}
             overrideDisplayName={displayName}
             overrideUsername={username || myProfile.username}
             overrideBio={bio}
             overrideAvatarUrl={avatarUrl}
             overrideBannerUrl={bannerUrl}
             overrideFrameId={equippedFrame}
-            overrideNameplateId={equippedNameplate}
+            overrideNameplateId={equippedTheme}
             overrideActivityType={activityType}
             overrideActivityTitle={activityTitle}
             overrideActivitySubtitle={activitySubtitle}
@@ -426,10 +782,11 @@ export default function ProfileEditorPanel({
             overrideRoles={roles}
           />
 
-          <div className="border border-gray-200 bg-white p-4 rounded-xl space-y-2 shadow-xs">
+          {/* Cultivation Level Bar */}
+          <div className="bg-[#1e1f22] border border-white/[0.07] p-4 rounded-xl space-y-2">
             <div className="flex items-center justify-between text-xs tabular-nums">
-              <span className="text-gray-600 font-semibold">Kemajuan Level Kultivasi</span>
-              <span className="text-gray-900 font-bold">
+              <span className="text-[#b5bac1] font-semibold">Kemajuan Level Kultivasi</span>
+              <span className="text-[#f2f3f5] font-bold">
                 {myProfile.isDaoSovereign
                   ? 'MAX (99999)'
                   : progress.expNeededForNextLevel > 0
@@ -437,58 +794,63 @@ export default function ProfileEditorPanel({
                     : 'Level 100 Maksimal'}
               </span>
             </div>
-            <div className="w-full h-2.5 bg-gray-200 rounded-full overflow-hidden">
+            <div className="w-full h-2 bg-[#111214] rounded-full overflow-hidden">
               <div
                 className="h-full transition-all duration-300 rounded-full"
                 style={{
                   width: `${progress.progressPercent}%`,
-                  backgroundColor: '#111827'
+                  backgroundColor: myProfile.isDaoSovereign ? '#f0b232' : '#5865f2'
                 }}
               />
             </div>
-            <div className="text-[11px] text-gray-500 tabular-nums">
+            <div className="text-[11px] text-[#80848e] tabular-nums">
               Total EXP: {myProfile.exp.toLocaleString('id-ID')} · Pesan:{' '}
               {myProfile.messageCount.toLocaleString('id-ID')}
             </div>
           </div>
         </div>
 
-        {/* Profile & Nameplate Editor Form */}
+        {/* Profile Editor Form */}
         <form
           onSubmit={handleSaveProfile}
-          className="lg:col-span-7 border border-gray-200 bg-white rounded-xl p-5 space-y-5 shadow-xs"
+          className="lg:col-span-7 bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 sm:p-5 space-y-5"
         >
-          <h4 className="text-sm font-bold text-gray-900 border-b border-gray-100 pb-3">
-            Ubah Nameplate, Profil, Foto, Banner &amp; Bingkai
-          </h4>
+          <div className="border-b border-white/[0.06] pb-3">
+            <h4 className="text-sm font-bold text-[#f2f3f5]">
+              Kustomisasi Profil, Tema Kartu &amp; Bingkai
+            </h4>
+            <p className="text-xs text-[#949ba4] mt-0.5">
+              Lencana pencapaian animasi diberikan langsung oleh pengelola ruang.
+            </p>
+          </div>
 
           {saveError && (
-            <div className="p-3 border border-red-200 bg-red-50 rounded-lg text-xs text-red-700">
+            <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-lg text-xs text-[#ff8b8e]">
               {saveError}
             </div>
           )}
           {saveMessage && (
-            <div className="p-3 border border-emerald-200 bg-emerald-50 rounded-lg text-xs text-emerald-700">
+            <div className="p-3 border border-[#23a55a]/40 bg-[#23a55a]/10 rounded-lg text-xs text-[#6ee7a0]">
               {saveMessage}
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-                Nama Tampilan (Display Name)
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
+                Nama Tampilan
               </label>
               <input
                 type="text"
                 maxLength={32}
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Nama tampilan di Nameplate"
-                className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-sm text-gray-900 rounded-lg"
+                placeholder="Nama tampilan Anda"
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
                 Username
               </label>
               <input
@@ -498,28 +860,28 @@ export default function ProfileEditorPanel({
                 maxLength={32}
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-sm text-gray-900 rounded-lg"
+                className={inputCls}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">
-              About Me / Bio Singkat
+            <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
+              Tentang Saya / Bio Singkat
             </label>
             <textarea
               rows={2}
               maxLength={180}
               value={bio}
               onChange={(e) => setBio(e.target.value)}
-              placeholder="Tulis status atau bio About Me Anda..."
-              className="w-full px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-sm text-gray-900 rounded-lg resize-none"
+              placeholder="Tulis status atau bio singkat..."
+              className="w-full px-3 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-xs sm:text-sm text-[#f2f3f5] placeholder:text-[#80848e] rounded-lg resize-none"
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-gray-700">Foto Profil</label>
+              <label className="block text-xs font-semibold text-[#b5bac1]">Foto Profil</label>
               <input
                 ref={avatarFileRef}
                 type="file"
@@ -531,22 +893,22 @@ export default function ProfileEditorPanel({
                 type="button"
                 disabled={processingImg !== null}
                 onClick={() => avatarFileRef.current?.click()}
-                className="w-full min-h-[44px] px-3.5 py-2 border border-gray-200 hover:bg-gray-50 bg-white text-gray-900 text-xs font-semibold flex items-center justify-center gap-2 rounded-lg cursor-pointer"
+                className="w-full min-h-[44px] px-3.5 py-2 border border-white/[0.08] bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] text-xs font-semibold flex items-center justify-center gap-2 rounded-lg cursor-pointer"
               >
-                <Camera className="size-4 text-gray-700" />
-                <span>{processingImg === 'avatar' ? 'Memproses...' : 'Pilih Foto Profil'}</span>
+                <Camera className="size-4 text-[#b5bac1]" />
+                <span>{processingImg === 'avatar' ? 'Memproses...' : 'Unggah Foto Profil'}</span>
               </button>
               <input
                 type="url"
                 value={avatarUrl.startsWith('data:') ? '' : avatarUrl}
                 onChange={(e) => setAvatarUrl(e.target.value)}
                 placeholder="Atau URL gambar https://..."
-                className="w-full min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-xs text-gray-900 rounded-lg"
+                className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-xs text-[#f2f3f5] placeholder:text-[#80848e] rounded-lg"
               />
             </div>
 
             <div className="space-y-2">
-              <label className="block text-xs font-semibold text-gray-700">Banner Cover</label>
+              <label className="block text-xs font-semibold text-[#b5bac1]">Banner Cover</label>
               <input
                 ref={bannerFileRef}
                 type="file"
@@ -558,25 +920,76 @@ export default function ProfileEditorPanel({
                 type="button"
                 disabled={processingImg !== null}
                 onClick={() => bannerFileRef.current?.click()}
-                className="w-full min-h-[44px] px-3.5 py-2 border border-gray-200 hover:bg-gray-50 bg-white text-gray-900 text-xs font-semibold flex items-center justify-center gap-2 rounded-lg cursor-pointer"
+                className="w-full min-h-[44px] px-3.5 py-2 border border-white/[0.08] bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] text-xs font-semibold flex items-center justify-center gap-2 rounded-lg cursor-pointer"
               >
-                <ImageIcon className="size-4 text-gray-700" />
-                <span>{processingImg === 'banner' ? 'Memproses...' : 'Pilih Banner Profil'}</span>
+                <ImageIcon className="size-4 text-[#b5bac1]" />
+                <span>{processingImg === 'banner' ? 'Memproses...' : 'Unggah Banner Cover'}</span>
               </button>
-              <input
-                type="url"
-                value={bannerUrl.startsWith('data:') ? '' : bannerUrl}
-                onChange={(e) => setBannerUrl(e.target.value)}
-                placeholder="Atau URL banner https://..."
-                className="w-full min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white outline-none text-xs text-gray-900 rounded-lg"
-              />
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={bannerUrl.startsWith('data:') ? '' : bannerUrl}
+                  onChange={(e) => setBannerUrl(e.target.value)}
+                  placeholder="Atau URL banner https://..."
+                  className="flex-1 min-w-0 min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] outline-none text-xs text-[#f2f3f5] placeholder:text-[#80848e] rounded-lg"
+                />
+                {bannerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setBannerUrl('')}
+                    title="Hapus banner gambar"
+                    className="min-h-[38px] px-2.5 bg-[#2b2d31] hover:bg-[#35373c] text-[#b5bac1] hover:text-white rounded-lg text-xs cursor-pointer"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Discord Nameplate Activity Section */}
-          <div className="border-t border-gray-100 pt-4 space-y-3">
-            <label className="block text-xs font-semibold text-gray-700">
-              Aktivitas Nameplate (Discord Activity)
+          {/* OwnCord Banner Accent Themes (Replaces old broken nameplate catalog) */}
+          <div className="border-t border-white/[0.06] pt-4 space-y-2.5">
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-[#b5bac1]">
+              <Palette className="size-3.5 text-[#5865f2]" />
+              <span>Tema Kartu Profil OwnCord</span>
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {OWNCORD_PROFILE_THEMES.map((t) => {
+                const selected = equippedTheme === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setEquippedTheme(t.id)}
+                    className={`rounded-xl overflow-hidden border text-left cursor-pointer transition-all ${
+                      selected
+                        ? 'border-[#5865f2] ring-1 ring-[#5865f2]'
+                        : 'border-white/[0.08] hover:border-white/25'
+                    }`}
+                  >
+                    <div
+                      className="h-9 w-full relative"
+                      style={{ background: t.bannerGradient }}
+                    >
+                      {selected && (
+                        <span className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center">
+                          <Check className="size-2.5" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="px-2 py-1.5 bg-[#111214] text-[11px] font-semibold text-[#dbdee1] truncate">
+                      {t.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Activity Section */}
+          <div className="border-t border-white/[0.06] pt-4 space-y-3">
+            <label className="block text-xs font-semibold text-[#b5bac1]">
+              Status Aktivitas
             </label>
             <div className="grid grid-cols-3 gap-2">
               {(
@@ -590,10 +1003,10 @@ export default function ProfileEditorPanel({
                   key={opt.key}
                   type="button"
                   onClick={() => setActivityType(opt.key)}
-                  className={`min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer ${
+                  className={`min-h-[40px] px-2.5 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
                     activityType === opt.key
-                      ? 'bg-gray-900 border-gray-900 text-white'
-                      : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                      ? 'bg-[#5865f2] border-[#5865f2] text-white'
+                      : 'bg-[#2b2d31] border-white/[0.06] text-[#b5bac1] hover:text-white'
                   }`}
                 >
                   {opt.label}
@@ -602,39 +1015,39 @@ export default function ProfileEditorPanel({
             </div>
 
             {activityType !== 'none' && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   type="text"
                   maxLength={64}
                   value={activityTitle}
                   onChange={(e) => setActivityTitle(e.target.value)}
                   placeholder={activityType === 'listen' ? 'Judul Lagu' : 'Nama Game'}
-                  className="w-full min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-lg text-xs text-gray-900 outline-none"
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
                 />
                 <input
                   type="text"
                   maxLength={64}
                   value={activitySubtitle}
                   onChange={(e) => setActivitySubtitle(e.target.value)}
-                  placeholder={activityType === 'listen' ? 'by Artis' : 'Detail / Mode'}
-                  className="w-full min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-lg text-xs text-gray-900 outline-none"
+                  placeholder={activityType === 'listen' ? 'Artis' : 'Mode / Detail'}
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
                 />
                 <input
                   type="text"
                   maxLength={64}
                   value={activityExtra}
                   onChange={(e) => setActivityExtra(e.target.value)}
-                  placeholder={activityType === 'listen' ? 'Nama Album' : 'Status Tambahan'}
-                  className="w-full min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-lg text-xs text-gray-900 outline-none"
+                  placeholder={activityType === 'listen' ? 'Album' : 'Catatan'}
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
                 />
               </div>
             )}
           </div>
 
-          {/* Discord Nameplate Custom Colored Roles */}
-          <div className="border-t border-gray-100 pt-4 space-y-2.5">
-            <label className="block text-xs font-semibold text-gray-700">
-              Role Kustom Nameplate (maks. 8)
+          {/* Custom Colored Roles */}
+          <div className="border-t border-white/[0.06] pt-4 space-y-2.5">
+            <label className="block text-xs font-semibold text-[#b5bac1]">
+              Role Kustom Profil (maks. 8)
             </label>
             <div className="flex items-center gap-2">
               <input
@@ -642,20 +1055,20 @@ export default function ProfileEditorPanel({
                 value={newRoleColor}
                 onChange={(e) => setNewRoleColor(e.target.value)}
                 aria-label="Warna Role"
-                className="w-10 h-10 p-1 bg-white border border-gray-200 rounded-lg cursor-pointer shrink-0"
+                className="w-10 h-10 p-1 bg-[#111214] border border-white/[0.1] rounded-lg cursor-pointer shrink-0"
               />
               <input
                 type="text"
                 maxLength={24}
                 value={newRoleName}
                 onChange={(e) => setNewRoleName(e.target.value)}
-                placeholder="Nama role (mis. Developer, Trader)"
-                className="flex-1 min-h-[40px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-lg text-xs text-gray-900 outline-none"
+                placeholder="Nama role (mis. Developer, Analis)"
+                className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
               />
               <button
                 type="button"
                 onClick={handleAddRoleTag}
-                className="min-h-[40px] px-3 py-1.5 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer shrink-0"
+                className="min-h-[40px] px-3 py-1.5 bg-[#2b2d31] hover:bg-[#35373c] text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <Plus className="size-3.5" />
                 <span>Tambah</span>
@@ -666,17 +1079,17 @@ export default function ProfileEditorPanel({
                 {parsedRoleTags.map((tag, idx) => (
                   <span
                     key={`${tag.name}-${idx}`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#222328] text-white text-xs rounded-md"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#111214] border border-white/[0.08] text-[#dbdee1] text-xs rounded-md"
                   >
                     <span
-                      className="w-3 h-3 rounded-full shrink-0"
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
                       style={{ backgroundColor: tag.color }}
                     />
                     <span>{tag.name}</span>
                     <button
                       type="button"
                       onClick={() => handleRemoveRoleTag(tag.name, tag.color)}
-                      className="text-gray-400 hover:text-white cursor-pointer ml-0.5"
+                      className="text-[#80848e] hover:text-white cursor-pointer ml-0.5"
                       aria-label={`Hapus role ${tag.name}`}
                     >
                       <X className="size-3" />
@@ -687,190 +1100,35 @@ export default function ProfileEditorPanel({
             )}
           </div>
 
-          {/* Official Discord Shop Nameplates Section (236 Animasi WebM) */}
-          <div className="border-t border-gray-100 pt-4 space-y-3">
+          {/* 65 Animated APNG Avatar Frame Selector */}
+          <div className="border-t border-white/[0.06] pt-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <label className="block text-xs font-semibold text-gray-700">
-                  Nameplate Discord Shop (236 Animasi WebM)
-                </label>
-                <p className="text-[11px] text-gray-500">
-                  Pilih banner nameplate animasi resmi untuk menghiasi nama tampilan profil Anda.
-                </p>
-              </div>
-              <input
-                type="text"
-                value={nameplateSearch}
-                onChange={(e) => setNameplateSearch(e.target.value)}
-                placeholder="Cari nama nameplate..."
-                className="w-full sm:w-48 min-h-[34px] px-3 py-1 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-lg text-xs text-gray-900 outline-none"
-              />
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              {DISCORD_NAMEPLATE_CATEGORIES.map((cat) => (
-                <button
-                  key={cat.key}
-                  type="button"
-                  onClick={() => setNameplateCatFilter(cat.key)}
-                  className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
-                    nameplateCatFilter === cat.key
-                      ? 'bg-gray-900 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
-              <button
-                type="button"
-                onClick={() => setEquippedNameplate('none')}
-                className={`min-h-[56px] p-3 border text-left rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
-                  equippedNameplate === 'none'
-                    ? 'border-gray-900 bg-gray-100 text-gray-900'
-                    : 'border-gray-200 bg-white text-gray-700'
-                }`}
-              >
-                <span className="text-xs font-semibold">Tanpa Nameplate (Standar)</span>
-                {equippedNameplate === 'none' && <Check className="size-4 text-gray-900" />}
-              </button>
-
-              {filteredNameplates.map((np) => {
-                const selected = equippedNameplate === np.id;
-                const isHovered = hoveredNameplateId === np.id;
-                const shouldPlayVideo = selected || isHovered;
-
-                return (
-                  <button
-                    key={np.id}
-                    type="button"
-                    onClick={() => setEquippedNameplate(np.id)}
-                    onMouseEnter={() => setHoveredNameplateId(np.id)}
-                    onMouseLeave={() => setHoveredNameplateId(null)}
-                    className={`relative min-h-[64px] rounded-xl overflow-hidden border p-2.5 text-left cursor-pointer transition-all flex items-center justify-between gap-2 ${
-                      selected
-                        ? 'border-gray-900 ring-2 ring-gray-900 shadow-md'
-                        : 'border-gray-200 hover:border-gray-400 bg-gray-900'
-                    }`}
-                  >
-                    <div
-                      className="absolute inset-0 bg-[#16171a] overflow-hidden pointer-events-none"
-                      style={{ background: getNameplateFallbackGradient(np.id, np.category) }}
-                    >
-                      {/* Static poster image when available; cleanly hidden on missing file */}
-                      {np.posterUrl && !brokenPosterIds.has(np.id) && (
-                        <img
-                          src={np.posterUrl}
-                          alt=""
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenPosterIds((prev) => {
-                              if (prev.has(np.id)) return prev;
-                              const next = new Set(prev);
-                              next.add(np.id);
-                              return next;
-                            })
-                          }
-                          className="absolute inset-0 w-full h-full object-cover"
-                        />
-                      )}
-
-                      {/* Smooth looping video when hovered or selected */}
-                      {shouldPlayVideo && !brokenPosterIds.has(np.id) && (
-                        <video
-                          key={np.assetUrl}
-                          src={np.assetUrl}
-                          poster={np.posterUrl}
-                          autoPlay
-                          loop
-                          muted
-                          playsInline
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                          className="absolute inset-0 w-full h-full object-cover opacity-90"
-                        />
-                      )}
-
-                      <div className="absolute inset-0 bg-gradient-to-r from-black/75 via-black/45 to-transparent pointer-events-none" />
-                    </div>
-
-                    <div className="relative z-10 min-w-0 pr-2">
-                      <div className="text-xs font-extrabold text-white truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]">
-                        {np.name}
-                      </div>
-                      <div className="text-[10px] text-gray-200 truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]">
-                        {np.categoryLabel}
-                      </div>
-                    </div>
-
-                    <div className="relative z-10 shrink-0">
-                      {selected ? (
-                        <span className="px-2 py-0.5 rounded-md bg-white text-gray-900 text-[10px] font-bold shadow-xs">
-                          Dipilih
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-md bg-black/60 text-white border border-white/20 text-[10px] font-medium">
-                          Pilih
-                        </span>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Frame Selector */}
-          <div className="border-t border-gray-100 pt-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <label className="block text-xs font-semibold text-gray-700">
-                Bingkai Profil ({PROFILE_FRAMES_CATALOG.length - 1} Koleksi Animasi)
+              <label className="block text-xs font-semibold text-[#b5bac1]">
+                Bingkai Profil ({PROFILE_FRAMES_CATALOG.length - 1} Animasi APNG)
               </label>
               <input
                 type="text"
                 value={frameSearch}
                 onChange={(e) => setFrameSearch(e.target.value)}
                 placeholder="Cari bingkai..."
-                className="w-full sm:w-48 min-h-[34px] px-3 py-1 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-lg text-xs text-gray-900 outline-none"
+                className="w-full sm:w-44 min-h-[34px] px-3 py-1 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
               />
             </div>
 
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setFrameCatFilter('all')}
-                className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
-                  frameCatFilter === 'all'
-                    ? 'bg-gray-900 text-white'
-                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                }`}
-              >
-                Semua
-              </button>
-              <button
-                type="button"
-                onClick={() => setFrameCatFilter('owned')}
-                className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
-                  frameCatFilter === 'owned'
-                    ? 'bg-gray-900 text-white'
-                    : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
-                }`}
-              >
-                Dimiliki
-              </button>
-              {DC_FRAME_CATEGORIES.map((cat) => (
+              {[
+                { key: 'all' as const, label: 'Semua' },
+                { key: 'owned' as const, label: 'Dimiliki' },
+                ...DC_FRAME_CATEGORIES.map((c) => ({ key: c.key, label: c.label }))
+              ].map((cat) => (
                 <button
                   key={cat.key}
                   type="button"
                   onClick={() => setFrameCatFilter(cat.key)}
-                  className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     frameCatFilter === cat.key
-                      ? 'bg-gray-900 text-white'
-                      : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                      ? 'bg-[#5865f2] text-white'
+                      : 'bg-[#2b2d31] text-[#b5bac1] hover:text-white'
                   }`}
                 >
                   {cat.label}
@@ -878,24 +1136,23 @@ export default function ProfileEditorPanel({
               ))}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[360px] overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[320px] overflow-y-auto oc-scrollbar pr-1">
               <button
                 type="button"
                 onClick={() => setEquippedFrame('none')}
-                className={`min-h-[56px] p-3 border text-left rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
+                className={`min-h-[54px] p-3 border text-left rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
                   equippedFrame === 'none'
-                    ? 'border-gray-900 bg-gray-100 text-gray-900'
-                    : 'border-gray-200 bg-white text-gray-700'
+                    ? 'border-[#5865f2] bg-[#5865f2]/15 text-white'
+                    : 'border-white/[0.06] bg-[#111214] text-[#b5bac1] hover:border-white/20'
                 }`}
               >
                 <span className="text-xs font-semibold">Tanpa Bingkai</span>
-                {equippedFrame === 'none' && <Check className="size-4 text-gray-900" />}
+                {equippedFrame === 'none' && <Check className="size-4 text-[#5865f2]" />}
               </button>
 
               {PROFILE_FRAMES_CATALOG.filter((frame) => {
                 if (frame.exclusiveOwner && !myProfile.isDaoSovereign) return false;
-                const unlocked =
-                  isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+                const unlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
                 if (frameCatFilter === 'owned' && !unlocked) return false;
                 if (
                   frameCatFilter !== 'all' &&
@@ -913,22 +1170,20 @@ export default function ProfileEditorPanel({
                 }
                 return true;
               }).map((frame) => {
-                const unlocked =
-                  isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+                const unlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
                 const selected = equippedFrame === frame.id;
 
                 return (
                   <div
                     key={frame.id}
-                    className={`p-3 border rounded-xl flex items-center justify-between gap-2 ${
-                      selected ? 'border-gray-900 bg-gray-50' : 'border-gray-200 bg-white'
+                    className={`p-2.5 border rounded-xl flex items-center justify-between gap-2 ${
+                      selected
+                        ? 'border-[#5865f2] bg-[#5865f2]/15'
+                        : 'border-white/[0.06] bg-[#111214]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className="p-1.5 rounded-full border border-[#383a40] shrink-0"
-                        style={{ background: 'radial-gradient(circle, #383a40 0%, #222328 100%)' }}
-                      >
+                      <div className="p-1 rounded-full bg-[#2b2d31] shrink-0">
                         <LuxuryAvatarFrame
                           avatarUrl={avatarUrl}
                           username={username || myProfile.username}
@@ -938,10 +1193,10 @@ export default function ProfileEditorPanel({
                         />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-gray-900 truncate">
+                        <div className="text-xs font-semibold text-[#f2f3f5] truncate">
                           {frame.name}
                         </div>
-                        <div className="text-[11px] text-gray-500 truncate">
+                        <div className="text-[11px] text-[#80848e] truncate">
                           {unlocked ? 'Terbuka' : 'Rp 15.000'}
                         </div>
                       </div>
@@ -951,7 +1206,11 @@ export default function ProfileEditorPanel({
                       <button
                         type="button"
                         onClick={() => setEquippedFrame(frame.id)}
-                        className="min-h-[36px] px-2.5 py-1 border border-gray-300 hover:bg-gray-100 text-xs font-semibold text-gray-900 rounded-lg cursor-pointer shrink-0"
+                        className={`min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg cursor-pointer shrink-0 ${
+                          selected
+                            ? 'bg-[#5865f2] text-white'
+                            : 'bg-[#2b2d31] hover:bg-[#35373c] text-[#dbdee1]'
+                        }`}
                       >
                         {selected ? 'Dipilih' : 'Pilih'}
                       </button>
@@ -959,7 +1218,7 @@ export default function ProfileEditorPanel({
                       <button
                         type="button"
                         onClick={() => onOpenFrameStore(frame.id as PaidFrameId)}
-                        className="min-h-[36px] px-2.5 py-1 bg-gray-900 hover:bg-gray-800 text-xs font-semibold text-white rounded-lg flex items-center gap-1 cursor-pointer shrink-0"
+                        className="min-h-[34px] px-2.5 py-1 bg-[#5865f2] hover:bg-[#4752c4] text-xs font-semibold text-white rounded-lg flex items-center gap-1 cursor-pointer shrink-0"
                       >
                         <QrCode className="size-3" />
                         <span>Beli</span>
@@ -974,35 +1233,36 @@ export default function ProfileEditorPanel({
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] px-5 py-3 bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-lg flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-[46px] px-5 py-3 bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <Save className="size-4" />
-            <span>{saving ? 'Menyimpan Perubahan...' : 'Simpan Nameplate & Profil'}</span>
+            <span>{saving ? 'Menyimpan Perubahan...' : 'Simpan Profil'}</span>
           </button>
         </form>
       </div>
 
       {/* Leaderboard & Realm Reference */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 border border-gray-200 bg-white rounded-xl p-4 space-y-3 shadow-xs">
-          <div className="flex items-center gap-2 border-b border-gray-100 pb-2.5">
-            <Trophy className="size-4 text-amber-500" />
-            <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-3">
+          <div className="flex items-center gap-2 border-b border-white/[0.06] pb-2.5">
+            <Trophy className="size-4 text-[#f0b232]" />
+            <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider">
               Peringkat Kultivator Teratas
             </h4>
           </div>
-          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+          <div className="space-y-1.5 max-h-72 overflow-y-auto oc-scrollbar pr-1">
             {leaderboard.map((row, idx) => {
               const p = calculateCultivationProgress(row.exp, row.isDaoSovereign);
+              const isRowMod = Boolean(moderatorUids?.has(row.uid)) && !row.isDaoSovereign;
               return (
                 <button
                   key={row.uid}
                   type="button"
                   onClick={() => setInspectProfile(row)}
-                  className="w-full p-2.5 border border-gray-200 hover:bg-gray-50 bg-white rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+                  className="w-full p-2.5 hover:bg-[#2b2d31] bg-[#111214]/60 border border-white/[0.04] rounded-xl flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-xs font-semibold text-gray-500 w-5 tabular-nums">
+                    <span className="text-xs font-bold text-[#80848e] w-6 tabular-nums shrink-0">
                       #{idx + 1}
                     </span>
                     <LuxuryAvatarFrame
@@ -1013,17 +1273,22 @@ export default function ProfileEditorPanel({
                       isDaoSovereign={row.isDaoSovereign}
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-gray-900 truncate flex items-center gap-1">
-                        <span>{row.displayName || row.username}</span>
-                        {row.isDaoSovereign && <Crown className="size-3 text-amber-500 shrink-0" />}
+                      <div className="text-xs font-semibold text-[#f2f3f5] truncate flex items-center gap-1.5">
+                        <span className="truncate">{row.displayName || row.username}</span>
+                        {row.isDaoSovereign && (
+                          <AchievementBadgeSvg badge={SYSTEM_OWNER_BADGE} variant="compact" />
+                        )}
+                        {isRowMod && (
+                          <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
+                        )}
                       </div>
-                      <div className="text-[11px] text-gray-600 truncate">
+                      <div className="text-[11px] text-[#949ba4] truncate">
                         Lv. {p.level} · {p.realmName}
                       </div>
                     </div>
                   </div>
-                  <span className="text-[11px] font-medium text-gray-600 tabular-nums shrink-0">
-                    {row.isDaoSovereign ? '∞ EXP' : `${row.exp} EXP`}
+                  <span className="text-[11px] font-semibold text-[#b5bac1] tabular-nums shrink-0">
+                    {row.isDaoSovereign ? '∞ EXP' : `${row.exp.toLocaleString('id-ID')} EXP`}
                   </span>
                 </button>
               );
@@ -1031,23 +1296,23 @@ export default function ProfileEditorPanel({
           </div>
         </div>
 
-        <div className="lg:col-span-5 border border-gray-200 bg-white rounded-xl p-4 space-y-2.5 shadow-xs">
-          <h4 className="text-xs font-bold text-gray-900 uppercase tracking-wide border-b border-gray-100 pb-2">
+        <div className="lg:col-span-5 bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-2.5">
+          <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider border-b border-white/[0.06] pb-2">
             Tingkatan Alam Kultivasi
           </h4>
-          <div className="space-y-1.5 text-xs">
+          <div className="space-y-1 text-xs">
             {CULTIVATION_REALMS_OVERVIEW.map((r) => (
               <div
                 key={r.range}
-                className="flex items-center justify-between gap-2 py-1 border-b border-gray-100 last:border-none"
+                className="flex items-center justify-between gap-2 py-1.5 border-b border-white/[0.04] last:border-none"
               >
-                <span className="font-semibold text-gray-900">{r.name}</span>
-                <span className="text-gray-500 shrink-0 tabular-nums">{r.range}</span>
+                <span className="font-semibold text-[#dbdee1]">{r.name}</span>
+                <span className="text-[#80848e] shrink-0 tabular-nums">{r.range}</span>
               </div>
             ))}
           </div>
-          <p className="text-[11px] text-gray-500 pt-1">
-            Setiap pesan di Room Publik atau Grup memberikan +25 EXP. Kebutuhan EXP meningkat eksponensial di level lebih tinggi.
+          <p className="text-[11px] text-[#80848e] pt-1 leading-relaxed">
+            Setiap pesan di Room Publik atau Grup memberikan +25 EXP (tidak aktif saat terkena mute).
           </p>
         </div>
       </div>
@@ -1056,7 +1321,15 @@ export default function ProfileEditorPanel({
         profile={inspectProfile}
         onClose={() => setInspectProfile(null)}
         viewerIsDaoAdmin={isVerifiedAdmin}
-        adminUid={myProfile.uid}
+        viewerIsModerator={isVerifiedModerator}
+        actorUid={myProfile.uid}
+        actorName={myProfile.displayName || myProfile.username}
+        isTargetModerator={Boolean(inspectProfile && moderatorUids?.has(inspectProfile.uid))}
+        targetBadges={
+          inspectProfile ? resolveBadgesForUser(inspectProfile.uid, allBadges, userBadgesMap) : []
+        }
+        allBadges={allBadges}
+        activeMute={inspectProfile ? mutedUsersMap[inspectProfile.uid] || null : null}
         bannedUids={bannedUids}
       />
     </div>

@@ -1,33 +1,37 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   ArrowLeft,
   Ban,
   Check,
+  Clock,
   Copy,
   Crown,
   Globe,
   Hash,
+  Image as ImageIcon,
   ImagePlus,
   KeyRound,
   Lock,
   LogIn,
   LogOut,
   MessageCircle,
+  Palette,
   PhoneCall,
   Plus,
   Reply,
   Search,
   Send,
+  Shield,
   ShieldAlert,
   Smile,
   Sparkles,
   Store,
   Trash2,
-  Trophy,
   UserCircle2,
   Users,
   Volume2,
+  VolumeX,
   X
 } from 'lucide-react';
 import {
@@ -39,6 +43,8 @@ import {
   BannedUserRecord,
   ChatGroupRecord,
   ChatMessageRecord,
+  ModeratorRecord,
+  MutedUserRecord,
   PublicProfile,
   checkIsGroupMember,
   compressImageFileToDataUrl,
@@ -49,15 +55,22 @@ import {
   fetchAccessibleGroups,
   fetchPublicProfile,
   formatFriendlyError,
+  formatRemainingMute,
+  isMuteActive,
   isVerifiedOwnerDaoUser,
   joinGroupRoom,
   sanitizeSafeMediaUrl,
   sendChatMessageWithExp,
+  subscribeAchievementBadges,
   subscribeAllBannedUsersAdmin,
+  subscribeAllMutedUsers,
+  subscribeAllUserBadges,
   subscribeGroupMessages,
   subscribeGroupMetadata,
+  subscribeModerators,
   subscribeMyAdminStatus,
   subscribeMyBanStatus,
+  subscribeMyMuteStatus,
   subscribeMyProfile,
   subscribePublicMessages
 } from '../services/communityService';
@@ -68,13 +81,20 @@ import {
   calculateCultivationProgress,
   getRealmForLevel
 } from '../shared/cultivationSystem';
+import {
+  AchievementBadgeRecord,
+  SYSTEM_MODERATOR_BADGE,
+  SYSTEM_OWNER_BADGE
+} from '../shared/achievementBadges';
 import { JST_CHAT_STICKERS, getStickerById } from '../shared/chatStickers';
 import LuxuryAvatarFrame from './community/LuxuryAvatarFrame';
+import AchievementBadgeSvg from './community/AchievementBadgeSvg';
 import WebRtcCallRoom from './community/WebRtcCallRoom';
 import ProfileEditorPanel, { PublicProfileModal } from './community/ProfileEditorPanel';
 import FrameStoreQrisPanel from './community/FrameStoreQrisPanel';
 import MarketplacePanel from './community/MarketplacePanel';
 import AdminBanPanel from './community/AdminBanPanel';
+import ModeratorPanel from './community/ModeratorPanel';
 
 interface CommunityHubProps {
   onClose?: () => void;
@@ -87,7 +107,103 @@ type StageView =
   | 'profile'
   | 'store'
   | 'marketplace'
+  | 'mod_desk'
   | 'moderation';
+
+type RightDrawerMode = null | 'members' | 'media';
+
+type OwnCordThemeId = 'obsidian' | 'amoled' | 'blurple' | 'crimson';
+
+interface OwnCordThemeClasses {
+  id: OwnCordThemeId;
+  label: string;
+  rail: string;
+  sidebar: string;
+  stage: string;
+  header: string;
+  input: string;
+  surface: string;
+  accentBg: string;
+  accentHover: string;
+  accentText: string;
+  activeNav: string;
+}
+
+const OWNCORD_THEME_ORDER: OwnCordThemeId[] = ['obsidian', 'amoled', 'blurple', 'crimson'];
+
+const OWNCORD_THEMES: Record<OwnCordThemeId, OwnCordThemeClasses> = {
+  obsidian: {
+    id: 'obsidian',
+    label: 'Obsidian',
+    rail: 'bg-[#1e1f22]',
+    sidebar: 'bg-[#2b2d31]',
+    stage: 'bg-[#313338]',
+    header: 'bg-[#313338]/95',
+    input: 'bg-[#383a40]',
+    surface: 'bg-[#232428]',
+    accentBg: 'bg-[#5865f2]',
+    accentHover: 'hover:bg-[#4752c4]',
+    accentText: 'text-[#8ea1ff]',
+    activeNav: 'bg-[#404249] text-white'
+  },
+  amoled: {
+    id: 'amoled',
+    label: 'AMOLED',
+    rail: 'bg-[#050506]',
+    sidebar: 'bg-[#0b0b0e]',
+    stage: 'bg-[#000000]',
+    header: 'bg-[#070709]/95',
+    input: 'bg-[#16171c]',
+    surface: 'bg-[#101115]',
+    accentBg: 'bg-[#5865f2]',
+    accentHover: 'hover:bg-[#4752c4]',
+    accentText: 'text-[#8ea1ff]',
+    activeNav: 'bg-[#1d1f26] text-white'
+  },
+  blurple: {
+    id: 'blurple',
+    label: 'Blurple',
+    rail: 'bg-[#0e101b]',
+    sidebar: 'bg-[#151828]',
+    stage: 'bg-[#1a1d30]',
+    header: 'bg-[#1a1d30]/95',
+    input: 'bg-[#242842]',
+    surface: 'bg-[#111422]',
+    accentBg: 'bg-[#6366f1]',
+    accentHover: 'hover:bg-[#4f46e5]',
+    accentText: 'text-indigo-300',
+    activeNav: 'bg-[#282d4a] text-white'
+  },
+  crimson: {
+    id: 'crimson',
+    label: 'Crimson',
+    rail: 'bg-[#0f0b0d]',
+    sidebar: 'bg-[#171114]',
+    stage: 'bg-[#1d1519]',
+    header: 'bg-[#1d1519]/95',
+    input: 'bg-[#281d22]',
+    surface: 'bg-[#130e10]',
+    accentBg: 'bg-rose-600',
+    accentHover: 'hover:bg-rose-500',
+    accentText: 'text-rose-300',
+    activeNav: 'bg-[#312229] text-white'
+  }
+};
+
+const THEME_STORAGE_KEY = 'jst_owncord_theme';
+const GROUP_COLLAPSE_WINDOW_MS = 5 * 60 * 1000;
+
+function readSavedTheme(): OwnCordThemeId {
+  try {
+    const raw = window.localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw && raw in OWNCORD_THEMES) {
+      return raw as OwnCordThemeId;
+    }
+  } catch {
+    // ignore storage failures
+  }
+  return 'obsidian';
+}
 
 function formatMessageTime(ms: number): string {
   try {
@@ -100,6 +216,87 @@ function formatMessageTime(ms: number): string {
   }
 }
 
+function formatDayLabel(ms: number): string {
+  try {
+    const d = new Date(ms);
+    const now = new Date();
+    if (d.toDateString() === now.toDateString()) return 'Hari ini';
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) return 'Kemarin';
+    return d.toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric'
+    });
+  } catch {
+    return '';
+  }
+}
+
+function StickerCard({
+  badge,
+  caption,
+  bgFrom,
+  bgTo,
+  accent,
+  compact = false
+}: {
+  badge: string;
+  caption: string;
+  bgFrom: string;
+  bgTo: string;
+  accent: string;
+  compact?: boolean;
+}) {
+  const gradId = useId();
+  return (
+    <div
+      className={`relative overflow-hidden border border-white/10 select-none ${
+        compact ? 'rounded-xl h-20 w-full' : 'rounded-2xl w-32 h-24 shadow-md'
+      }`}
+    >
+      <svg
+        viewBox="0 0 160 120"
+        preserveAspectRatio="none"
+        className="absolute inset-0 w-full h-full"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={bgFrom} />
+            <stop offset="100%" stopColor={bgTo} />
+          </linearGradient>
+        </defs>
+        <rect width="160" height="120" fill={`url(#${gradId})`} />
+        <rect
+          x="1"
+          y="1"
+          width="158"
+          height="118"
+          rx="14"
+          fill="none"
+          stroke={accent}
+          strokeOpacity="0.28"
+          strokeWidth="2"
+        />
+      </svg>
+      <div className="relative z-10 h-full w-full flex flex-col items-center justify-center px-2">
+        <span className={compact ? 'text-2xl leading-none' : 'text-4xl leading-none'}>
+          {badge}
+        </span>
+        <span
+          className={`mt-1.5 font-extrabold tracking-wide uppercase truncate max-w-full ${
+            compact ? 'text-[10px] text-zinc-900' : 'text-[11px] text-zinc-900'
+          }`}
+        >
+          {caption}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [enteringLoading, setEnteringLoading] = useState(true);
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -107,12 +304,25 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [authActionBusy, setAuthActionBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const [themeId, setThemeId] = useState<OwnCordThemeId>(() => readSavedTheme());
+  const theme = OWNCORD_THEMES[themeId];
+
   const [myProfile, setMyProfile] = useState<PublicProfile | null>(null);
   const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
   const [myBan, setMyBan] = useState<BannedUserRecord | null>(null);
   const [bannedUsers, setBannedUsers] = useState<BannedUserRecord[]>([]);
+
+  // Moderators, Timed Mutes, Custom SVG Achievement Badges
+  const [moderators, setModerators] = useState<ModeratorRecord[]>([]);
+  const [myMute, setMyMute] = useState<MutedUserRecord | null>(null);
+  const [allMutedUsers, setAllMutedUsers] = useState<MutedUserRecord[]>([]);
+  const [achievementBadges, setAchievementBadges] = useState<AchievementBadgeRecord[]>([]);
+  const [userBadgesMap, setUserBadgesMap] = useState<Record<string, string[]>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
   const [stageView, setStageView] = useState<StageView>('public_chat');
   const [mobilePane, setMobilePane] = useState<'list' | 'stage'>('stage');
+  const [rightDrawer, setRightDrawer] = useState<RightDrawerMode>(null);
   const [preselectedFrameId, setPreselectedFrameId] = useState<PaidFrameId | null>(null);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
 
@@ -161,11 +371,22 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const expToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Dedicated opening loading screen when entering Room Chat
+  const cycleTheme = () => {
+    const idx = OWNCORD_THEME_ORDER.indexOf(themeId);
+    const next = OWNCORD_THEME_ORDER[(idx + 1) % OWNCORD_THEME_ORDER.length];
+    setThemeId(next);
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Dedicated opening loading screen
   useEffect(() => {
     const timer = setTimeout(() => {
       setEnteringLoading(false);
-    }, 850);
+    }, 650);
     return () => clearTimeout(timer);
   }, []);
 
@@ -177,11 +398,12 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     };
   }, []);
 
-  // Auth listener + real-time ban & verified admin listeners
+  // Auth listener + real-time ban, mute & strictly owner-only admin listener
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubBan: (() => void) | null = null;
     let unsubAdmin: (() => void) | null = null;
+    let unsubMyMute: (() => void) | null = null;
 
     const unsubAuth = onAuthStateChanged(auth, async (user) => {
       if (unsubProfile) {
@@ -196,11 +418,16 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         unsubAdmin();
         unsubAdmin = null;
       }
+      if (unsubMyMute) {
+        unsubMyMute();
+        unsubMyMute = null;
+      }
 
       setAuthUser(user);
       if (!user) {
         setMyProfile(null);
         setMyBan(null);
+        setMyMute(null);
         setIsVerifiedAdmin(false);
         setAuthLoading(false);
         return;
@@ -214,8 +441,13 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
           setMyBan(ban);
         });
+        unsubMyMute = subscribeMyMuteStatus(user.uid, (mute) => {
+          setMyMute(mute);
+          setNowMs(Date.now());
+        });
       } else {
         setMyBan(null);
+        setMyMute(null);
       }
 
       setAuthLoading(true);
@@ -231,7 +463,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             setProfileCache((prev) => ({ ...prev, [live.uid]: live }));
           }
         });
-      } catch (err: any) {
+      } catch (err: unknown) {
         setAuthError(formatFriendlyError(err, 'Gagal menyiapkan profil Room Chat.'));
       } finally {
         setAuthLoading(false);
@@ -243,10 +475,62 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       if (unsubProfile) unsubProfile();
       if (unsubBan) unsubBan();
       if (unsubAdmin) unsubAdmin();
+      if (unsubMyMute) unsubMyMute();
     };
   }, []);
 
-  // Admin banned-users directory subscription (strictly gated on verified Firestore admin)
+  const isCurrentlyBanned = Boolean(myBan && !isVerifiedAdmin);
+
+  // Derived moderator set & verified moderator flag (admin is above moderator)
+  const moderatorUids = useMemo(
+    () => new Set<string>(moderators.map((m) => m.uid)),
+    [moderators]
+  );
+
+  const isVerifiedModerator = Boolean(
+    !isVerifiedAdmin && myProfile && moderatorUids.has(myProfile.uid)
+  );
+  const isStaff = isVerifiedAdmin || isVerifiedModerator;
+
+  // Hard route isolation gate: non-admins can NEVER stay in 'moderation'; non-staff can NEVER stay in 'mod_desk'
+  useEffect(() => {
+    if (stageView === 'moderation' && !isVerifiedAdmin) {
+      setStageView('public_chat');
+    } else if (stageView === 'mod_desk' && !isStaff) {
+      setStageView('public_chat');
+    }
+  }, [stageView, isVerifiedAdmin, isStaff]);
+
+  // Live 1s countdown tick whenever the current user has an active timed mute
+  const isMyMuteActive = !isVerifiedAdmin && isMuteActive(myMute, nowMs);
+  useEffect(() => {
+    if (!myMute || isVerifiedAdmin) return;
+    if (!isMuteActive(myMute, Date.now())) return;
+    const interval = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [myMute, isVerifiedAdmin]);
+
+  // Public community registries: moderators & custom achievement badges (graceful empty fallback)
+  useEffect(() => {
+    if (!myProfile || isCurrentlyBanned) {
+      setModerators([]);
+      setAchievementBadges([]);
+      setUserBadgesMap({});
+      return;
+    }
+    const unsubMods = subscribeModerators(setModerators);
+    const unsubBadges = subscribeAchievementBadges(setAchievementBadges);
+    const unsubUserBadges = subscribeAllUserBadges(setUserBadgesMap);
+    return () => {
+      unsubMods();
+      unsubBadges();
+      unsubUserBadges();
+    };
+  }, [myProfile?.uid, isCurrentlyBanned]);
+
+  // Admin-ONLY banned users subscription
   useEffect(() => {
     if (!isVerifiedAdmin) {
       setBannedUsers([]);
@@ -256,7 +540,39 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     return () => unsub();
   }, [isVerifiedAdmin]);
 
-  const isCurrentlyBanned = Boolean(myBan && !isVerifiedAdmin);
+  // Staff-ONLY (Admin or Moderator) muted users directory subscription
+  useEffect(() => {
+    if (!isStaff || isCurrentlyBanned) {
+      setAllMutedUsers([]);
+      return;
+    }
+    const unsub = subscribeAllMutedUsers(setAllMutedUsers);
+    return () => unsub();
+  }, [isStaff, isCurrentlyBanned]);
+
+  const mutedUsersMap = useMemo(() => {
+    const map: Record<string, MutedUserRecord> = {};
+    for (const m of allMutedUsers) {
+      map[m.uid] = m;
+    }
+    return map;
+  }, [allMutedUsers]);
+
+  const badgesById = useMemo(
+    () => new Map<string, AchievementBadgeRecord>(achievementBadges.map((b) => [b.id, b])),
+    [achievementBadges]
+  );
+
+  const getAwardedBadgesForUid = (uid: string): AchievementBadgeRecord[] => {
+    const ids = userBadgesMap[uid];
+    if (!ids || ids.length === 0) return [];
+    const out: AchievementBadgeRecord[] = [];
+    for (const id of ids) {
+      const found = badgesById.get(id);
+      if (found) out.push(found);
+    }
+    return out;
+  };
 
   // Public messages subscription (max 50)
   useEffect(() => {
@@ -290,6 +606,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     setStagedPhotoUrl('');
     setConfirmDeleteMsgId(null);
     setShowStickerTray(false);
+    if (stageView !== 'public_chat' && stageView !== 'group_chat') {
+      setRightDrawer(null);
+    }
   }, [stageView, activeGroup?.id]);
 
   // Active group metadata & 50-message stream
@@ -307,7 +626,6 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     const unsubMeta = subscribeGroupMetadata(currentGroupId, (updated) => {
       if (cancelled) return;
       if (!updated) {
-        // Group was deleted
         setGroups((prev) => prev.filter((g) => g.id !== currentGroupId));
         setActiveGroup(null);
         setStageView('public_chat');
@@ -337,7 +655,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     };
   }, [myProfile?.uid, activeGroup?.id, isCurrentlyBanned]);
 
-  // Smart auto-scroll when entering a chat room or when new messages arrive near the bottom
+  // Smart auto-scroll when entering a chat room or receiving new messages near bottom
   const prevRoomKeyRef = useRef<string>('');
   useEffect(() => {
     if (stageView !== 'public_chat' && stageView !== 'group_chat') return;
@@ -346,7 +664,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     prevRoomKeyRef.current = roomKey;
 
     const el = chatScrollRef.current;
-    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight < 200;
     if (roomChanged || nearBottom) {
       requestAnimationFrame(() => {
         chatBottomRef.current?.scrollIntoView({ behavior: roomChanged ? 'auto' : 'smooth' });
@@ -354,7 +672,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     }
   }, [publicMessages.length, groupMessages.length, stageView, activeGroup?.id]);
 
-  // Fetch sender profiles for avatars & frames
+  // Hydrate sender profiles for avatars, frames, and names
   useEffect(() => {
     if (!myProfile) return;
     const allMsgs = [...publicMessages, ...groupMessages];
@@ -375,6 +693,88 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         .catch(() => {});
     }
   }, [publicMessages, groupMessages, myProfile?.uid]);
+
+  const activeMessages = stageView === 'group_chat' ? groupMessages : publicMessages;
+  const isChatStage = stageView === 'public_chat' || stageView === 'group_chat';
+
+  // Per-channel media items derived from live stream (zero extra Firestore reads)
+  const channelMediaItems = useMemo(() => {
+    const items: Array<{ id: string; url: string; senderName: string; createdAtMs: number }> = [];
+    for (let i = activeMessages.length - 1; i >= 0; i -= 1) {
+      const m = activeMessages[i];
+      const safe = sanitizeSafeMediaUrl(m.imageUrl, 140000);
+      if (safe) {
+        const cached = profileCache[m.senderUid];
+        items.push({
+          id: m.id,
+          url: safe,
+          senderName: cached?.displayName || cached?.username || m.senderName,
+          createdAtMs: m.createdAtMs
+        });
+      }
+    }
+    return items;
+  }, [activeMessages, profileCache]);
+
+  // Per-channel active participants grouped cleanly (Admin / Moderator / Anggota)
+  const channelMembers = useMemo(() => {
+    const byUid = new Map<
+      string,
+      {
+        uid: string;
+        name: string;
+        avatarUrl: string;
+        frameId: string;
+        level: number;
+        isDao: boolean;
+        isMod: boolean;
+        profile?: PublicProfile;
+      }
+    >();
+
+    if (myProfile) {
+      const p = calculateCultivationProgress(myProfile.exp, myProfile.isDaoSovereign);
+      byUid.set(myProfile.uid, {
+        uid: myProfile.uid,
+        name: myProfile.displayName || myProfile.username,
+        avatarUrl: myProfile.avatarUrl || '',
+        frameId: myProfile.equippedFrame,
+        level: myProfile.isDaoSovereign ? 99999 : p.level,
+        isDao: myProfile.isDaoSovereign,
+        isMod: !myProfile.isDaoSovereign && moderatorUids.has(myProfile.uid),
+        profile: myProfile
+      });
+    }
+
+    for (const m of activeMessages) {
+      if (!m.senderUid) continue;
+      const cached = profileCache[m.senderUid];
+      const isDao = Boolean(cached?.isDaoSovereign || m.isDaoSovereign);
+      const level = isDao
+        ? 99999
+        : cached
+          ? calculateCultivationProgress(cached.exp, cached.isDaoSovereign).level
+          : m.senderLevel;
+      byUid.set(m.senderUid, {
+        uid: m.senderUid,
+        name: cached?.displayName || cached?.username || m.senderName,
+        avatarUrl: cached?.avatarUrl || '',
+        frameId: cached?.equippedFrame || m.senderFrame,
+        level,
+        isDao,
+        isMod: !isDao && moderatorUids.has(m.senderUid),
+        profile: cached
+      });
+    }
+
+    const list = Array.from(byUid.values());
+    const admins = list.filter((u) => u.isDao).sort((a, b) => a.name.localeCompare(b.name));
+    const mods = list.filter((u) => !u.isDao && u.isMod).sort((a, b) => a.name.localeCompare(b.name));
+    const members = list
+      .filter((u) => !u.isDao && !u.isMod)
+      .sort((a, b) => b.level - a.level || a.name.localeCompare(b.name));
+    return { total: list.length, admins, mods, members };
+  }, [activeMessages, myProfile, profileCache, moderatorUids]);
 
   const handleOpenSenderProfile = async (uid: string) => {
     const cached = profileCache[uid];
@@ -398,8 +798,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     setAuthActionBusy(true);
     try {
       await signInWithGooglePopup();
-    } catch (err: any) {
-      setAuthError(err?.message || 'Gagal masuk dengan Google.');
+    } catch (err: unknown) {
+      setAuthError(formatFriendlyError(err, 'Gagal masuk dengan Google.'));
     } finally {
       setAuthActionBusy(false);
     }
@@ -409,14 +809,15 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (isMyMuteActive) return;
     setChatError(null);
     setUploadingPhoto(true);
     try {
       const compressed = await compressImageFileToDataUrl(file, 760, 760, 125000);
       setStagedPhotoUrl(compressed);
       setShowStickerTray(false);
-    } catch (err: any) {
-      setChatError(err?.message || 'Gagal memproses foto.');
+    } catch (err: unknown) {
+      setChatError(formatFriendlyError(err, 'Gagal memproses foto.'));
     } finally {
       setUploadingPhoto(false);
     }
@@ -424,6 +825,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
 
   const dispatchMessage = async (opts: { text?: string; imageUrl?: string; stickerId?: string }) => {
     if (!myProfile) return;
+    if (isMyMuteActive) {
+      setChatError('Anda sedang di-mute dan belum bisa mengirim pesan.');
+      return;
+    }
     if (stageView === 'group_chat' && (!activeGroup || !isGroupMember)) {
       setChatError('Tunggu sebentar hingga keanggotaan grup selesai diverifikasi.');
       return;
@@ -456,10 +861,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           setExpToast('+25 EXP');
         }
         if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
-        expToastTimerRef.current = setTimeout(() => setExpToast(null), 3200);
+        expToastTimerRef.current = setTimeout(() => setExpToast(null), 3000);
       }
       setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setChatError(formatFriendlyError(err, 'Gagal mengirim pesan.'));
     } finally {
       setSendingMsg(false);
@@ -478,13 +883,14 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         msgId,
         stageView === 'group_chat' ? activeGroup?.id : undefined
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       setChatError(formatFriendlyError(err, 'Gagal menghapus pesan.'));
     }
   };
 
   const handleSubmitChatForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isMyMuteActive) return;
     if (!draftText.trim() && !stagedPhotoUrl) return;
     await dispatchMessage({
       text: draftText,
@@ -493,6 +899,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   };
 
   const handleSendSticker = async (stickerId: string) => {
+    if (isMyMuteActive) return;
     await dispatchMessage({ stickerId });
   };
 
@@ -518,7 +925,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       setNewGroupName('');
       setNewGroupDesc('');
       setNewGroupInviteCode('');
-    } catch (err: any) {
+    } catch (err: unknown) {
       setGroupError(formatFriendlyError(err, 'Gagal membuat grup.'));
     } finally {
       setCreatingGroup(false);
@@ -553,10 +960,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           ? prev.map((g) => (g.id === joined.id ? joined : g))
           : [joined, ...prev]
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       const msg = formatFriendlyError(err, 'Gagal bergabung ke grup.');
       setGroupError(msg);
-      // Surface join errors when triggered from sidebar/rail (especially private groups needing invite code)
       if (!groupModalMode) {
         setJoinGroupIdInput(trimmedId);
         setJoinInviteInput('');
@@ -567,50 +973,100 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     }
   };
 
-  // ==================== 1. LOADING SCREEN ====================
+  const openNonChatView = (view: StageView) => {
+    if (view === 'moderation' && !isVerifiedAdmin) return;
+    if (view === 'mod_desk' && !isStaff) return;
+    setActiveGroup(null);
+    setStageView(view);
+    setMobilePane('stage');
+  };
+
+  const openPublicRoom = (goToStage = true) => {
+    setActiveGroup(null);
+    setStageView('public_chat');
+    if (goToStage) setMobilePane('stage');
+  };
+
+  const renderExitConfirmModal = () =>
+    showExitConfirm && onClose ? (
+      <div
+        className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+        onClick={() => setShowExitConfirm(false)}
+      >
+        <div
+          className="w-full max-w-sm bg-[#2b2d31] border border-white/10 rounded-2xl p-6 space-y-5 shadow-2xl text-zinc-100 text-center"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-sm font-semibold text-zinc-100 leading-relaxed">
+            Apakah anda ingin keluar dari mode chat room?
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setShowExitConfirm(false);
+                onClose();
+              }}
+              className="min-h-[44px] px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors"
+            >
+              Yes
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowExitConfirm(false)}
+              className="min-h-[44px] px-4 py-2 bg-[#383a40] hover:bg-[#43464d] border border-white/10 text-zinc-100 text-xs font-semibold rounded-xl cursor-pointer transition-colors"
+            >
+              No
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null;
+
+  // ==================== 1. LOADING SCREEN (OwnCord Dark) ====================
   if (enteringLoading || authLoading) {
     return (
-      <div className="fixed inset-0 z-50 jst-room-surface flex flex-col items-center justify-center p-6">
+      <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} flex flex-col items-center justify-center p-6 text-zinc-100`}>
         <div className="w-full max-w-sm text-center space-y-5">
-          <div className="w-16 h-16 mx-auto rounded-2xl bg-gray-900 text-white flex items-center justify-center shadow-lg">
+          <div className={`w-16 h-16 mx-auto rounded-2xl ${theme.accentBg} text-white flex items-center justify-center shadow-lg shadow-black/40`}>
             <MessageCircle className="size-8" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-xl font-bold text-gray-900">JST Room Chat</h1>
-            <p className="text-sm text-gray-500">
-              Menghubungkan ke ruang diskusi &amp; panggilan grup...
+            <h1 className="text-xl font-bold tracking-tight text-white">JST Room Chat</h1>
+            <p className="text-xs text-zinc-400">
+              Menghubungkan saluran diskusi &amp; panggilan suara...
             </p>
           </div>
-          <div className="w-48 h-1.5 mx-auto bg-gray-100 rounded-full overflow-hidden">
-            <div className="h-full bg-gray-900 rounded-full animate-[pulse_1s_ease-in-out_infinite] w-2/3 mx-auto" />
+          <div className="w-44 h-1.5 mx-auto bg-white/10 rounded-full overflow-hidden">
+            <div className={`h-full ${theme.accentBg} rounded-full animate-pulse w-2/3 mx-auto`} />
           </div>
         </div>
       </div>
     );
   }
 
-  // ==================== 2A. BANNED USER LOCKOUT (checked before !myProfile fallback) ====================
+  // ==================== 2A. BANNED USER LOCKOUT (checked before !myProfile) ====================
   if (authUser && myBan && !isVerifiedAdmin) {
     return (
-      <div className="fixed inset-0 z-50 jst-room-surface flex flex-col items-center justify-center p-6 bg-gray-50">
-        <div className="w-full max-w-md bg-white border border-red-200 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-lg">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-600 text-white flex items-center justify-center">
+      <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} flex flex-col items-center justify-center p-6 text-zinc-100`}>
+        <div className="w-full max-w-md bg-[#2b2d31] border border-rose-500/30 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-600/20 border border-rose-500/40 text-rose-400 flex items-center justify-center">
             <Ban className="size-7" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-xl font-bold text-gray-900">Akun Anda Diblokir dari APK JST</h2>
-            <p className="text-xs text-gray-600 leading-relaxed">
+            <h2 className="text-lg font-bold text-white">Akun Anda Diblokir dari APK JST</h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">
               Akses Anda ke JST-OSINT, Room Chat, dan Marketplace telah dinonaktifkan oleh Admin (DAO SURGAWI).
             </p>
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
-              Alasan: <strong>{myBan.reason}</strong>
+            <div className="p-3 bg-rose-950/50 border border-rose-500/30 rounded-xl text-xs text-rose-200">
+              Alasan: <strong className="text-white">{myBan.reason}</strong>
             </div>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
               type="button"
               onClick={() => void signOutAccount()}
-              className="flex-1 min-h-[44px] px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-xl cursor-pointer"
+              className="flex-1 min-h-[44px] px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors"
             >
               Keluar Akun Google
             </button>
@@ -618,7 +1074,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <button
                 type="button"
                 onClick={onClose}
-                className="flex-1 min-h-[44px] px-4 py-2 border border-gray-200 hover:bg-gray-50 text-gray-800 text-xs font-semibold rounded-xl cursor-pointer"
+                className="flex-1 min-h-[44px] px-4 py-2 bg-[#383a40] hover:bg-[#43464d] border border-white/10 text-zinc-200 text-xs font-semibold rounded-xl cursor-pointer transition-colors"
               >
                 Tutup
               </button>
@@ -629,22 +1085,22 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     );
   }
 
-  // ==================== 2. CLEAN SIGN-IN SCREEN ====================
+  // ==================== 2B. SIGN-IN SCREEN (OwnCord Dark) ====================
   if (!authUser || !myProfile) {
     return (
-      <div className="fixed inset-0 z-50 jst-room-surface flex flex-col">
-        <header className="h-16 border-b border-gray-200 px-4 sm:px-6 flex items-center justify-between bg-white">
+      <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} flex flex-col text-zinc-100`}>
+        <header className={`h-14 border-b border-white/[0.07] px-4 sm:px-6 flex items-center justify-between ${theme.sidebar}`}>
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gray-900 text-white flex items-center justify-center">
-              <MessageCircle className="size-5" />
+            <div className={`w-8 h-8 rounded-xl ${theme.accentBg} text-white flex items-center justify-center`}>
+              <MessageCircle className="size-4" />
             </div>
-            <span className="font-bold text-base text-gray-900">JST Room Chat</span>
+            <span className="font-bold text-sm text-white">JST Room Chat</span>
           </div>
           {onClose && (
             <button
               type="button"
               onClick={() => setShowExitConfirm(true)}
-              className="min-h-[40px] px-3.5 py-2 border border-gray-200 hover:bg-gray-50 rounded-lg text-xs font-semibold text-gray-800 flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[40px] px-3 py-1.5 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.08] rounded-xl text-xs font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
             >
               <ArrowLeft className="size-4" />
               <span>Kembali</span>
@@ -652,55 +1108,22 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           )}
         </header>
 
-        {showExitConfirm && onClose && (
-          <div
-            className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-            onClick={() => setShowExitConfirm(false)}
-          >
-            <div
-              className="w-full max-w-sm bg-white border border-gray-200 rounded-2xl p-6 space-y-5 shadow-2xl text-gray-900 text-center"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <p className="text-sm font-semibold text-gray-900 leading-relaxed">
-                Apakah anda ingin keluar dari mode chat room?
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowExitConfirm(false);
-                    onClose();
-                  }}
-                  className="min-h-[42px] px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors"
-                >
-                  Yes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowExitConfirm(false)}
-                  className="min-h-[42px] px-4 py-2 border border-gray-200 bg-white hover:bg-gray-50 text-gray-900 text-xs font-semibold rounded-xl cursor-pointer transition-colors"
-                >
-                  No
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
+        {renderExitConfirmModal()}
 
-        <div className="flex-1 flex items-center justify-center p-4 bg-gray-50">
-          <div className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
-            <div className="space-y-2 text-center">
-              <div className="w-12 h-12 mx-auto rounded-2xl bg-gray-900 text-white flex items-center justify-center">
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#2b2d31] border border-white/[0.08] rounded-2xl p-6 sm:p-8 space-y-6 shadow-2xl">
+            <div className="space-y-2.5 text-center">
+              <div className={`w-13 h-13 mx-auto rounded-2xl ${theme.accentBg} text-white flex items-center justify-center shadow-lg shadow-black/30`}>
                 <MessageCircle className="size-6" />
               </div>
-              <h2 className="text-xl font-bold text-gray-900">Masuk ke JST Room Chat</h2>
-              <p className="text-sm text-gray-600 leading-relaxed">
-                Ruang diskusi publik, grup publik/privat dengan voice &amp; video call hingga 5 orang, profil kustom, kirim foto &amp; stiker, serta sistem level kultivasi.
+              <h2 className="text-xl font-bold text-white tracking-tight">Masuk ke JST Room Chat</h2>
+              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+                Saluran publik &amp; grup privat dengan panggilan suara/video hingga 5 orang, kartu profil, lencana animasi, bingkai avatar, dan Marketplace.
               </p>
             </div>
 
             {authError && (
-              <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700 whitespace-pre-line select-text break-words leading-relaxed">
+              <div className="p-3 border border-rose-500/35 bg-rose-950/40 rounded-xl text-xs text-rose-200 whitespace-pre-line select-text break-words leading-relaxed">
                 {authError}
               </div>
             )}
@@ -709,7 +1132,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               type="button"
               disabled={authActionBusy}
               onClick={() => void handleSignIn()}
-              className="w-full min-h-[48px] px-5 py-3 bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+              className={`w-full min-h-[48px] px-5 py-3 ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-sm font-semibold rounded-xl flex items-center justify-center gap-2.5 transition-colors cursor-pointer shadow-lg shadow-black/25`}
             >
               <LogIn className="size-4" />
               <span>{authActionBusy ? 'Membuka Google Sign-In...' : 'Masuk dengan Google'}</span>
@@ -720,9 +1143,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     );
   }
 
-  // Banned lockout is handled above before sign-in screen fallback.
-
-  // ==================== 3. DISCORD + WHATSAPP HYBRID WORKSPACE ====================
+  // ==================== 3. OWNCORD ANDROID + DESKTOP WORKSPACE ====================
   const bannedUidSet = new Set<string>(bannedUsers.map((b) => b.uid));
   const myProgress = calculateCultivationProgress(myProfile.exp, myProfile.isDaoSovereign);
   const filteredGroups = groups.filter((g) => {
@@ -730,768 +1151,216 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     return g.name.toLowerCase().includes(groupSearch.trim().toLowerCase());
   });
 
-  const activeMessages = stageView === 'group_chat' ? groupMessages : publicMessages;
-  const isChatStage = stageView === 'public_chat' || stageView === 'group_chat';
+  const activeMuteForInspected = inspectedProfile
+    ? isMuteActive(mutedUsersMap[inspectedProfile.uid], nowMs)
+      ? mutedUsersMap[inspectedProfile.uid]
+      : null
+    : null;
+
+  const inspectedIsMod = Boolean(
+    inspectedProfile &&
+      !inspectedProfile.isDaoSovereign &&
+      moderatorUids.has(inspectedProfile.uid)
+  );
 
   const stageTitle =
     stageView === 'public_chat'
-      ? 'Ruang Diskusi Publik'
+      ? 'ruang-publik'
       : stageView === 'group_chat'
-        ? activeGroup?.name || 'Obrolan Grup'
+        ? activeGroup?.name || 'obrolan-grup'
         : stageView === 'group_call'
-          ? `Panggilan Grup · ${activeGroup?.name || ''}`
+          ? `Suara · ${activeGroup?.name || 'Grup'}`
           : stageView === 'profile'
-            ? 'Nameplate, Level & Peringkat'
+            ? 'Profil & Peringkat'
             : stageView === 'marketplace'
-              ? 'Marketplace Online JST'
-              : stageView === 'moderation'
-                ? 'Panel Admin · Banned Pengguna'
-                : 'Toko Bingkai Profil (QRIS)';
+              ? 'Marketplace JST'
+              : stageView === 'mod_desk'
+                ? 'Panel Moderator'
+                : stageView === 'moderation'
+                  ? 'Panel Admin'
+                  : 'Toko Bingkai (QRIS)';
 
-  const renderChatBubbles = () => {
-    if (activeMessages.length === 0) {
-      return (
-        <div className="h-full flex flex-col items-center justify-center py-16 text-center px-4">
-          <div className="w-12 h-12 rounded-2xl bg-gray-100 text-gray-500 flex items-center justify-center mb-3">
-            <MessageCircle className="size-6" />
-          </div>
-          <p className="text-sm font-semibold text-gray-800">Belum ada pesan di sini</p>
-          <p className="text-xs text-gray-500 mt-1 max-w-xs">
-            Mulai percakapan dengan mengirim teks, foto, atau stiker untuk memperoleh +25 EXP kultivasi.
-          </p>
-        </div>
-      );
-    }
+  // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call for keyboard space)
+  const showMobileBottomBar =
+    mobilePane === 'list' ||
+    (stageView !== 'public_chat' && stageView !== 'group_chat' && stageView !== 'group_call');
 
+  const renderServerRailItems = (isMobileRail: boolean) => {
+    const iconBox = isMobileRail ? 'w-11 h-11' : 'w-12 h-12';
     return (
-      <div className="space-y-3.5">
-        {activeMessages.map((msg) => {
-          const cachedSender = profileCache[msg.senderUid];
-          const isMine = msg.senderUid === myProfile.uid;
-          const canDelete =
-            isMine ||
-            isVerifiedAdmin ||
-            (stageView === 'group_chat' && activeGroup?.ownerUid === myProfile.uid);
-          const effectiveLevel = msg.isDaoSovereign ? 99999 : msg.senderLevel;
-          const realmInfo = getRealmForLevel(effectiveLevel, msg.isDaoSovereign);
-          const activeFrame = cachedSender?.equippedFrame || msg.senderFrame;
-          const activeAvatar = cachedSender?.avatarUrl || '';
-          const activeName = cachedSender?.displayName || cachedSender?.username || msg.senderName;
-          const safePhoto = sanitizeSafeMediaUrl(msg.imageUrl, 140000);
-          const sticker = msg.stickerId ? getStickerById(msg.stickerId) : undefined;
-          const isPureSticker = msg.messageType === 'sticker' && Boolean(sticker) && !msg.text;
-
-          return (
-            <div
-              key={msg.id}
-              className={`flex items-end gap-2.5 group ${isMine ? 'flex-row-reverse' : 'flex-row'}`}
-            >
-              {/* Avatar with Animated Frame */}
-              <button
-                type="button"
-                onClick={() => void handleOpenSenderProfile(msg.senderUid)}
-                className="shrink-0 cursor-pointer mb-0.5"
-                title={`Lihat profil ${activeName}`}
-              >
-                <LuxuryAvatarFrame
-                  avatarUrl={activeAvatar}
-                  username={activeName}
-                  frameId={activeFrame}
-                  size="xs"
-                  isDaoSovereign={msg.isDaoSovereign}
-                />
-              </button>
-
-              <div className={`max-w-[78%] sm:max-w-[68%] flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                {/* Sender Name & Level Metadata */}
-                <div className={`flex flex-wrap items-center gap-1.5 mb-1 px-1 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenSenderProfile(msg.senderUid)}
-                    className="text-xs font-semibold text-gray-900 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>{activeName}</span>
-                    {msg.isDaoSovereign && <Crown className="size-3.5 text-amber-500 shrink-0" />}
-                  </button>
-                  <span
-                    className={`text-[11px] font-medium ${
-                      msg.isDaoSovereign ? 'text-amber-700 font-semibold' : 'text-gray-500'
-                    }`}
-                  >
-                    Lv. {effectiveLevel} · {msg.senderRealm || realmInfo.realmName}
-                  </span>
-                </div>
-
-                {/* Bubble Container or Frameless Sticker */}
-                <div className={`flex items-end gap-1.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
-                  {isPureSticker && sticker ? (
-                    <div className="flex flex-col gap-1">
-                      {msg.replyToName && (
-                        <div className="px-2.5 py-1 bg-white/90 border border-gray-200 border-l-2 border-l-gray-500 rounded-lg text-[11px] text-gray-700 shadow-2xs">
-                          <div className="font-semibold text-gray-900">{msg.replyToName}</div>
-                          <div className="truncate max-w-[200px]">{msg.replyToSnippet}</div>
-                        </div>
-                      )}
-                      <div
-                        className="px-4 py-3 rounded-2xl border border-gray-200 shadow-xs flex flex-col items-center justify-center min-w-[116px] select-none"
-                        style={{
-                          background: `linear-gradient(135deg, ${sticker.bgFrom}, ${sticker.bgTo})`
-                        }}
-                      >
-                        <span className="text-4xl leading-none">{sticker.badge}</span>
-                        <span
-                          className="mt-1.5 text-[11px] font-extrabold tracking-wide uppercase"
-                          style={{ color: sticker.accent }}
-                        >
-                          {sticker.caption}
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={`px-3.5 py-2.5 rounded-2xl shadow-2xs space-y-2 ${
-                        isMine
-                          ? 'bg-emerald-50 border border-emerald-200 text-gray-900 rounded-br-sm'
-                          : 'bg-white border border-gray-200 text-gray-900 rounded-bl-sm'
-                      }`}
-                    >
-                      {msg.replyToName && (
-                        <div className="px-2.5 py-1.5 bg-black/5 border-l-2 border-gray-400 rounded-r-md text-[11px] text-gray-700">
-                          <div className="font-semibold text-gray-900">{msg.replyToName}</div>
-                          <div className="truncate max-w-[220px]">{msg.replyToSnippet}</div>
-                        </div>
-                      )}
-
-                      {safePhoto && (
-                        <button
-                          type="button"
-                          onClick={() => setZoomedImageUrl(safePhoto)}
-                          className="block rounded-xl overflow-hidden border border-gray-200 cursor-zoom-in"
-                        >
-                          <img
-                            src={safePhoto}
-                            alt="Lampiran foto"
-                            className="max-h-64 w-auto object-cover"
-                          />
-                        </button>
-                      )}
-
-                      {msg.text && (
-                        <p className="text-sm text-gray-900 whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.text}
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Quick Timestamp + Actions */}
-                  <div className="flex flex-col items-center gap-1 pb-0.5 shrink-0">
-                    <span className="text-[10px] text-gray-400 tabular-nums">
-                      {formatMessageTime(msg.createdAtMs)}
-                    </span>
-                    <div className="flex items-center gap-0.5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setReplyTo({
-                            name: activeName,
-                            snippet: msg.text || (safePhoto ? '[Foto]' : sticker ? `[Stiker ${sticker.caption}]` : '')
-                          })
-                        }
-                        title="Balas"
-                        className="p-1 text-gray-400 hover:text-gray-800 rounded cursor-pointer"
-                      >
-                        <Reply className="size-3.5" />
-                      </button>
-                      {canDelete && (
-                        confirmDeleteMsgId === msg.id ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMessage(msg.id)}
-                            onBlur={() => setConfirmDeleteMsgId(null)}
-                            className="px-1.5 py-0.5 bg-red-600 text-white text-[10px] font-bold rounded cursor-pointer"
-                          >
-                            Hapus?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMessage(msg.id)}
-                            title="Hapus"
-                            className="p-1 text-gray-400 hover:text-red-600 rounded cursor-pointer"
-                          >
-                            <Trash2 className="size-3.5" />
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          );
-        })}
-        <div ref={chatBottomRef} />
-      </div>
-    );
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 jst-room-surface flex flex-col md:flex-row overflow-hidden">
-      {/* FAR-LEFT WORKSPACE RAIL (Discord-inspired Server Switcher, Clean Light) */}
-      <aside className="hidden md:flex w-[72px] shrink-0 bg-gray-100 border-r border-gray-200 flex-col items-center py-3 gap-2.5 overflow-y-auto">
+      <>
         {/* JST Public Room Home */}
-        <button
-          type="button"
-          onClick={() => {
-            setActiveGroup(null);
-            setStageView('public_chat');
-          }}
-          title="Ruang Diskusi Publik JST"
-          className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-            stageView === 'public_chat'
-              ? 'bg-gray-900 text-white shadow-sm'
-              : 'bg-white text-gray-800 border border-gray-200 hover:bg-gray-900 hover:text-white'
-          }`}
-        >
-          <MessageCircle className="size-5" />
-        </button>
+        <div className="relative flex items-center justify-center w-full group/rail">
+          <span
+            className={`absolute left-0 w-1 rounded-r-full bg-white transition-all ${
+              stageView === 'public_chat' && !activeGroup
+                ? 'h-8 opacity-100'
+                : 'h-2 opacity-0 group-hover/rail:h-5 group-hover/rail:opacity-100'
+            }`}
+          />
+          <button
+            type="button"
+            onClick={() => openPublicRoom(!isMobileRail)}
+            title="Ruang Diskusi Publik JST"
+            className={`${iconBox} flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+              stageView === 'public_chat' && !activeGroup
+                ? `${theme.accentBg} text-white rounded-2xl shadow-md`
+                : 'bg-[#313338] text-zinc-200 rounded-full hover:rounded-2xl hover:bg-[#5865f2] hover:text-white'
+            }`}
+          >
+            <MessageCircle className="size-5" />
+          </button>
+        </div>
 
-        <div className="w-8 h-px bg-gray-300 my-0.5 shrink-0" />
+        <div className="w-8 h-[2px] rounded-full bg-white/10 my-0.5 shrink-0" />
 
         {/* Group Icons */}
-        <div className="flex-1 flex flex-col items-center gap-2 overflow-y-auto no-scrollbar w-full px-2">
+        <div className="flex-1 flex flex-col items-center gap-2 overflow-y-auto oc-scrollbar w-full">
           {groups.map((grp) => {
             const isSelected = activeGroup?.id === grp.id;
             const initial = grp.name.trim().slice(0, 2).toUpperCase() || 'GR';
             const liveCallCount = countLiveCallParticipants(grp);
             return (
-              <button
-                key={grp.id}
-                type="button"
-                onClick={() => void handleJoinGroup(grp.id)}
-                title={grp.name}
-                className={`relative w-12 h-12 rounded-2xl text-xs font-bold flex items-center justify-center transition-all cursor-pointer shrink-0 ${
-                  isSelected
-                    ? 'bg-gray-900 text-white shadow-sm'
-                    : 'bg-white text-gray-800 border border-gray-200 hover:border-gray-400'
-                }`}
-              >
-                <span>{initial}</span>
-                {liveCallCount > 0 && (
-                  <span
-                    className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-gray-100"
-                    title={`Panggilan aktif (${liveCallCount}/${MAX_GROUP_CALL_PARTICIPANTS})`}
-                  />
-                )}
-              </button>
+              <div key={grp.id} className="relative flex items-center justify-center w-full group/rail">
+                <span
+                  className={`absolute left-0 w-1 rounded-r-full bg-white transition-all ${
+                    isSelected
+                      ? 'h-8 opacity-100'
+                      : 'h-2 opacity-0 group-hover/rail:h-5 group-hover/rail:opacity-100'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleJoinGroup(grp.id)}
+                  title={grp.name}
+                  className={`relative ${iconBox} text-xs font-bold flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                    isSelected
+                      ? `${theme.accentBg} text-white rounded-2xl shadow-md`
+                      : 'bg-[#313338] text-zinc-300 rounded-full hover:rounded-2xl hover:bg-[#404249] hover:text-white'
+                  }`}
+                >
+                  <span>{initial}</span>
+                  {liveCallCount > 0 && (
+                    <span
+                      className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-[#1e1f22]"
+                      title={`Panggilan aktif (${liveCallCount}/${MAX_GROUP_CALL_PARTICIPANTS})`}
+                    />
+                  )}
+                  {grp.visibility === 'private' && liveCallCount === 0 && (
+                    <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#1e1f22] text-amber-400 flex items-center justify-center">
+                      <Lock className="size-2.5" />
+                    </span>
+                  )}
+                </button>
+              </div>
             );
           })}
 
           <button
             type="button"
-            onClick={() => setGroupModalMode('create')}
+            onClick={() => {
+              setGroupError(null);
+              setGroupModalMode('create');
+            }}
             title="Buat Grup Baru"
-            className="w-12 h-12 rounded-2xl bg-white border border-dashed border-gray-300 hover:border-gray-900 text-gray-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            className={`${iconBox} rounded-full hover:rounded-2xl bg-[#313338] hover:bg-emerald-600 text-emerald-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-all`}
           >
             <Plus className="size-5" />
           </button>
-        </div>
 
-        <div className="w-8 h-px bg-gray-300 my-0.5 shrink-0" />
-
-        {/* Bottom Rail Shortcuts */}
-        <button
-          type="button"
-          onClick={() => {
-            setActiveGroup(null);
-            setStageView('marketplace');
-          }}
-          title="Marketplace Online JST"
-          className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-            stageView === 'marketplace'
-              ? 'bg-gray-900 text-white'
-              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-          }`}
-        >
-          <Store className="size-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveGroup(null);
-            setStageView('store');
-          }}
-          title="Toko Bingkai (QRIS)"
-          className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-            stageView === 'store'
-              ? 'bg-gray-900 text-white'
-              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-          }`}
-        >
-          <Sparkles className="size-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setActiveGroup(null);
-            setStageView('profile');
-          }}
-          title="Nameplate & Profil Saya"
-          className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-            stageView === 'profile'
-              ? 'bg-gray-900 text-white'
-              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
-          }`}
-        >
-          <UserCircle2 className="size-5" />
-        </button>
-
-        {isVerifiedAdmin && (
           <button
             type="button"
             onClick={() => {
-              setActiveGroup(null);
-              setStageView('moderation');
+              setGroupError(null);
+              setGroupModalMode('join');
             }}
-            title="Panel Admin · Banned Pengguna"
-            className={`w-11 h-11 rounded-xl flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-              stageView === 'moderation'
-                ? 'bg-red-600 text-white'
-                : 'bg-white text-red-600 border border-red-200 hover:bg-red-50'
-            }`}
+            title="Gabung Grup via ID"
+            className={`${iconBox} rounded-full hover:rounded-2xl bg-[#313338] hover:bg-white/15 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-all`}
           >
-            <ShieldAlert className="size-4" />
+            <KeyRound className="size-4" />
           </button>
-        )}
+        </div>
 
-        {onClose && (
+        {/* Bottom Rail Shortcuts (Desktop shows full shortcuts; mobile rail stays focused + theme toggle since bottom tab bar holds main tabs) */}
+        <div className="w-8 h-[2px] rounded-full bg-white/10 my-0.5 shrink-0" />
+
+        {isMobileRail ? (
           <button
             type="button"
-            onClick={() => setShowExitConfirm(true)}
-            title="Kembali ke JST-OSINT"
-            className="w-11 h-11 rounded-xl bg-white border border-gray-200 hover:bg-red-50 hover:border-red-200 hover:text-red-700 text-gray-700 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            onClick={cycleTheme}
+            title={`Tema: ${theme.label}`}
+            className="w-11 h-11 rounded-full bg-[#313338] hover:bg-white/15 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
           >
-            <ArrowLeft className="size-4" />
+            <Palette className="size-4" />
           </button>
-        )}
-      </aside>
-
-      {/* MIDDLE CHANNEL & CHAT SIDEBAR (Discord Channels + WhatsApp Chat List) */}
-      <aside
-        className={`${
-          mobilePane === 'list' ? 'flex' : 'hidden md:flex'
-        } w-full md:w-72 shrink-0 bg-gray-50 border-r border-gray-200 flex-col h-full`}
-      >
-        {/* Top Brand / Back Bar */}
-        <div className="h-16 px-4 border-b border-gray-200 bg-white flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <MessageCircle className="size-5 text-gray-900 shrink-0" />
-            <span className="font-bold text-sm text-gray-900 truncate">JST Room Chat</span>
-          </div>
-          {onClose && (
+        ) : (
+          <>
             <button
               type="button"
-              onClick={() => setShowExitConfirm(true)}
-              className="md:hidden min-h-[38px] px-2.5 py-1.5 border border-gray-200 rounded-lg text-xs font-semibold text-gray-800 flex items-center gap-1 cursor-pointer"
+              onClick={() => openNonChatView('marketplace')}
+              title="Marketplace Online JST"
+              className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                stageView === 'marketplace'
+                  ? `${theme.accentBg} text-white rounded-2xl`
+                  : 'bg-[#313338] text-zinc-300 hover:bg-[#404249] hover:text-white'
+              }`}
             >
-              <ArrowLeft className="size-3.5" />
-              <span>Keluar</span>
+              <Store className="size-4" />
             </button>
-          )}
-        </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-5">
-          {/* Active Group Channels OR Public Channels */}
-          {activeGroup && isGroupMember ? (
-            <div className="space-y-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveGroup(null);
-                  setStageView('public_chat');
-                }}
-                className="text-xs font-semibold text-gray-600 hover:text-gray-900 flex items-center gap-1.5 px-1 cursor-pointer"
-              >
-                <ArrowLeft className="size-3.5" />
-                <span>Semua Ruang &amp; Grup</span>
-              </button>
-
-              <div className="bg-white border border-gray-200 rounded-xl p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-gray-900 truncate">{activeGroup.name}</span>
-                  {activeGroup.visibility === 'private' ? (
-                    <Lock className="size-3.5 text-amber-600 shrink-0" />
-                  ) : (
-                    <Globe className="size-3.5 text-emerald-600 shrink-0" />
-                  )}
-                </div>
-                <p className="text-xs text-gray-500 line-clamp-2">
-                  {activeGroup.description || 'Grup diskusi & panggilan suara/video'}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(activeGroup.id);
-                    setCopiedGroupId(true);
-                    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-                    copyTimerRef.current = setTimeout(() => setCopiedGroupId(false), 2000);
-                  }}
-                  className="w-full min-h-[34px] px-2.5 py-1 bg-gray-50 border border-gray-200 hover:bg-gray-100 rounded-lg text-[11px] font-medium text-gray-700 flex items-center justify-between cursor-pointer"
-                >
-                  <span className="truncate">ID: {activeGroup.id}</span>
-                  {copiedGroupId ? (
-                    <Check className="size-3.5 text-emerald-600 shrink-0" />
-                  ) : (
-                    <Copy className="size-3.5 text-gray-500 shrink-0" />
-                  )}
-                </button>
-              </div>
-
-              <div className="space-y-1">
-                <div className="px-2 text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                  Saluran Grup
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStageView('group_chat');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    stageView === 'group_chat'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <Hash className="size-4 shrink-0" />
-                  <span>obrolan-grup</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStageView('group_call');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    stageView === 'group_call'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <Volume2 className="size-4 shrink-0" />
-                    <span>Voice &amp; Video Call</span>
-                  </span>
-                  <span
-                    className={`text-xs tabular-nums ${
-                      stageView === 'group_call' ? 'text-gray-200' : 'text-emerald-700 font-semibold'
-                    }`}
-                  >
-                    {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
-                  </span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <>
-              {/* Saluran Utama */}
-              <div className="space-y-1">
-                <div className="px-2 text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                  Saluran Utama
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveGroup(null);
-                    setStageView('public_chat');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    stageView === 'public_chat'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <Hash className="size-4 shrink-0" />
-                  <span>ruang-diskusi-publik</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveGroup(null);
-                    setStageView('marketplace');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    stageView === 'marketplace'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <Store className="size-4 shrink-0" />
-                  <span>Marketplace Online</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveGroup(null);
-                    setStageView('profile');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    stageView === 'profile'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <Trophy className="size-4 shrink-0" />
-                  <span>Nameplate &amp; Level</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveGroup(null);
-                    setStageView('store');
-                    setMobilePane('stage');
-                  }}
-                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                    stageView === 'store'
-                      ? 'bg-gray-900 text-white'
-                      : 'text-gray-700 hover:bg-gray-200/70'
-                  }`}
-                >
-                  <Sparkles className="size-4 shrink-0" />
-                  <span>Toko Bingkai (QRIS)</span>
-                </button>
-
-                {isVerifiedAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveGroup(null);
-                      setStageView('moderation');
-                      setMobilePane('stage');
-                    }}
-                    className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-medium flex items-center gap-2.5 cursor-pointer transition-colors ${
-                      stageView === 'moderation'
-                        ? 'bg-red-600 text-white'
-                        : 'text-red-700 hover:bg-red-50'
-                    }`}
-                  >
-                    <ShieldAlert className="size-4 shrink-0" />
-                    <span>Admin Banned</span>
-                  </button>
-                )}
-              </div>
-
-              {/* WhatsApp-style Group List */}
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between px-2">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                    Grup Publik &amp; Privat
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGroupError(null);
-                        setGroupModalMode('join');
-                      }}
-                      title="Gabung via ID/Kode"
-                      className="p-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-200 rounded-lg cursor-pointer"
-                    >
-                      <KeyRound className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setGroupError(null);
-                        setGroupModalMode('create');
-                      }}
-                      title="Buat Grup Baru"
-                      className="p-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-200 rounded-lg cursor-pointer"
-                    >
-                      <Plus className="size-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Search Input */}
-                <div className="relative">
-                  <Search className="size-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    value={groupSearch}
-                    onChange={(e) => setGroupSearch(e.target.value)}
-                    placeholder="Cari nama grup..."
-                    className="w-full min-h-[38px] pl-8 pr-3 py-1.5 bg-white border border-gray-200 focus:border-gray-400 rounded-xl text-xs text-gray-900 outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  {loadingGroups ? (
-                    <p className="px-2 text-xs text-gray-500">Memuat daftar grup...</p>
-                  ) : filteredGroups.length === 0 ? (
-                    <p className="px-2 text-xs text-gray-500">
-                      Belum ada grup. Tekan <strong>+</strong> untuk membuat grup baru.
-                    </p>
-                  ) : (
-                    filteredGroups.map((grp) => (
-                      <button
-                        key={grp.id}
-                        type="button"
-                        onClick={() => void handleJoinGroup(grp.id)}
-                        className="w-full p-2.5 bg-white border border-gray-200 hover:border-gray-300 hover:bg-gray-50 rounded-xl flex items-center gap-2.5 text-left cursor-pointer transition-colors"
-                      >
-                        <div className="w-10 h-10 rounded-full bg-gray-900 text-white text-xs font-bold flex items-center justify-center shrink-0">
-                          {grp.name.trim().slice(0, 2).toUpperCase()}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-semibold text-gray-900 truncate">
-                              {grp.name}
-                            </span>
-                            {grp.visibility === 'private' ? (
-                              <Lock className="size-3 text-amber-600 shrink-0" />
-                            ) : (
-                              <Globe className="size-3 text-emerald-600 shrink-0" />
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between text-[11px] text-gray-500 mt-0.5 tabular-nums">
-                            <span>{grp.memberCount} anggota</span>
-                            <span className="flex items-center gap-1 text-emerald-700 font-medium">
-                              <PhoneCall className="size-3" />
-                              {countLiveCallParticipants(grp)}/{MAX_GROUP_CALL_PARTICIPANTS}
-                            </span>
-                          </div>
-                        </div>
-                      </button>
-                    ))
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Bottom Profile Bar (Discord-style User Footer) */}
-        <div className="p-3 border-t border-gray-200 bg-white flex items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setStageView('profile');
-              setMobilePane('stage');
-            }}
-            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
-          >
-            <LuxuryAvatarFrame
-              avatarUrl={myProfile.avatarUrl}
-              username={myProfile.username}
-              frameId={myProfile.equippedFrame}
-              size="xs"
-              isDaoSovereign={myProfile.isDaoSovereign}
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-gray-900 truncate flex items-center gap-1">
-                <span>{myProfile.displayName || myProfile.username}</span>
-                {myProfile.isDaoSovereign && <Crown className="size-3 text-amber-500 shrink-0" />}
-              </div>
-              <div className="text-[11px] text-gray-500 truncate">
-                Lv. {myProgress.level} · {myProgress.realmName}
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void signOutAccount()}
-            title="Keluar Akun"
-            className="p-2 text-gray-500 hover:text-red-600 hover:bg-gray-100 rounded-lg cursor-pointer shrink-0"
-          >
-            <LogOut className="size-4" />
-          </button>
-        </div>
-      </aside>
-
-      {/* MAIN RIGHT STAGE */}
-      <main
-        className={`${
-          mobilePane === 'stage' ? 'flex' : 'hidden md:flex'
-        } flex-1 flex-col h-full min-w-0 bg-white`}
-      >
-        {/* Top Stage Header */}
-        <header className="h-16 px-3 sm:px-5 border-b border-gray-200 bg-white flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {/* Mobile back to channel/group list */}
             <button
               type="button"
-              onClick={() => setMobilePane('list')}
-              className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-gray-200 text-gray-800 hover:bg-gray-50 cursor-pointer shrink-0"
-              aria-label="Daftar Saluran & Grup"
+              onClick={() => openNonChatView('store')}
+              title="Toko Bingkai (QRIS)"
+              className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                stageView === 'store'
+                  ? `${theme.accentBg} text-white rounded-2xl`
+                  : 'bg-[#313338] text-zinc-300 hover:bg-[#404249] hover:text-white'
+              }`}
             >
-              <Users className="size-4" />
+              <Sparkles className="size-4" />
             </button>
 
-            <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-gray-900 truncate flex items-center gap-2">
-                {isChatStage && <Hash className="size-4 text-gray-500 shrink-0" />}
-                {stageView === 'group_call' && <Volume2 className="size-4 text-emerald-600 shrink-0" />}
-                {stageView === 'profile' && <UserCircle2 className="size-4 text-gray-700 shrink-0" />}
-                {stageView === 'marketplace' && <Store className="size-4 text-gray-800 shrink-0" />}
-                {stageView === 'moderation' && <ShieldAlert className="size-4 text-red-600 shrink-0" />}
-                {stageView === 'store' && <Sparkles className="size-4 text-amber-500 shrink-0" />}
-                <span className="truncate">{stageTitle}</span>
-              </h2>
-              <p className="text-[11px] text-gray-500 truncate">
-                {isChatStage
-                  ? `Menampilkan hingga ${MAX_CHAT_VISIBLE_LIMIT} pesan terbaru`
-                  : stageView === 'group_call'
-                    ? `Maksimal ${MAX_GROUP_CALL_PARTICIPANTS} peserta aktif per panggilan`
-                    : stageView === 'profile'
-                      ? 'Ubah Nameplate Discord, aktivitas, role & bingkai'
-                      : stageView === 'marketplace'
-                        ? 'Jual beli barang dan jasa online sesama pengguna JST'
-                        : stageView === 'moderation'
-                          ? 'Kelola pemblokiran akses APK JST untuk akun bermasalah'
-                          : 'Aktivasi 65 bingkai animasi Rp 15.000 via QRIS'}
-              </p>
-            </div>
-          </div>
+            <button
+              type="button"
+              onClick={() => openNonChatView('profile')}
+              title="Kartu Profil & Peringkat"
+              className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                stageView === 'profile'
+                  ? `${theme.accentBg} text-white rounded-2xl`
+                  : 'bg-[#313338] text-zinc-300 hover:bg-[#404249] hover:text-white'
+              }`}
+            >
+              <UserCircle2 className="size-5" />
+            </button>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {expToast && (
-              <span className="inline-flex items-center px-2 sm:px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] sm:text-xs font-semibold text-emerald-700 max-w-[140px] sm:max-w-none truncate">
-                {expToast}
-              </span>
-            )}
-
-            {/* Quick toggle to group call inside a group */}
-            {stageView === 'group_chat' && activeGroup && (
+            {isVerifiedModerator && (
               <button
                 type="button"
-                onClick={() => setStageView('group_call')}
-                className="min-h-[40px] px-3 py-1.5 border border-gray-200 hover:bg-gray-50 rounded-xl text-xs font-semibold text-gray-900 flex items-center gap-1.5 cursor-pointer"
+                onClick={() => openNonChatView('mod_desk')}
+                title="Panel Moderator"
+                className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                  stageView === 'mod_desk'
+                    ? 'bg-emerald-600 text-white rounded-2xl'
+                    : 'bg-emerald-950/70 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white'
+                }`}
               >
-                <PhoneCall className="size-3.5 text-emerald-600" />
-                <span className="hidden sm:inline">
-                  Call ({countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS})
-                </span>
+                <Shield className="size-4" />
               </button>
             )}
-            {stageView === 'group_call' && activeGroup && (
+
+            {isVerifiedAdmin && (
               <button
                 type="button"
-                onClick={() => setStageView('group_chat')}
-                className="min-h-[40px] px-3 py-1.5 border border-gray-200 hover:bg-gray-50 rounded-xl text-xs font-semibold text-gray-900 flex items-center gap-1.5 cursor-pointer"
+                onClick={() => openNonChatView('moderation')}
+                title="Panel Admin (Khusus Owner)"
+                className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                  stageView === 'moderation'
+                    ? 'bg-amber-500 text-zinc-950 rounded-2xl'
+                    : 'bg-amber-950/60 text-amber-400 border border-amber-500/35 hover:bg-amber-500 hover:text-zinc-950'
+                }`}
               >
-                <Hash className="size-3.5" />
-                <span>Chat Grup</span>
+                <ShieldAlert className="size-4" />
               </button>
             )}
 
@@ -1500,415 +1369,1524 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 type="button"
                 onClick={() => setShowExitConfirm(true)}
                 title="Kembali ke JST-OSINT"
-                className="min-h-[40px] px-3 py-1.5 border border-gray-200 hover:bg-gray-100 rounded-xl text-xs font-semibold text-gray-800 flex items-center gap-1.5 cursor-pointer"
+                className="w-11 h-11 rounded-full hover:rounded-2xl bg-[#313338] hover:bg-rose-600 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer shrink-0 transition-all"
               >
-                <X className="size-4" />
-                <span className="hidden sm:inline">Tutup</span>
+                <ArrowLeft className="size-4" />
+              </button>
+            )}
+          </>
+        )}
+      </>
+    );
+  };
+
+  const renderChannelListContent = () => (
+    <>
+      {/* Top Brand Bar */}
+      <div className="h-13 px-3.5 border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-bold text-sm text-white truncate tracking-tight">
+            {activeGroup && isGroupMember ? activeGroup.name : 'JST Room Chat'}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={cycleTheme}
+            title={`Ganti tema gelap (aktif: ${theme.label})`}
+            className="hidden md:flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-400 hover:text-white hover:bg-white/[0.07] cursor-pointer transition-colors"
+          >
+            <Palette className="size-3.5" />
+            <span>{theme.label}</span>
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={() => setShowExitConfirm(true)}
+              className="md:hidden min-h-[36px] px-2.5 py-1 rounded-lg bg-white/[0.06] hover:bg-rose-600/80 text-zinc-200 text-xs font-medium flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="size-3.5" />
+              <span>Keluar</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Scrollable Channels & Groups */}
+      <div className="flex-1 overflow-y-auto oc-scrollbar p-2.5 space-y-4">
+        {activeGroup && isGroupMember ? (
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => openPublicRoom(false)}
+              className="text-xs font-medium text-zinc-400 hover:text-white flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-white/[0.05] cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="size-3.5" />
+              <span>Semua Saluran</span>
+            </button>
+
+            <div className={`${theme.surface} border border-white/[0.06] rounded-xl p-3 space-y-2`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-xs text-white truncate">{activeGroup.name}</span>
+                {activeGroup.visibility === 'private' ? (
+                  <Lock className="size-3.5 text-amber-400 shrink-0" />
+                ) : (
+                  <Globe className="size-3.5 text-emerald-400 shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-zinc-400 line-clamp-2 leading-relaxed">
+                {activeGroup.description || 'Grup diskusi & panggilan suara/video'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(activeGroup.id);
+                  setCopiedGroupId(true);
+                  if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+                  copyTimerRef.current = setTimeout(() => setCopiedGroupId(false), 2000);
+                }}
+                className="w-full min-h-[34px] px-2.5 py-1 bg-white/[0.04] border border-white/[0.07] hover:bg-white/[0.09] rounded-lg text-[11px] font-mono text-zinc-300 flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span className="truncate">ID: {activeGroup.id}</span>
+                {copiedGroupId ? (
+                  <Check className="size-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Copy className="size-3.5 text-zinc-400 shrink-0" />
+                )}
+              </button>
+            </div>
+
+            <div className="space-y-0.5">
+              <div className="px-2 pt-1 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                Saluran Grup
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageView('group_chat');
+                  setMobilePane('stage');
+                }}
+                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'group_chat'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <Hash className="size-4 text-zinc-400 shrink-0" />
+                <span className="truncate">obrolan-grup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageView('group_call');
+                  setMobilePane('stage');
+                }}
+                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  stageView === 'group_call'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Volume2 className="size-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">suara-video</span>
+                </span>
+                <span className="text-[11px] tabular-nums text-zinc-400">
+                  {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Search & Quick Group Actions */}
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="size-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={groupSearch}
+                  onChange={(e) => setGroupSearch(e.target.value)}
+                  placeholder="Cari saluran atau grup..."
+                  className={`w-full min-h-[38px] pl-8 pr-3 ${theme.surface} border border-white/[0.06] rounded-lg text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-white/20`}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupError(null);
+                    setGroupModalMode('create');
+                  }}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Plus className="size-3.5 text-emerald-400" />
+                  <span>Buat Grup</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupError(null);
+                    setGroupModalMode('join');
+                  }}
+                  className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.11] text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <KeyRound className="size-3.5 text-zinc-400" />
+                  <span>Gabung ID</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Public Channels */}
+            <div className="space-y-0.5">
+              <div className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                Saluran Utama
+              </div>
+              <button
+                type="button"
+                onClick={() => openPublicRoom(true)}
+                className={`w-full min-h-[42px] px-2.5 py-2 rounded-lg text-sm font-medium flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  stageView === 'public_chat' && !activeGroup
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Hash className="size-4 text-zinc-400 shrink-0" />
+                  <span>ruang-publik</span>
+                </span>
+                <span className="text-[11px] text-zinc-500 tabular-nums">
+                  {publicMessages.length}
+                </span>
+              </button>
+            </div>
+
+            {/* Groups Directory */}
+            <div className="space-y-0.5">
+              <div className="px-2 pb-1 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                <span>Grup ({filteredGroups.length})</span>
+                {loadingGroups && <span className="text-[10px] font-normal lowercase">memuat...</span>}
+              </div>
+              {filteredGroups.length === 0 ? (
+                <p className="px-2.5 py-3 text-xs text-zinc-500">
+                  {groupSearch.trim()
+                    ? 'Tidak ada grup yang cocok.'
+                    : 'Belum ada grup. Buat grup publik atau privat pertamamu.'}
+                </p>
+              ) : (
+                filteredGroups.map((grp) => {
+                  const liveCount = countLiveCallParticipants(grp);
+                  return (
+                    <button
+                      key={grp.id}
+                      type="button"
+                      onClick={() => void handleJoinGroup(grp.id)}
+                      className="w-full min-h-[44px] px-2.5 py-2 rounded-lg text-left flex items-center justify-between gap-2 text-zinc-300 hover:bg-white/[0.05] hover:text-white cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {grp.visibility === 'private' ? (
+                          <Lock className="size-3.5 text-amber-400 shrink-0" />
+                        ) : (
+                          <Hash className="size-4 text-zinc-500 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate">{grp.name}</div>
+                          {grp.description && (
+                            <div className="text-[11px] text-zinc-500 truncate">{grp.description}</div>
+                          )}
+                        </div>
+                      </div>
+                      {liveCount > 0 && (
+                        <span className="flex items-center gap-1 text-[11px] text-emerald-400 tabular-nums shrink-0">
+                          <Volume2 className="size-3.5" />
+                          {liveCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Quick Workspace Menu (Desktop convenience; strictly gated for Mod/Admin) */}
+            <div className="hidden md:block space-y-0.5 pt-1 border-t border-white/[0.06]">
+              <div className="px-2 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+                Fitur Komunitas
+              </div>
+              <button
+                type="button"
+                onClick={() => openNonChatView('marketplace')}
+                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'marketplace'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <Store className="size-4 shrink-0" />
+                <span>Marketplace Online</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNonChatView('store')}
+                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'store'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <Sparkles className="size-4 shrink-0" />
+                <span>Toko Bingkai (QRIS)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNonChatView('profile')}
+                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                  stageView === 'profile'
+                    ? theme.activeNav
+                    : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
+                }`}
+              >
+                <UserCircle2 className="size-4 shrink-0" />
+                <span>Profil &amp; Peringkat</span>
+              </button>
+
+              {isVerifiedModerator && (
+                <button
+                  type="button"
+                  onClick={() => openNonChatView('mod_desk')}
+                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer transition-colors ${
+                    stageView === 'mod_desk'
+                      ? 'bg-emerald-600/25 text-emerald-200 border border-emerald-500/30'
+                      : 'text-emerald-400 hover:bg-emerald-500/10'
+                  }`}
+                >
+                  <Shield className="size-4 shrink-0" />
+                  <span>Panel Moderator</span>
+                </button>
+              )}
+
+              {isVerifiedAdmin && (
+                <button
+                  type="button"
+                  onClick={() => openNonChatView('moderation')}
+                  className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                    stageView === 'moderation'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-500/35'
+                      : 'text-amber-400 hover:bg-amber-500/10'
+                  }`}
+                >
+                  <ShieldAlert className="size-4 shrink-0" />
+                  <span>Panel Admin</span>
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Pinned User Mini-Bar (OwnCord / Discord Classic) */}
+      <div className={`${theme.surface} border-t border-white/[0.06] px-2.5 py-2 flex items-center justify-between gap-2 shrink-0 ${showMobileBottomBar ? 'mb-14 md:mb-0' : ''}`}>
+        <button
+          type="button"
+          onClick={() => openNonChatView('profile')}
+          className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-lg p-1 hover:bg-white/[0.05] cursor-pointer transition-colors"
+        >
+          <LuxuryAvatarFrame
+            avatarUrl={myProfile.avatarUrl}
+            username={myProfile.displayName || myProfile.username}
+            frameId={myProfile.equippedFrame}
+            size="xs"
+            isDaoSovereign={myProfile.isDaoSovereign}
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-white truncate flex items-center gap-1">
+              <span className="truncate">{myProfile.displayName || myProfile.username}</span>
+              {isVerifiedAdmin && <Crown className="size-3 text-amber-400 shrink-0" />}
+              {isVerifiedModerator && <Shield className="size-3 text-emerald-400 shrink-0" />}
+            </div>
+            <div className="text-[10px] text-zinc-400 truncate tabular-nums">
+              {isMyMuteActive
+                ? 'Di-mute sementara'
+                : `Lv. ${myProfile.isDaoSovereign ? 99999 : myProgress.level} · ${myProgress.realmName}`}
+            </div>
+          </div>
+        </button>
+        <button
+          type="button"
+          onClick={() => void signOutAccount()}
+          title="Keluar Akun Google"
+          className="w-8 h-8 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-white/[0.06] flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+        >
+          <LogOut className="size-4" />
+        </button>
+      </div>
+    </>
+  );
+
+  const renderMessageStream = () => {
+    if (activeMessages.length === 0) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center py-16 text-center px-6">
+          <div className={`w-14 h-14 rounded-2xl ${theme.surface} border border-white/[0.07] text-zinc-300 flex items-center justify-center mb-4`}>
+            <Hash className="size-7" />
+          </div>
+          <p className="text-base font-bold text-white">
+            Selamat datang di #{stageView === 'group_chat' ? activeGroup?.name || 'obrolan-grup' : 'ruang-publik'}
+          </p>
+          <p className="text-xs text-zinc-400 mt-1.5 max-w-xs leading-relaxed">
+            Belum ada pesan di saluran ini. Kirim teks, foto, atau stiker untuk mulai diskusi dan raih +25 EXP kultivasi.
+          </p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="py-3">
+        {/* Channel intro header */}
+        <div className="px-4 pb-4 mb-2 border-b border-white/[0.06]">
+          <div className="flex items-center gap-2 text-white font-bold text-base">
+            <Hash className="size-5 text-zinc-400" />
+            <span className="truncate">
+              {stageView === 'group_chat' ? activeGroup?.name || 'obrolan-grup' : 'ruang-publik'}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            {stageView === 'group_chat'
+              ? activeGroup?.description || `Menampilkan hingga ${MAX_CHAT_VISIBLE_LIMIT} pesan terbaru grup.`
+              : `Saluran diskusi terbuka JST · menampilkan hingga ${MAX_CHAT_VISIBLE_LIMIT} pesan terbaru.`}
+          </p>
+        </div>
+
+        {activeMessages.map((msg, idx) => {
+          const prev = idx > 0 ? activeMessages[idx - 1] : null;
+          const prevDay = prev ? new Date(prev.createdAtMs).toDateString() : null;
+          const currDay = new Date(msg.createdAtMs).toDateString();
+          const showDayDivider = !prev || prevDay !== currDay;
+
+          const isGrouped =
+            Boolean(prev) &&
+            !showDayDivider &&
+            !msg.replyToName &&
+            prev!.senderUid === msg.senderUid &&
+            Math.abs(msg.createdAtMs - prev!.createdAtMs) <= GROUP_COLLAPSE_WINDOW_MS;
+
+          const cachedSender = profileCache[msg.senderUid];
+          const isMine = msg.senderUid === myProfile.uid;
+          const canDelete =
+            isMine ||
+            isVerifiedAdmin ||
+            (stageView === 'group_chat' && activeGroup?.ownerUid === myProfile.uid);
+          const isSenderDao = Boolean(cachedSender?.isDaoSovereign || msg.isDaoSovereign);
+          const isSenderMod = !isSenderDao && moderatorUids.has(msg.senderUid);
+          const effectiveLevel = isSenderDao ? 99999 : msg.senderLevel;
+          const realmInfo = getRealmForLevel(effectiveLevel, isSenderDao);
+          const activeFrame = cachedSender?.equippedFrame || msg.senderFrame;
+          const activeAvatar = cachedSender?.avatarUrl || '';
+          const activeName = cachedSender?.displayName || cachedSender?.username || msg.senderName;
+          const safePhoto = sanitizeSafeMediaUrl(msg.imageUrl, 140000);
+          const sticker = msg.stickerId ? getStickerById(msg.stickerId) : undefined;
+          const isPureSticker = msg.messageType === 'sticker' && Boolean(sticker) && !msg.text;
+          const senderCustomBadges = getAwardedBadgesForUid(msg.senderUid);
+          const visibleCustomBadges = senderCustomBadges.slice(0, 2);
+          const extraBadgeCount = Math.max(0, senderCustomBadges.length - visibleCustomBadges.length);
+          const senderIsMuted = isStaff && isMuteActive(mutedUsersMap[msg.senderUid], nowMs);
+
+          const nameColorClass = isSenderDao
+            ? 'text-amber-400'
+            : isSenderMod
+              ? 'text-emerald-400'
+              : isMine
+                ? 'text-indigo-200'
+                : 'text-zinc-100';
+
+          return (
+            <React.Fragment key={msg.id}>
+              {showDayDivider && (
+                <div className="flex items-center gap-3 px-4 my-3 select-none">
+                  <div className="flex-1 h-px bg-white/[0.08]" />
+                  <span className="text-[11px] font-semibold text-zinc-500">
+                    {formatDayLabel(msg.createdAtMs)}
+                  </span>
+                  <div className="flex-1 h-px bg-white/[0.08]" />
+                </div>
+              )}
+
+              <div
+                className={`group relative px-3 sm:px-4 hover:bg-white/[0.03] transition-colors ${
+                  isGrouped ? 'py-[2px]' : 'pt-2.5 pb-0.5 mt-1'
+                }`}
+              >
+                {/* Floating Hover Action Toolbar (Discord / OwnCord style) */}
+                <div className="absolute right-3 -top-2.5 z-10 hidden sm:group-hover:flex items-center gap-0.5 bg-[#232428] border border-white/10 rounded-lg p-0.5 shadow-lg">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReplyTo({
+                        name: activeName,
+                        snippet:
+                          msg.text ||
+                          (safePhoto ? '[Foto]' : sticker ? `[Stiker ${sticker.caption}]` : '')
+                      })
+                    }
+                    title="Balas pesan"
+                    className="p-1.5 text-zinc-400 hover:text-white hover:bg-white/10 rounded-md cursor-pointer"
+                  >
+                    <Reply className="size-3.5" />
+                  </button>
+                  {isStaff && !isMine && !isSenderDao && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenSenderProfile(msg.senderUid)}
+                      title="Inspeksi / Moderasi pengguna"
+                      className="p-1.5 text-zinc-400 hover:text-amber-300 hover:bg-white/10 rounded-md cursor-pointer"
+                    >
+                      <VolumeX className="size-3.5" />
+                    </button>
+                  )}
+                  {canDelete &&
+                    (confirmDeleteMsgId === msg.id ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(msg.id)}
+                        onBlur={() => setConfirmDeleteMsgId(null)}
+                        className="px-2 py-1 bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold rounded-md cursor-pointer"
+                      >
+                        Hapus?
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteMessage(msg.id)}
+                        title="Hapus pesan"
+                        className="p-1.5 text-zinc-400 hover:text-rose-400 hover:bg-white/10 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </button>
+                    ))}
+                </div>
+
+                {/* Discord curved reply connector */}
+                {msg.replyToName && (
+                  <div className="flex items-center gap-1.5 pl-4 mb-1 text-[11px] text-zinc-400 min-w-0">
+                    <span className="w-6 h-2.5 border-t-2 border-l-2 border-zinc-600 rounded-tl-md shrink-0 mt-1" />
+                    <Reply className="size-3 text-zinc-500 shrink-0" />
+                    <span className="font-semibold text-zinc-300 shrink-0">{msg.replyToName}</span>
+                    <span className="truncate text-zinc-400">{msg.replyToSnippet}</span>
+                  </div>
+                )}
+
+                <div className="flex items-start gap-3">
+                  {/* Left Avatar / Compact Hover Timestamp Gutter */}
+                  {isGrouped ? (
+                    <div className="w-10 shrink-0 text-right pt-0.5 select-none">
+                      <span className="text-[10px] text-zinc-500 tabular-nums opacity-0 group-hover:opacity-100 transition-opacity">
+                        {formatMessageTime(msg.createdAtMs)}
+                      </span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenSenderProfile(msg.senderUid)}
+                      className="w-10 shrink-0 flex justify-center pt-0.5 cursor-pointer"
+                      title={`Lihat profil ${activeName}`}
+                    >
+                      <LuxuryAvatarFrame
+                        avatarUrl={activeAvatar}
+                        username={activeName}
+                        frameId={activeFrame}
+                        size="xs"
+                        isDaoSovereign={isSenderDao}
+                      />
+                    </button>
+                  )}
+
+                  {/* Message Content Column */}
+                  <div className="flex-1 min-w-0 space-y-1">
+                    {!isGrouped && (
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 leading-snug">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenSenderProfile(msg.senderUid)}
+                          className={`text-[13.5px] font-semibold hover:underline cursor-pointer ${nameColorClass}`}
+                        >
+                          {activeName}
+                        </button>
+
+                        {isSenderDao && (
+                          <AchievementBadgeSvg badge={SYSTEM_OWNER_BADGE} variant="compact" />
+                        )}
+                        {isSenderMod && (
+                          <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
+                        )}
+                        {visibleCustomBadges.map((b) => (
+                          <span key={b.id} className="inline-flex">
+                            <AchievementBadgeSvg badge={b} variant="compact" />
+                          </span>
+                        ))}
+                        {extraBadgeCount > 0 && (
+                          <span className="text-[10px] font-semibold text-zinc-400">
+                            +{extraBadgeCount}
+                          </span>
+                        )}
+
+                        <span className="text-[11px] text-zinc-500 tabular-nums">
+                          Lv. {effectiveLevel}
+                          <span className="hidden sm:inline"> · {msg.senderRealm || realmInfo.realmName}</span>
+                        </span>
+
+                        {senderIsMuted && (
+                          <VolumeX
+                            className="size-3 text-amber-400 shrink-0"
+                            aria-label="Sedang di-mute"
+                          />
+                        )}
+
+                        <span className="text-[10px] text-zinc-500 tabular-nums ml-0.5">
+                          {formatMessageTime(msg.createdAtMs)}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Body: Pure Sticker OR Text + Image */}
+                    {isPureSticker && sticker ? (
+                      <div className="pt-0.5">
+                        <StickerCard
+                          badge={sticker.badge}
+                          caption={sticker.caption}
+                          bgFrom={sticker.bgFrom}
+                          bgTo={sticker.bgTo}
+                          accent={sticker.accent}
+                        />
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {msg.text && (
+                          <p className="text-[14px] text-zinc-200 whitespace-pre-wrap break-words leading-[1.42]">
+                            {msg.text}
+                          </p>
+                        )}
+                        {safePhoto && (
+                          <button
+                            type="button"
+                            onClick={() => setZoomedImageUrl(safePhoto)}
+                            className="block rounded-xl overflow-hidden border border-white/10 max-w-xs sm:max-w-sm cursor-zoom-in bg-black/30"
+                          >
+                            <img
+                              src={safePhoto}
+                              alt="Lampiran foto"
+                              referrerPolicy="no-referrer"
+                              className="max-h-72 w-auto object-cover"
+                            />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Compact Mobile Inline Actions */}
+                    <div className="flex sm:hidden items-center gap-3 pt-0.5 text-[11px] text-zinc-500">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReplyTo({
+                            name: activeName,
+                            snippet:
+                              msg.text ||
+                              (safePhoto ? '[Foto]' : sticker ? `[Stiker ${sticker.caption}]` : '')
+                          })
+                        }
+                        className="hover:text-zinc-200 flex items-center gap-1 py-0.5 cursor-pointer"
+                      >
+                        <Reply className="size-3" />
+                        <span>Balas</span>
+                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteMessage(msg.id)}
+                          className={`flex items-center gap-1 py-0.5 cursor-pointer ${
+                            confirmDeleteMsgId === msg.id ? 'text-rose-400 font-bold' : 'hover:text-rose-400'
+                          }`}
+                        >
+                          <Trash2 className="size-3" />
+                          <span>{confirmDeleteMsgId === msg.id ? 'Konfirmasi hapus?' : 'Hapus'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </React.Fragment>
+          );
+        })}
+        <div ref={chatBottomRef} className="h-2" />
+      </div>
+    );
+  };
+
+  const renderRightDrawerContent = () => {
+    if (!rightDrawer) return null;
+
+    if (rightDrawer === 'media') {
+      return (
+        <div className="flex flex-col h-full">
+          <div className="h-13 px-3.5 border-b border-white/[0.06] flex items-center justify-between shrink-0">
+            <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
+              <ImageIcon className="size-4 text-zinc-400" />
+              <span>Media Saluran ({channelMediaItems.length})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRightDrawer(null)}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              aria-label="Tutup panel media"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto oc-scrollbar p-3">
+            {channelMediaItems.length === 0 ? (
+              <div className="py-12 text-center space-y-2">
+                <ImageIcon className="size-8 mx-auto text-zinc-600" />
+                <p className="text-xs text-zinc-400">Belum ada foto dibagikan di saluran ini.</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                {channelMediaItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setZoomedImageUrl(item.url)}
+                    className="group relative aspect-square rounded-xl overflow-hidden border border-white/10 bg-black/40 cursor-zoom-in"
+                  >
+                    <img
+                      src={item.url}
+                      alt={`Foto oleh ${item.senderName}`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                    />
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent px-2 py-1.5 text-left">
+                      <div className="text-[10px] font-medium text-white truncate">
+                        {item.senderName}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const renderMemberGroup = (
+      title: string,
+      rows: typeof channelMembers.members,
+      toneClass: string
+    ) => {
+      if (rows.length === 0) return null;
+      return (
+        <div className="space-y-1">
+          <div className="px-2 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-zinc-500">
+            {title} — {rows.length}
+          </div>
+          {rows.map((u) => {
+            const muted = isStaff && isMuteActive(mutedUsersMap[u.uid], nowMs);
+            return (
+              <button
+                key={u.uid}
+                type="button"
+                onClick={() => void handleOpenSenderProfile(u.uid)}
+                className="w-full min-h-[44px] px-2 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+              >
+                <LuxuryAvatarFrame
+                  avatarUrl={u.avatarUrl}
+                  username={u.name}
+                  frameId={u.frameId}
+                  size="xs"
+                  isDaoSovereign={u.isDao}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className={`text-xs font-semibold truncate flex items-center gap-1 ${toneClass}`}>
+                    <span className="truncate">{u.name}</span>
+                    {u.isDao && <Crown className="size-3 text-amber-400 shrink-0" />}
+                    {u.isMod && <Shield className="size-3 text-emerald-400 shrink-0" />}
+                    {muted && <VolumeX className="size-3 text-amber-400 shrink-0" />}
+                  </div>
+                  <div className="text-[10px] text-zinc-500 tabular-nums">Lv. {u.level}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      );
+    };
+
+    return (
+      <div className="flex flex-col h-full">
+        <div className="h-13 px-3.5 border-b border-white/[0.06] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
+            <Users className="size-4 text-zinc-400" />
+            <span>Anggota ({channelMembers.total})</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRightDrawer(null)}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
+            aria-label="Tutup daftar anggota"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto oc-scrollbar p-2 space-y-2">
+          {renderMemberGroup('DAO Surgawi', channelMembers.admins, 'text-amber-400')}
+          {renderMemberGroup('Moderator', channelMembers.mods, 'text-emerald-400')}
+          {renderMemberGroup('Anggota Aktif', channelMembers.members, 'text-zinc-200')}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} text-zinc-100 flex flex-col md:flex-row overflow-hidden`}>
+      {/* ==================== DESKTOP SERVER RAIL (72px) ==================== */}
+      <aside className={`hidden md:flex w-[72px] shrink-0 ${theme.rail} flex-col items-center py-3 gap-2 overflow-y-auto oc-scrollbar`}>
+        {renderServerRailItems(false)}
+      </aside>
+
+      {/* ==================== DESKTOP CHANNEL SIDEBAR (248px) ==================== */}
+      <aside className={`hidden md:flex w-[248px] shrink-0 ${theme.sidebar} border-r border-white/[0.06] flex-col h-full rounded-tl-xl overflow-hidden`}>
+        {renderChannelListContent()}
+      </aside>
+
+      {/* ==================== MOBILE ANDROID DUAL-COLUMN OWNCORD DRAWER ==================== */}
+      <div
+        className={`${
+          mobilePane === 'list' ? 'flex md:hidden' : 'hidden'
+        } flex-1 min-h-0 w-full ${theme.rail} overflow-hidden`}
+      >
+        <aside className={`w-[64px] shrink-0 ${theme.rail} flex flex-col items-center py-3 gap-2 pb-18 overflow-y-auto oc-scrollbar`}>
+          {renderServerRailItems(true)}
+        </aside>
+        <section className={`flex-1 min-w-0 ${theme.sidebar} rounded-tl-2xl border-t border-l border-white/[0.07] flex flex-col overflow-hidden`}>
+          {renderChannelListContent()}
+        </section>
+      </div>
+
+      {/* ==================== MAIN STAGE ==================== */}
+      <main
+        className={`${
+          mobilePane === 'stage' ? 'flex' : 'hidden md:flex'
+        } flex-1 min-w-0 min-h-0 ${theme.stage} flex-col relative overflow-hidden`}
+      >
+        {/* Top Stage Header */}
+        <header className={`h-13 px-2.5 sm:px-4 border-b border-white/[0.06] ${theme.header} backdrop-blur-xs flex items-center justify-between gap-2 shrink-0`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (stageView === 'group_call' && activeGroup) {
+                  setStageView('group_chat');
+                } else {
+                  setMobilePane('list');
+                }
+              }}
+              className="md:hidden min-w-[40px] min-h-[40px] rounded-xl text-zinc-300 hover:text-white hover:bg-white/[0.08] flex items-center justify-center cursor-pointer shrink-0"
+              aria-label="Buka daftar saluran"
+            >
+              <ArrowLeft className="size-5" />
+            </button>
+
+            {stageView === 'group_call' && (
+              <button
+                type="button"
+                onClick={() => setStageView('group_chat')}
+                className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="size-3.5" />
+                <span>Chat</span>
+              </button>
+            )}
+
+            {isChatStage ? (
+              <Hash className="size-4.5 text-zinc-400 shrink-0" />
+            ) : stageView === 'group_call' ? (
+              <Volume2 className="size-4.5 text-emerald-400 shrink-0" />
+            ) : stageView === 'marketplace' ? (
+              <Store className="size-4.5 text-zinc-300 shrink-0" />
+            ) : stageView === 'store' ? (
+              <Sparkles className="size-4.5 text-amber-400 shrink-0" />
+            ) : stageView === 'profile' ? (
+              <UserCircle2 className="size-4.5 text-zinc-300 shrink-0" />
+            ) : stageView === 'mod_desk' ? (
+              <Shield className="size-4.5 text-emerald-400 shrink-0" />
+            ) : (
+              <ShieldAlert className="size-4.5 text-amber-400 shrink-0" />
+            )}
+
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-white truncate tracking-tight">
+                {stageTitle}
+              </h1>
+              {isChatStage && (
+                <p className="text-[11px] text-zinc-400 truncate hidden sm:block">
+                  {stageView === 'group_chat'
+                    ? `${activeGroup?.visibility === 'private' ? 'Grup privat' : 'Grup publik'} · ${channelMembers.total} aktif`
+                    : `Saluran publik · ${channelMembers.total} aktif`}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {expToast && (
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold animate-pulse">
+                {expToast}
+              </span>
+            )}
+
+            {stageView === 'group_chat' && activeGroup && isGroupMember && (
+              <button
+                type="button"
+                onClick={() => setStageView('group_call')}
+                title="Masuk panggilan suara & video grup"
+                className="min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl text-emerald-400 hover:text-white hover:bg-emerald-600/80 flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <PhoneCall className="size-4.5" />
+                <span className="hidden sm:inline text-xs font-semibold tabular-nums">
+                  {countLiveCallParticipants(activeGroup)}/{MAX_GROUP_CALL_PARTICIPANTS}
+                </span>
+              </button>
+            )}
+
+            {isChatStage && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setRightDrawer((prev) => (prev === 'media' ? null : 'media'))}
+                  title="Media saluran"
+                  className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                    rightDrawer === 'media'
+                      ? 'bg-white/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                  }`}
+                  aria-label="Media saluran"
+                >
+                  <ImageIcon className="size-4.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightDrawer((prev) => (prev === 'members' ? null : 'members'))}
+                  title="Daftar anggota"
+                  className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                    rightDrawer === 'members'
+                      ? 'bg-white/15 text-white'
+                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                  }`}
+                  aria-label="Daftar anggota"
+                >
+                  <Users className="size-4.5" />
+                </button>
+              </>
+            )}
+
+            {!isChatStage && onClose && (
+              <button
+                type="button"
+                onClick={() => setShowExitConfirm(true)}
+                className="md:hidden min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] text-zinc-300 hover:text-white text-xs font-medium cursor-pointer"
+              >
+                Keluar
               </button>
             )}
           </div>
         </header>
 
-        {/* Stage Content Body */}
-        {isChatStage ? (
-          <>
-            {/* Scrollable WhatsApp-style Message Feed */}
-            <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3 sm:p-5 bg-[#F6F7F9]">
-              {renderChatBubbles()}
-            </div>
-
-            {/* Sticker Picker Tray */}
-            {showStickerTray && (
-              <div className="border-t border-gray-200 bg-white p-3 sm:p-4 max-h-60 overflow-y-auto">
-                <div className="flex items-center justify-between mb-2.5">
-                  <span className="text-xs font-bold text-gray-800">Pilih Stiker JST</span>
-                  <button
-                    type="button"
-                    onClick={() => setShowStickerTray(false)}
-                    className="text-xs text-gray-500 hover:text-gray-900 cursor-pointer"
-                  >
-                    Tutup
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
-                  {JST_CHAT_STICKERS.map((stk) => (
-                    <button
-                      key={stk.id}
-                      type="button"
-                      disabled={sendingMsg}
-                      onClick={() => void handleSendSticker(stk.id)}
-                      className="p-2.5 rounded-xl border border-gray-200 hover:border-gray-400 flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform active:scale-95"
-                      style={{
-                        background: `linear-gradient(135deg, ${stk.bgFrom}, ${stk.bgTo})`
-                      }}
-                    >
-                      <span className="text-2xl leading-none">{stk.badge}</span>
-                      <span
-                        className="text-[10px] font-bold tracking-tight uppercase truncate max-w-full"
-                        style={{ color: stk.accent }}
+        {/* Body + Optional Right Drawer */}
+        <div className="flex-1 min-h-0 flex overflow-hidden relative">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+            {isChatStage ? (
+              <>
+                {/* Message Stream */}
+                <div
+                  ref={chatScrollRef}
+                  className="flex-1 min-h-0 overflow-y-auto oc-scrollbar"
+                >
+                  {stageView === 'group_chat' && activeGroup && !isGroupMember ? (
+                    <div className="h-full flex flex-col items-center justify-center p-6 text-center space-y-3">
+                      <Lock className="size-8 text-amber-400" />
+                      <p className="text-sm font-semibold text-white">Memverifikasi keanggotaan grup...</p>
+                      <button
+                        type="button"
+                        onClick={() => void handleJoinGroup(activeGroup.id)}
+                        className={`min-h-[42px] px-4 py-2 ${theme.accentBg} ${theme.accentHover} text-white text-xs font-semibold rounded-xl cursor-pointer`}
                       >
-                        {stk.caption}
-                      </span>
-                    </button>
-                  ))}
+                        Gabung ke {activeGroup.name}
+                      </button>
+                    </div>
+                  ) : (
+                    renderMessageStream()
+                  )}
                 </div>
-              </div>
-            )}
 
-            {/* Staged Photo Preview */}
-            {stagedPhotoUrl && (
-              <div className="border-t border-gray-200 bg-gray-50 px-4 py-2.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={stagedPhotoUrl}
-                    alt="Pratinjau foto"
-                    className="h-14 w-14 object-cover rounded-lg border border-gray-200"
-                  />
-                  <span className="text-xs font-medium text-gray-700 truncate">
-                    Foto siap dikirim (bisa ditambah keterangan)
-                  </span>
+                {/* Chat Composer / Active Mute Lockout Banner */}
+                <div className="px-3 sm:px-4 pb-3 pt-1 pb-safe shrink-0 relative">
+                  {chatError && (
+                    <div className="mb-2 px-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/35 text-xs text-rose-200 flex items-center justify-between gap-2">
+                      <span className="break-words">{chatError}</span>
+                      <button
+                        type="button"
+                        onClick={() => setChatError(null)}
+                        className="p-0.5 text-rose-300 hover:text-white cursor-pointer shrink-0"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {isMyMuteActive && myMute ? (
+                    <div className="px-4 py-3 rounded-xl bg-amber-950/45 border border-amber-500/35 flex items-start sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <VolumeX className="size-5 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-amber-200 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span>Anda sedang di-mute</span>
+                            <span className="inline-flex items-center gap-1 text-amber-300 font-mono tabular-nums">
+                              <Clock className="size-3" />
+                              Sisa {formatRemainingMute(myMute.mutedUntilMs, nowMs)}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-amber-200/80 mt-0.5 break-words">
+                            Alasan: {myMute.reason || 'Melanggar aturan ruang chat'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Sticker Tray Popover */}
+                      {showStickerTray && (
+                        <div className={`mb-2 p-3 rounded-2xl ${theme.surface} border border-white/10 shadow-2xl`}>
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-xs font-bold text-zinc-200">Stiker JST</span>
+                            <button
+                              type="button"
+                              onClick={() => setShowStickerTray(false)}
+                              className="p-1 rounded-lg text-zinc-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="size-3.5" />
+                            </button>
+                          </div>
+                          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 max-h-48 overflow-y-auto oc-scrollbar">
+                            {JST_CHAT_STICKERS.map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                disabled={sendingMsg}
+                                onClick={() => void handleSendSticker(st.id)}
+                                className="hover:scale-[1.03] active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
+                              >
+                                <StickerCard
+                                  badge={st.badge}
+                                  caption={st.caption}
+                                  bgFrom={st.bgFrom}
+                                  bgTo={st.bgTo}
+                                  accent={st.accent}
+                                  compact
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Reply Preview Strip */}
+                      {replyTo && (
+                        <div className={`px-3 py-1.5 rounded-t-xl ${theme.surface} border-t border-x border-white/[0.07] flex items-center justify-between gap-2 text-xs`}>
+                          <div className="flex items-center gap-1.5 min-w-0 text-zinc-300">
+                            <Reply className="size-3.5 text-zinc-400 shrink-0" />
+                            <span className="shrink-0 text-zinc-400">Membalas</span>
+                            <span className="font-semibold text-white shrink-0">{replyTo.name}</span>
+                            <span className="truncate text-zinc-400">· {replyTo.snippet}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyTo(null)}
+                            className="p-1 text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Staged Photo Preview */}
+                      {stagedPhotoUrl && (
+                        <div className={`px-3 py-2 ${theme.surface} border-x border-t border-white/[0.07] ${replyTo ? '' : 'rounded-t-xl'} flex items-center gap-3`}>
+                          <img
+                            src={stagedPhotoUrl}
+                            alt="Pratinjau foto"
+                            className="h-14 w-14 rounded-lg object-cover border border-white/10"
+                          />
+                          <div className="flex-1 min-w-0 text-xs text-zinc-300">
+                            Foto siap dikirim
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setStagedPhotoUrl('')}
+                            className="p-1.5 rounded-lg bg-white/10 hover:bg-rose-600 text-zinc-200 cursor-pointer"
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      <input
+                        ref={photoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => void handlePickPhoto(e)}
+                        className="hidden"
+                      />
+
+                      <form
+                        onSubmit={(e) => void handleSubmitChatForm(e)}
+                        className={`${theme.input} border border-white/[0.07] ${
+                          replyTo || stagedPhotoUrl ? 'rounded-b-xl' : 'rounded-xl'
+                        } px-1.5 py-1 flex items-center gap-1`}
+                      >
+                        <button
+                          type="button"
+                          disabled={uploadingPhoto || sendingMsg}
+                          onClick={() => photoInputRef.current?.click()}
+                          title="Kirim foto"
+                          className="min-w-[40px] min-h-[40px] rounded-lg text-zinc-400 hover:text-white hover:bg-white/[0.08] flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0 transition-colors"
+                        >
+                          <ImagePlus className="size-5" />
+                        </button>
+
+                        <input
+                          type="text"
+                          value={draftText}
+                          onChange={(e) => setDraftText(e.target.value)}
+                          maxLength={1000}
+                          placeholder={
+                            uploadingPhoto
+                              ? 'Mengompres foto...'
+                              : `Kirim pesan ke #${
+                                  stageView === 'group_chat'
+                                    ? activeGroup?.name || 'obrolan-grup'
+                                    : 'ruang-publik'
+                                }`
+                          }
+                          className="flex-1 min-w-0 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 px-1.5 py-2 focus:outline-none"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => setShowStickerTray((prev) => !prev)}
+                          title="Stiker"
+                          className={`min-w-[40px] min-h-[40px] rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-colors ${
+                            showStickerTray
+                              ? 'bg-white/15 text-amber-300'
+                              : 'text-zinc-400 hover:text-white hover:bg-white/[0.08]'
+                          }`}
+                        >
+                          <Smile className="size-5" />
+                        </button>
+
+                        <button
+                          type="submit"
+                          disabled={sendingMsg || uploadingPhoto || (!draftText.trim() && !stagedPhotoUrl)}
+                          title="Kirim pesan"
+                          className={`min-w-[40px] min-h-[40px] rounded-lg ${theme.accentBg} ${theme.accentHover} disabled:bg-white/[0.06] disabled:text-zinc-500 text-white flex items-center justify-center cursor-pointer shrink-0 transition-colors`}
+                        >
+                          <Send className="size-4" />
+                        </button>
+                      </form>
+                    </>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStagedPhotoUrl('')}
-                  className="p-2 text-gray-500 hover:text-red-600 cursor-pointer"
-                  aria-label="Hapus lampiran foto"
-                >
-                  <X className="size-4" />
-                </button>
+              </>
+            ) : stageView === 'group_call' && activeGroup ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-4">
+                <WebRtcCallRoom
+                  group={activeGroup}
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  activeMute={isMyMuteActive ? myMute : null}
+                />
               </div>
-            )}
-
-            {/* Reply Strip */}
-            {replyTo && (
-              <div className="border-t border-gray-200 bg-gray-50 px-4 py-2 flex items-center justify-between gap-2 text-xs text-gray-700">
-                <span className="truncate">
-                  Membalas <strong className="text-gray-900">{replyTo.name}</strong>: {replyTo.snippet}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setReplyTo(null)}
-                  className="text-gray-500 hover:text-gray-900 font-semibold cursor-pointer shrink-0"
-                >
-                  Batal
-                </button>
+            ) : stageView === 'profile' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <ProfileEditorPanel
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  isVerifiedModerator={isVerifiedModerator}
+                  moderatorUids={moderatorUids}
+                  bannedUids={bannedUidSet}
+                  allBadges={achievementBadges}
+                  userBadgesMap={userBadgesMap}
+                  mutedUsersMap={mutedUsersMap}
+                  onOpenFrameStore={(frameId) => {
+                    setPreselectedFrameId(frameId || null);
+                    setStageView('store');
+                  }}
+                />
               </div>
-            )}
-
-            {chatError && (
-              <div className="border-t border-red-200 bg-red-50 px-4 py-2 text-xs text-red-700">
-                {chatError}
+            ) : stageView === 'store' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <FrameStoreQrisPanel
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  preselectedFrameId={preselectedFrameId}
+                  onClearPreselected={() => setPreselectedFrameId(null)}
+                />
               </div>
-            )}
+            ) : stageView === 'marketplace' ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <MarketplacePanel
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  isVerifiedModerator={isVerifiedModerator}
+                  moderatorUids={moderatorUids}
+                  onInspectSeller={(uid) => void handleOpenSenderProfile(uid)}
+                />
+              </div>
+            ) : stageView === 'mod_desk' && isStaff ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <ModeratorPanel
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  isVerifiedModerator={isVerifiedModerator}
+                  moderatorUids={moderatorUids}
+                  mutedUsers={allMutedUsers}
+                  onInspectProfile={(prof) => setInspectedProfile(prof)}
+                />
+              </div>
+            ) : stageView === 'moderation' && isVerifiedAdmin ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <AdminBanPanel
+                  myProfile={myProfile}
+                  bannedUsers={bannedUsers}
+                  moderators={moderators}
+                  mutedUsers={allMutedUsers}
+                  allBadges={achievementBadges}
+                  userBadgesMap={userBadgesMap}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  onInspectProfile={(prof) => setInspectedProfile(prof)}
+                />
+              </div>
+            ) : null}
+          </div>
 
-            {/* WhatsApp-style Composer Bar */}
-            <form
-              onSubmit={handleSubmitChatForm}
-              className="p-2.5 sm:p-3 border-t border-gray-200 bg-white flex items-center gap-2 shrink-0"
-            >
-              <input
-                ref={photoInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={(e) => void handlePickPhoto(e)}
-                className="hidden"
+          {/* Right Drawer (Inline on lg+, Slide-over Sheet on < lg) */}
+          {isChatStage && rightDrawer && (
+            <>
+              <div
+                className="lg:hidden fixed inset-0 z-30 bg-black/55 backdrop-blur-xs"
+                onClick={() => setRightDrawer(null)}
               />
-
-              <button
-                type="button"
-                onClick={() => setShowStickerTray((p) => !p)}
-                title="Kirim Stiker"
-                className={`min-h-[44px] min-w-[44px] rounded-full flex items-center justify-center cursor-pointer transition-colors shrink-0 ${
-                  showStickerTray
-                    ? 'bg-gray-900 text-white'
-                    : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
-                }`}
+              <aside
+                className={`fixed lg:static inset-y-0 right-0 z-40 w-[272px] max-w-[85vw] shrink-0 ${theme.sidebar} border-l border-white/[0.07] shadow-2xl lg:shadow-none`}
               >
-                <Smile className="size-5" />
-              </button>
-
-              <button
-                type="button"
-                disabled={uploadingPhoto}
-                onClick={() => photoInputRef.current?.click()}
-                title="Kirim Foto"
-                className="min-h-[44px] min-w-[44px] rounded-full text-gray-600 hover:bg-gray-100 hover:text-gray-900 flex items-center justify-center cursor-pointer transition-colors shrink-0"
-              >
-                <ImagePlus className="size-5" />
-              </button>
-
-              <input
-                type="text"
-                maxLength={1000}
-                value={draftText}
-                onChange={(e) => setDraftText(e.target.value)}
-                placeholder={
-                  uploadingPhoto
-                    ? 'Mengompres foto...'
-                    : stageView === 'group_chat' && activeGroup
-                      ? `Kirim pesan ke ${activeGroup.name}...`
-                      : 'Ketik pesan di ruang diskusi publik...'
-                }
-                className="flex-1 min-h-[44px] px-4 py-2 bg-gray-100 border border-transparent focus:border-gray-300 focus:bg-white rounded-full text-sm text-gray-900 placeholder:text-gray-500 outline-none"
-              />
-
-              <button
-                type="submit"
-                disabled={sendingMsg || uploadingPhoto || (!draftText.trim() && !stagedPhotoUrl)}
-                aria-label="Kirim Pesan"
-                className="min-h-[44px] min-w-[44px] px-3 sm:px-4 bg-gray-900 hover:bg-gray-800 disabled:opacity-40 text-white text-xs font-semibold rounded-full flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
-              >
-                <Send className="size-4" />
-                <span className="hidden sm:inline">{sendingMsg ? 'Mengirim' : 'Kirim'}</span>
-              </button>
-            </form>
-          </>
-        ) : stageView === 'group_call' && activeGroup ? (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <WebRtcCallRoom
-              group={activeGroup}
-              myProfile={myProfile}
-              isVerifiedAdmin={isVerifiedAdmin}
-            />
-          </div>
-        ) : stageView === 'profile' ? (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <div className="max-w-5xl mx-auto">
-              <ProfileEditorPanel
-                myProfile={myProfile}
-                isVerifiedAdmin={isVerifiedAdmin}
-                bannedUids={bannedUidSet}
-                onOpenFrameStore={(frameId) => {
-                  setPreselectedFrameId(frameId || null);
-                  setStageView('store');
-                }}
-              />
-            </div>
-          </div>
-        ) : stageView === 'marketplace' ? (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <div className="max-w-5xl mx-auto">
-              <MarketplacePanel
-                myProfile={myProfile}
-                isVerifiedAdmin={isVerifiedAdmin}
-                onInspectSeller={(uid) => void handleOpenSenderProfile(uid)}
-              />
-            </div>
-          </div>
-        ) : stageView === 'moderation' && isVerifiedAdmin ? (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <div className="max-w-5xl mx-auto">
-              <AdminBanPanel
-                myProfile={myProfile}
-                isVerifiedAdmin={isVerifiedAdmin}
-                bannedUsers={bannedUsers}
-                onInspectProfile={(prof) => setInspectedProfile(prof)}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-[#F6F7F9]">
-            <div className="max-w-5xl mx-auto">
-              <FrameStoreQrisPanel
-                myProfile={myProfile}
-                isVerifiedAdmin={isVerifiedAdmin}
-                preselectedFrameId={preselectedFrameId}
-                onClearPreselected={() => setPreselectedFrameId(null)}
-              />
-            </div>
-          </div>
-        )}
+                {renderRightDrawerContent()}
+              </aside>
+            </>
+          )}
+        </div>
       </main>
 
-      {/* CREATE / JOIN GROUP MODAL */}
+      {/* ==================== ANDROID BOTTOM TAB BAR (< md) ==================== */}
+      {showMobileBottomBar && (
+        <nav
+          aria-label="Navigasi utama"
+          className={`md:hidden fixed inset-x-0 bottom-0 z-30 ${theme.surface} border-t border-white/[0.08] pb-safe`}
+        >
+          <div className="h-14 flex items-center justify-around px-1">
+            <button
+              type="button"
+              onClick={() => {
+                setStageView(activeGroup && isGroupMember ? 'group_chat' : 'public_chat');
+                setMobilePane('list');
+              }}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'list' || isChatStage ? 'text-white' : 'text-zinc-500'
+              }`}
+            >
+              <MessageCircle className="size-4.5" />
+              <span>Ruang</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNonChatView('marketplace')}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'stage' && stageView === 'marketplace' ? 'text-white' : 'text-zinc-500'
+              }`}
+            >
+              <Store className="size-4.5" />
+              <span>Pasar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNonChatView('store')}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'stage' && stageView === 'store' ? 'text-white' : 'text-zinc-500'
+              }`}
+            >
+              <Sparkles className="size-4.5" />
+              <span>Toko</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNonChatView('profile')}
+              className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                mobilePane === 'stage' && stageView === 'profile' ? 'text-white' : 'text-zinc-500'
+              }`}
+            >
+              <UserCircle2 className="size-4.5" />
+              <span>Profil</span>
+            </button>
+
+            {isVerifiedModerator && (
+              <button
+                type="button"
+                onClick={() => openNonChatView('mod_desk')}
+                className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                  mobilePane === 'stage' && stageView === 'mod_desk'
+                    ? 'text-emerald-300'
+                    : 'text-emerald-500/80'
+                }`}
+              >
+                <Shield className="size-4.5" />
+                <span>Mod</span>
+              </button>
+            )}
+
+            {isVerifiedAdmin && (
+              <button
+                type="button"
+                onClick={() => openNonChatView('moderation')}
+                className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                  mobilePane === 'stage' && stageView === 'moderation'
+                    ? 'text-amber-300'
+                    : 'text-amber-500/85'
+                }`}
+              >
+                <ShieldAlert className="size-4.5" />
+                <span>Admin</span>
+              </button>
+            )}
+          </div>
+        </nav>
+      )}
+
+      {/* ==================== CREATE / JOIN GROUP MODAL ==================== */}
       {groupModalMode && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setGroupModalMode(null)}
         >
           <div
-            className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-2xl text-gray-900"
+            className="w-full max-w-md bg-[#2b2d31] border border-white/10 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xl text-zinc-100"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-base font-bold text-gray-900">
-                {groupModalMode === 'create' ? 'Buat Grup Baru' : 'Gabung Grup via ID / Kode'}
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white">
+                {groupModalMode === 'create' ? 'Buat Grup Baru' : 'Gabung Grup via ID'}
               </h3>
               <button
                 type="button"
                 onClick={() => setGroupModalMode(null)}
-                className="p-1.5 text-gray-500 hover:text-gray-900 rounded-lg cursor-pointer"
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer"
               >
                 <X className="size-4" />
               </button>
             </div>
 
             {groupError && (
-              <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700">
+              <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/35 text-xs text-rose-200">
                 {groupError}
               </div>
             )}
 
             {groupModalMode === 'create' ? (
-              <form onSubmit={handleCreateGroup} className="space-y-3.5">
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  maxLength={48}
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  placeholder="Nama grup (mis. Ruang Santai)"
-                  className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-sm text-gray-900 outline-none"
-                />
-                <input
-                  type="text"
-                  maxLength={160}
-                  value={newGroupDesc}
-                  onChange={(e) => setNewGroupDesc(e.target.value)}
-                  placeholder="Deskripsi singkat grup"
-                  className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none"
-                />
+              <form onSubmit={(e) => void handleCreateGroup(e)} className="space-y-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Nama Grup
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={48}
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="Contoh: Tim Riset OSINT"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#1e1f22] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Deskripsi Singkat
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={newGroupDesc}
+                    onChange={(e) => setNewGroupDesc(e.target.value)}
+                    placeholder="Topik diskusi atau tujuan grup"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#1e1f22] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setNewGroupVisibility('public')}
-                    className={`min-h-[42px] px-3 py-2 border text-xs font-semibold rounded-xl cursor-pointer ${
+                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                       newGroupVisibility === 'public'
-                        ? 'border-gray-900 bg-gray-900 text-white'
-                        : 'border-gray-200 bg-white text-gray-700'
+                        ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-200'
+                        : 'bg-[#1e1f22] border-white/10 text-zinc-400 hover:text-white'
                     }`}
                   >
-                    Grup Publik
+                    <Globe className="size-3.5" />
+                    <span>Publik</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setNewGroupVisibility('private')}
-                    className={`min-h-[42px] px-3 py-2 border text-xs font-semibold rounded-xl cursor-pointer ${
+                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                       newGroupVisibility === 'private'
-                        ? 'border-gray-900 bg-gray-900 text-white'
-                        : 'border-gray-200 bg-white text-gray-700'
+                        ? 'bg-amber-600/20 border-amber-500/50 text-amber-200'
+                        : 'bg-[#1e1f22] border-white/10 text-zinc-400 hover:text-white'
                     }`}
                   >
-                    Grup Privat
+                    <Lock className="size-3.5" />
+                    <span>Privat</span>
                   </button>
                 </div>
+
                 {newGroupVisibility === 'private' && (
-                  <input
-                    type="text"
-                    required
-                    minLength={4}
-                    maxLength={32}
-                    value={newGroupInviteCode}
-                    onChange={(e) => setNewGroupInviteCode(e.target.value)}
-                    placeholder="Kode undangan privat (min. 4 karakter)"
-                    className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none"
-                  />
+                  <div>
+                    <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                      Kode Undangan (min. 4 karakter)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      minLength={4}
+                      maxLength={32}
+                      value={newGroupInviteCode}
+                      onChange={(e) => setNewGroupInviteCode(e.target.value)}
+                      placeholder="Buat kode rahasia grup"
+                      className="w-full min-h-[42px] px-3 rounded-xl bg-[#1e1f22] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
                 )}
+
                 <button
                   type="submit"
                   disabled={creatingGroup}
-                  className="w-full min-h-[46px] bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                  className={`w-full min-h-[44px] ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors`}
                 >
-                  {creatingGroup ? 'Membuat Grup...' : 'Buat & Masuk Grup'}
+                  {creatingGroup ? 'Membuat Grup...' : 'Buat Grup Sekarang'}
                 </button>
               </form>
             ) : (
-              <div className="space-y-3.5">
-                <input
-                  type="text"
-                  value={joinGroupIdInput}
-                  onChange={(e) => setJoinGroupIdInput(e.target.value)}
-                  placeholder="Tempel ID Grup (mis. grp_...)"
-                  className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none"
-                />
-                <input
-                  type="text"
-                  value={joinInviteInput}
-                  onChange={(e) => setJoinInviteInput(e.target.value)}
-                  placeholder="Kode undangan (wajib jika grup privat)"
-                  className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none"
-                />
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleJoinGroup(joinGroupIdInput, joinInviteInput || undefined);
+                }}
+                className="space-y-3.5"
+              >
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    ID Grup
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={joinGroupIdInput}
+                    onChange={(e) => setJoinGroupIdInput(e.target.value)}
+                    placeholder="Tempel ID grup di sini"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#1e1f22] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Kode Undangan (khusus grup privat)
+                  </label>
+                  <input
+                    type="text"
+                    value={joinInviteInput}
+                    onChange={(e) => setJoinInviteInput(e.target.value)}
+                    placeholder="Kosongkan jika grup publik"
+                    className="w-full min-h-[42px] px-3 rounded-xl bg-[#1e1f22] border border-white/10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-indigo-400"
+                  />
+                </div>
                 <button
-                  type="button"
+                  type="submit"
                   disabled={joiningGroup || !joinGroupIdInput.trim()}
-                  onClick={() => void handleJoinGroup(joinGroupIdInput, joinInviteInput)}
-                  className="w-full min-h-[46px] bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                  className={`w-full min-h-[44px] ${theme.accentBg} ${theme.accentHover} disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer transition-colors`}
                 >
-                  {joiningGroup ? 'Bergabung...' : 'Gabung Sekarang'}
+                  {joiningGroup ? 'Bergabung...' : 'Gabung Grup'}
                 </button>
-              </div>
+              </form>
             )}
           </div>
         </div>
       )}
 
-      {/* PHOTO LIGHTBOX MODAL */}
+      {/* ==================== ZOOMED IMAGE LIGHTBOX ==================== */}
       {zoomedImageUrl && (
         <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-black/90 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setZoomedImageUrl(null)}
         >
           <button
             type="button"
             onClick={() => setZoomedImageUrl(null)}
-            className="absolute top-4 right-4 min-h-[42px] min-w-[42px] rounded-full bg-white text-gray-900 flex items-center justify-center cursor-pointer"
-            aria-label="Tutup Foto"
+            className="absolute top-4 right-4 min-w-[44px] min-h-[44px] rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer"
+            aria-label="Tutup gambar"
           >
             <X className="size-5" />
           </button>
           <img
             src={zoomedImageUrl}
-            alt="Foto diperbesar"
-            className="max-w-full max-h-[85vh] rounded-xl object-contain"
+            alt="Tampilan penuh"
+            referrerPolicy="no-referrer"
             onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-[94vw] object-contain rounded-xl shadow-2xl"
           />
         </div>
       )}
 
+      {/* ==================== PUBLIC PROFILE + MODERATION MODAL ==================== */}
       <PublicProfileModal
         profile={inspectedProfile}
         onClose={() => setInspectedProfile(null)}
         viewerIsDaoAdmin={isVerifiedAdmin}
-        adminUid={myProfile.uid}
-        bannedUids={bannedUidSet}
+        viewerIsModerator={isVerifiedModerator}
+        actorUid={myProfile.uid}
+        actorName={myProfile.displayName || myProfile.username}
+        adminUid={isVerifiedAdmin ? myProfile.uid : ''}
+        isTargetModerator={inspectedIsMod}
+        targetBadges={inspectedProfile ? getAwardedBadgesForUid(inspectedProfile.uid) : []}
+        allBadges={achievementBadges}
+        activeMute={activeMuteForInspected}
+        bannedUids={isVerifiedAdmin ? bannedUidSet : undefined}
+        onBanChanged={() => {
+          setInspectedProfile(null);
+        }}
       />
 
-      {/* EXIT CHAT ROOM CONFIRMATION MODAL */}
-      {showExitConfirm && onClose && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowExitConfirm(false)}
-        >
-          <div
-            className="w-full max-w-sm bg-white border border-gray-200 rounded-2xl p-6 space-y-5 shadow-2xl text-gray-900 text-center"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="text-sm font-semibold text-gray-900 leading-relaxed">
-              Apakah anda ingin keluar dari mode chat room?
-            </p>
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExitConfirm(false);
-                  onClose();
-                }}
-                className="min-h-[42px] px-4 py-2 bg-gray-900 hover:bg-gray-800 text-white text-xs font-semibold rounded-xl cursor-pointer transition-colors"
-              >
-                Yes
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowExitConfirm(false)}
-                className="min-h-[42px] px-4 py-2 border border-gray-200 bg-white hover:bg-gray-50 text-gray-900 text-xs font-semibold rounded-xl cursor-pointer transition-colors"
-              >
-                No
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* ==================== EXIT CONFIRMATION MODAL ==================== */}
+      {renderExitConfirmModal()}
     </div>
   );
 }

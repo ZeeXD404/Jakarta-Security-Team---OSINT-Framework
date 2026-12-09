@@ -326,7 +326,9 @@
         "priceIdr": { "type": "integer" },
         "imageUrl": { "type": "string", "minLength": 0, "maxLength": 125000 },
         "contactInfo": { "type": "string", "minLength": 3, "maxLength": 80 },
-        "status": { "type": "string", "enum": ["available", "sold"] },
+        "status": { "type": "string", "enum": ["available", "sold", "rejected"] },
+        "rejectedReason": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "rejectedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -348,6 +350,67 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Moderator": {
+      "title": "Moderator",
+      "description": "PII-free registry of moderators appointed exclusively by lolzedever@gmail.com (grants automatic Moderator badge, timed mute, and marketplace reject powers).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "grantedByUid", "grantedAt"]
+    },
+    "MutedUser": {
+      "title": "MutedUser",
+      "description": "Timed mute record blocking a member from sending chat messages or joining calls until mutedUntil.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "mutedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mutedByName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "durationMinutes": { "type": "integer" },
+        "mutedAt": { "type": "string", "format": "date-time" },
+        "mutedUntil": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "reason", "mutedByUid", "mutedByName", "durationMinutes", "mutedAt", "mutedUntil"]
+    },
+    "AchievementBadge": {
+      "title": "AchievementBadge",
+      "description": "Admin-created animated SVG profile achievement badge inspired by github-profile-badge.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 28 },
+        "subtitle": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "style": { "type": "string", "enum": ["glitch", "neon", "explosion", "holo", "terminal", "royal"] },
+        "icon": { "type": "string" },
+        "primaryColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "secondaryColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "bgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "textColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "speed": { "type": "string", "enum": ["slow", "normal", "fast"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "subtitle", "style", "icon", "primaryColor", "secondaryColor", "bgColor", "textColor", "speed", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "UserBadges": {
+      "title": "UserBadges",
+      "description": "Mapping of achievement badge IDs awarded to a user exclusively by the owner admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "badgeIds": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "badgeIds", "updatedByUid", "updatedAt"]
     },
     "MarketplaceOrder": {
       "title": "MarketplaceOrder",
@@ -394,15 +457,31 @@
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminSentinel" },
-      "description": "Admin authorization registry."
+      "description": "Exclusive owner admin sentinel (lolzedever@gmail.com only)."
+    },
+    "/moderators/{userId}": {
+      "schema": { "$ref": "#/entities/Moderator" },
+      "description": "Appointed moderator registry (automatic Moderator badge, timed mute, marketplace rejection)."
+    },
+    "/muted_users/{userId}": {
+      "schema": { "$ref": "#/entities/MutedUser" },
+      "description": "Active timed mute records blocking messaging and group call joins."
+    },
+    "/achievement_badges/{badgeId}": {
+      "schema": { "$ref": "#/entities/AchievementBadge" },
+      "description": "Custom animated SVG achievement badge templates controlled by owner admin."
+    },
+    "/user_badges/{userId}": {
+      "schema": { "$ref": "#/entities/UserBadges" },
+      "description": "Per-user list of awarded achievement badge IDs."
     },
     "/banned_users/{userId}": {
       "schema": { "$ref": "#/entities/BannedUser" },
-      "description": "Banned accounts blocked across the JST application."
+      "description": "Banned accounts blocked across the JST application (strictly admin-only)."
     },
     "/profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Public cultivation & Discord Nameplate profiles, frames, banners, and EXP progression."
+      "description": "Public cultivation & OwnCord profiles, frames, banners, and EXP progression."
     },
     "/public_messages/{messageId}": {
       "schema": { "$ref": "#/entities/PublicChatMessage" },

@@ -12,6 +12,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHexColor(val) {
+      return val is string && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,21 +36,40 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    // Exclusive Owner Admin: strictly locked to lolzedever@gmail.com
     function isBootstrappedOwner() {
       return isVerifiedUser() && request.auth.token.email == 'lolzedever@gmail.com';
     }
 
     function isAdmin() {
-      return isBootstrappedOwner() || (
-        isVerifiedUser() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return isBootstrappedOwner();
     }
 
     function isNotBanned() {
       return isSignedIn() && (
         isAdmin() ||
         !exists(/databases/$(database)/documents/banned_users/$(request.auth.uid))
+      );
+    }
+
+    // Appointed Moderator (managed strictly by Admin; never sees Admin features)
+    function isModerator() {
+      return isVerifiedUser() &&
+        !isAdmin() &&
+        isNotBanned() &&
+        exists(/databases/$(database)/documents/moderators/$(request.auth.uid));
+    }
+
+    function isStaff() {
+      return isAdmin() || isModerator();
+    }
+
+    function isNotMuted() {
+      return isAdmin() || (
+        isSignedIn() && (
+          !exists(/databases/$(database)/documents/muted_users/$(request.auth.uid)) ||
+          get(/databases/$(database)/documents/muted_users/$(request.auth.uid)).data.mutedUntil <= request.time
+        )
       );
     }
 
@@ -90,6 +113,74 @@ service cloud.firestore {
         data.keys().hasOnly(['email', 'grantedAt']) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
         data.grantedAt is timestamp;
+    }
+
+    function isValidModerator(data) {
+      return data.keys().hasAll(['uid', 'username', 'grantedByUid', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'grantedByUid', 'grantedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.grantedByUid is string && data.grantedByUid.size() >= 1 && data.grantedByUid.size() <= 128 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidMutedUser(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'reason', 'mutedByUid', 'mutedByName',
+          'durationMinutes', 'mutedAt', 'mutedUntil'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'reason', 'mutedByUid', 'mutedByName',
+          'durationMinutes', 'mutedAt', 'mutedUntil'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        data.mutedByUid is string && data.mutedByUid.size() >= 1 && data.mutedByUid.size() <= 128 &&
+        data.mutedByName is string && data.mutedByName.size() >= 1 && data.mutedByName.size() <= 32 &&
+        data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 525600 &&
+        data.mutedAt is timestamp &&
+        data.mutedUntil is timestamp;
+    }
+
+    function isValidAchievementBadge(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'subtitle', 'style', 'icon',
+          'primaryColor', 'secondaryColor', 'bgColor', 'textColor',
+          'speed', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'subtitle', 'style', 'icon',
+          'primaryColor', 'secondaryColor', 'bgColor', 'textColor',
+          'speed', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 28 &&
+        data.subtitle is string && data.subtitle.size() <= 64 &&
+        data.style in ['glitch', 'neon', 'explosion', 'holo', 'terminal', 'royal'] &&
+        data.icon in [
+          'crown', 'shield', 'star', 'flame', 'bolt', 'trophy', 'code', 'bug',
+          'eye', 'gem', 'rocket', 'sword', 'heart', 'medal', 'skull', 'terminal'
+        ] &&
+        isValidHexColor(data.primaryColor) &&
+        isValidHexColor(data.secondaryColor) &&
+        isValidHexColor(data.bgColor) &&
+        isValidHexColor(data.textColor) &&
+        data.speed in ['slow', 'normal', 'fast'] &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserBadges(data) {
+      return data.keys().hasAll(['uid', 'badgeIds', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'badgeIds', 'updatedByUid', 'updatedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.badgeIds is list &&
+        data.badgeIds.size() <= 24 &&
+        (data.badgeIds.size() == 0 || data.badgeIds[0] is string) &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp;
     }
 
     function isValidBannedUser(data) {
@@ -299,7 +390,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'sellerUid', 'sellerName', 'sellerFrame', 'sellerLevel',
           'sellerIsDao', 'title', 'description', 'category', 'condition',
-          'priceIdr', 'imageUrl', 'contactInfo', 'status', 'createdAt', 'updatedAt'
+          'priceIdr', 'imageUrl', 'contactInfo', 'status',
+          'rejectedReason', 'rejectedByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.sellerUid is string && data.sellerUid.size() >= 1 && data.sellerUid.size() <= 128 &&
@@ -314,7 +406,9 @@ service cloud.firestore {
         data.priceIdr is int && data.priceIdr >= 1000 && data.priceIdr <= 1000000000 &&
         isValidMediaUrl(data.imageUrl, 125000) &&
         data.contactInfo is string && data.contactInfo.size() >= 3 && data.contactInfo.size() <= 80 &&
-        data.status in ['available', 'sold'] &&
+        data.status in ['available', 'sold', 'rejected'] &&
+        (!('rejectedReason' in data) || (data.rejectedReason is string && data.rejectedReason.size() <= 200)) &&
+        (!('rejectedByUid' in data) || (data.rejectedByUid is string && data.rejectedByUid.size() <= 128)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -348,14 +442,14 @@ service cloud.firestore {
 
     // ==================== COLLECTION RULES ====================
 
-    // Private User PII & Account Doc
+    // Private User PII & Account Doc (Owner only or strict Admin lolzedever@gmail.com)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
       allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
         isValidUserAccount(incoming()) &&
         incoming().uid == userId &&
-        (incoming().role == 'user' || (isBootstrappedOwner() && incoming().role == 'admin')) &&
+        (incoming().role == 'user' || (isAdmin() && incoming().role == 'admin')) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isVerifiedUser() &&
@@ -370,19 +464,82 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Trusted Admin Registry
+    // Exclusive Admin Sentinel (strictly invisible to non-admin users & moderators)
     match /admins/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow get: if isValidId(userId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(userId) &&
+      allow create: if isValidId(userId) && isAdmin() && isOwner(userId) &&
         isValidAdminSentinel(incoming()) &&
-        incoming().grantedAt == request.time &&
-        ((isBootstrappedOwner() && isOwner(userId)) || isAdmin());
+        incoming().grantedAt == request.time;
       allow update: if false;
       allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
-    // Banned Users Registry (Admin-managed, globally blocks app access)
+    // Appointed Moderators Registry (PII-free public badge lookup; managed strictly by Admin)
+    match /moderators/{userId} {
+      allow get: if isValidId(userId) && (isNotBanned() || isAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
+      allow create, update: if isValidId(userId) && isAdmin() &&
+        userId != request.auth.uid &&
+        isValidModerator(incoming()) &&
+        incoming().uid == userId &&
+        incoming().grantedByUid == request.auth.uid &&
+        incoming().grantedAt == request.time;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Muted Users Registry (Timed chat & voice mute; managed by Admin & Moderators)
+    match /muted_users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
+      allow list: if isStaff();
+      allow create, update: if isValidId(userId) && isStaff() &&
+        userId != request.auth.uid &&
+        !exists(/databases/$(database)/documents/admins/$(userId)) &&
+        (isAdmin() || !exists(/databases/$(database)/documents/moderators/$(userId))) &&
+        isValidMutedUser(incoming()) &&
+        incoming().uid == userId &&
+        incoming().mutedByUid == request.auth.uid &&
+        incoming().mutedAt == request.time &&
+        incoming().mutedUntil > request.time &&
+        incoming().mutedUntil <= request.time + duration.value(366, 'd');
+      allow delete: if isValidId(userId) && (
+        isAdmin() ||
+        (isModerator() && !exists(/databases/$(database)/documents/moderators/$(userId)))
+      );
+    }
+
+    // Custom Animated SVG Achievement Badges (Readable by members, controlled strictly by Admin)
+    match /achievement_badges/{badgeId} {
+      allow get: if isValidId(badgeId) && (isNotBanned() || isAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
+      allow create: if isValidId(badgeId) && isAdmin() &&
+        isValidAchievementBadge(incoming()) &&
+        incoming().id == badgeId &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(badgeId) && isAdmin() &&
+        isValidAchievementBadge(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(badgeId) && isAdmin();
+    }
+
+    // Awarded User Badges Mapping (PII-free; awarded/revoked strictly by Admin)
+    match /user_badges/{userId} {
+      allow get: if isValidId(userId) && (isNotBanned() || isAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
+      allow create, update: if isValidId(userId) && isAdmin() &&
+        isValidUserBadges(incoming()) &&
+        incoming().uid == userId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Banned Users Registry (Strictly Admin-only; invisible to moderators & other members)
     match /banned_users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
@@ -396,7 +553,7 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
-    // Public Cultivation & Discord Nameplate Profiles (PII-free)
+    // Public Cultivation & OwnCord Profiles (PII-free)
     match /profiles/{userId} {
       allow get: if isValidId(userId) && (isNotBanned() || isAdmin());
       allow list: if isSignedIn() && (isNotBanned() || isAdmin());
@@ -422,9 +579,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: Admin manages user roles, EXP/levels, frames, and sovereign status
+          // Tier 1: Exclusive Admin manages user roles, EXP/levels, frames, and sovereign status
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'equippedFrame', 'equippedNameplate', 'roles', 'exp', 'messageCount', 'isDaoSovereign', 'updatedAt'])) ||
-          // Tier 2A: Profile & Discord Nameplate cosmetic edits (cannot equip locked frames)
+          // Tier 2A: Profile cosmetic edits (cannot equip locked frames)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -434,9 +591,10 @@ service cloud.firestore {
             ]) &&
             (incoming().equippedFrame == 'none' || incoming().equippedFrame in existing().unlockedFrames || isAdmin())
           ) ||
-          // Tier 2B: Fixed +25 EXP increment per message with 2s anti-spam cooldown
+          // Tier 2B: Fixed +25 EXP increment per message with 2s anti-spam cooldown (blocked while muted)
           (
             isOwner(userId) &&
+            isNotMuted() &&
             incoming().diff(existing()).affectedKeys().hasOnly(['exp', 'messageCount', 'lastExpAt', 'updatedAt']) &&
             incoming().exp == existing().exp + 25 &&
             incoming().messageCount == existing().messageCount + 1 &&
@@ -451,7 +609,7 @@ service cloud.firestore {
     match /public_messages/{messageId} {
       allow get: if isValidId(messageId) && isNotBanned();
       allow list: if isNotBanned() || isAdmin();
-      allow create: if isValidId(messageId) && isVerifiedUser() && isNotBanned() &&
+      allow create: if isValidId(messageId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
         isValidPublicMessage(incoming()) &&
         incoming().id == messageId &&
         incoming().senderUid == request.auth.uid &&
@@ -467,7 +625,7 @@ service cloud.firestore {
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && isNotBanned();
       allow list: if isNotBanned() || isAdmin();
-      allow create: if isValidId(groupId) && isVerifiedUser() && isNotBanned() &&
+      allow create: if isValidId(groupId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
         isValidChatGroup(incoming()) &&
         incoming().id == groupId &&
         incoming().ownerUid == request.auth.uid &&
@@ -544,7 +702,7 @@ service cloud.firestore {
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
         allow list: if isValidId(groupId) && isNotBanned() &&
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
-        allow create: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() && isNotBanned() &&
+        allow create: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
           isValidGroupMessage(incoming()) &&
           incoming().id == messageId &&
           incoming().groupId == groupId &&
@@ -570,7 +728,7 @@ service cloud.firestore {
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
         allow list: if isValidId(groupId) && isNotBanned() &&
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
-        allow create: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isOwner(participantId) &&
+        allow create: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isNotMuted() && isOwner(participantId) &&
           isValidCallParticipant(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().joinedAt == request.time &&
@@ -600,7 +758,7 @@ service cloud.firestore {
           (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
         allow list: if isValidId(groupId) && isNotBanned() &&
           (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
-        allow create: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() && isNotBanned() &&
+        allow create: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
           isValidCallSignal(incoming()) &&
           incoming().fromUid == request.auth.uid &&
           incoming().createdAt == request.time &&
@@ -611,7 +769,7 @@ service cloud.firestore {
       }
     }
 
-    // QRIS Frame Purchase Orders (Rp 15.000)
+    // QRIS Frame Purchase Orders (Rp 15.000 — verified strictly by Admin)
     match /frame_orders/{orderId} {
       allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
       allow list: if isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
@@ -638,7 +796,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // JST Online Marketplace Listings
+    // JST Online Marketplace Listings (Admin & Moderators may reject listings)
     match /marketplace_items/{itemId} {
       allow get: if isValidId(itemId) && (isNotBanned() || isAdmin());
       allow list: if isNotBanned() || isAdmin();
@@ -647,6 +805,8 @@ service cloud.firestore {
         incoming().id == itemId &&
         incoming().sellerUid == request.auth.uid &&
         incoming().status == 'available' &&
+        !('rejectedReason' in incoming()) &&
+        !('rejectedByUid' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (incoming().sellerIsDao == false || isAdmin()) &&
@@ -660,7 +820,16 @@ service cloud.firestore {
         (
           isAdmin() ||
           (
+            isModerator() &&
+            !exists(/databases/$(database)/documents/admins/$(existing().sellerUid)) &&
+            incoming().status == 'rejected' &&
+            incoming().rejectedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectedReason', 'rejectedByUid', 'updatedAt'])
+          ) ||
+          (
             existing().sellerUid == request.auth.uid &&
+            existing().status != 'rejected' &&
+            incoming().status in ['available', 'sold'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'category', 'condition',
               'priceIdr', 'imageUrl', 'contactInfo', 'status', 'updatedAt'

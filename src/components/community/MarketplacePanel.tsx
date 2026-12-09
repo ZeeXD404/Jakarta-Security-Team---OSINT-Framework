@@ -6,6 +6,7 @@ import {
   Crown,
   Package,
   Plus,
+  RotateCcw,
   Search,
   ShoppingBag,
   ShoppingCart,
@@ -26,21 +27,27 @@ import {
   createMarketplaceOrder,
   deleteMarketplaceItem,
   formatFriendlyError,
+  rejectMarketplaceItem,
+  restoreMarketplaceItem,
   sanitizeSafeMediaUrl,
   subscribeMarketplaceItems,
   subscribeMyMarketplaceOrders,
   updateMarketplaceItemStatus,
   updateMarketplaceOrderStatus
 } from '../../services/communityService';
+import { SYSTEM_MODERATOR_BADGE } from '../../shared/achievementBadges';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
+import AchievementBadgeSvg from './AchievementBadgeSvg';
 
 interface MarketplacePanelProps {
   myProfile: PublicProfile;
   isVerifiedAdmin?: boolean;
+  isVerifiedModerator?: boolean;
+  moderatorUids?: Set<string>;
   onInspectSeller?: (uid: string) => void;
 }
 
-type MarketSubTab = 'browse' | 'sell' | 'orders';
+type MarketSubTab = 'browse' | 'rejected' | 'sell' | 'orders';
 
 function formatRupiah(amount: number): string {
   return `Rp ${Math.max(0, Math.round(amount)).toLocaleString('id-ID')}`;
@@ -62,8 +69,12 @@ function formatDateTime(ms: number): string {
 export default function MarketplacePanel({
   myProfile,
   isVerifiedAdmin = false,
+  isVerifiedModerator = false,
+  moderatorUids,
   onInspectSeller
 }: MarketplacePanelProps) {
+  const isStaff = isVerifiedAdmin || isVerifiedModerator;
+
   const [subTab, setSubTab] = useState<MarketSubTab>('browse');
   const [items, setItems] = useState<MarketplaceItemRecord[]>([]);
   const [orders, setOrders] = useState<MarketplaceOrderRecord[]>([]);
@@ -92,9 +103,15 @@ export default function MarketplacePanel({
   const [submittingOrder, setSubmittingOrder] = useState(false);
   const [orderError, setOrderError] = useState<string | null>(null);
 
+  // Staff Reject modal state
+  const [rejectItem, setRejectItem] = useState<MarketplaceItemRecord | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectBusy, setRejectBusy] = useState(false);
+
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [globalSuccess, setGlobalSuccess] = useState<string | null>(null);
 
   const photoInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -107,9 +124,22 @@ export default function MarketplacePanel({
     };
   }, [myProfile.uid]);
 
+  const publicBrowseItems = useMemo(
+    () => items.filter((item) => item.status !== 'rejected'),
+    [items]
+  );
+
+  const visibleRejectedItems = useMemo(
+    () =>
+      items.filter(
+        (item) => item.status === 'rejected' && (isStaff || item.sellerUid === myProfile.uid)
+      ),
+    [items, isStaff, myProfile.uid]
+  );
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
+    return publicBrowseItems.filter((item) => {
       if (onlyAvailable && item.status !== 'available') return false;
       if (selectedCategory !== 'all' && item.category !== selectedCategory) return false;
       if (!q) return true;
@@ -120,7 +150,7 @@ export default function MarketplacePanel({
         item.category.toLowerCase().includes(q)
       );
     });
-  }, [items, onlyAvailable, selectedCategory, searchQuery]);
+  }, [publicBrowseItems, onlyAvailable, selectedCategory, searchQuery]);
 
   const pendingOrderCount = useMemo(
     () => orders.filter((o) => o.status === 'pending' || o.status === 'confirmed').length,
@@ -181,13 +211,52 @@ export default function MarketplacePanel({
   };
 
   const handleToggleItemStatus = async (item: MarketplaceItemRecord) => {
+    if (item.status === 'rejected') return;
     setGlobalError(null);
+    setGlobalSuccess(null);
     setBusyActionId(item.id);
     try {
       const nextStatus = item.status === 'available' ? 'sold' : 'available';
       await updateMarketplaceItemStatus(item.id, nextStatus);
     } catch (err: any) {
       setGlobalError(formatFriendlyError(err, 'Gagal memperbarui status barang.'));
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectItem) return;
+    setGlobalError(null);
+    setGlobalSuccess(null);
+    setRejectBusy(true);
+    try {
+      await rejectMarketplaceItem({
+        itemId: rejectItem.id,
+        reason: rejectReason || 'Dagangan melanggar ketentuan Marketplace JST.',
+        actorUid: myProfile.uid
+      });
+      setGlobalSuccess(`Dagangan "${rejectItem.title}" berhasil ditolak.`);
+      setRejectItem(null);
+      setRejectReason('');
+    } catch (err: any) {
+      setGlobalError(formatFriendlyError(err, 'Gagal menolak dagangan.'));
+    } finally {
+      setRejectBusy(false);
+    }
+  };
+
+  const handleRestoreItem = async (item: MarketplaceItemRecord) => {
+    if (!isVerifiedAdmin) return;
+    setGlobalError(null);
+    setGlobalSuccess(null);
+    setBusyActionId(item.id);
+    try {
+      await restoreMarketplaceItem(item.id);
+      setGlobalSuccess(`Dagangan "${item.title}" dipulihkan ke etalase.`);
+    } catch (err: any) {
+      setGlobalError(formatFriendlyError(err, 'Gagal memulihkan dagangan.'));
     } finally {
       setBusyActionId(null);
     }
@@ -200,6 +269,7 @@ export default function MarketplacePanel({
     }
     setConfirmDeleteId(null);
     setGlobalError(null);
+    setGlobalSuccess(null);
     setBusyActionId(itemId);
     try {
       await deleteMarketplaceItem(itemId);
@@ -250,17 +320,229 @@ export default function MarketplacePanel({
     }
   };
 
-  return (
-    <div className="space-y-5 text-gray-900">
-      {/* Header & Navigation Tabs */}
-      <div className="border-b border-gray-200 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+  const showRejectedTab = isStaff || visibleRejectedItems.length > 0;
+  const inputCls =
+    'w-full min-h-[42px] px-3.5 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs sm:text-sm text-[#f2f3f5] placeholder:text-[#80848e] outline-none';
+
+  const renderItemCard = (item: MarketplaceItemRecord) => {
+    const safeImg = sanitizeSafeMediaUrl(item.imageUrl, 125000);
+    const isMine = item.sellerUid === myProfile.uid;
+    const canDelete = isMine || isVerifiedAdmin;
+    const canReject =
+      item.status !== 'rejected' &&
+      (isVerifiedAdmin || (isVerifiedModerator && !item.sellerIsDao));
+    const isSellerMod = Boolean(moderatorUids?.has(item.sellerUid)) && !item.sellerIsDao;
+    const isBusy = busyActionId === item.id;
+
+    return (
+      <div
+        key={item.id}
+        className={`bg-[#1e1f22] border rounded-2xl overflow-hidden flex flex-col justify-between transition-colors ${
+          item.status === 'rejected'
+            ? 'border-[#da373c]/40'
+            : 'border-white/[0.07] hover:border-white/[0.16]'
+        }`}
+      >
         <div>
-          <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-            <Store className="size-5 text-gray-900" />
+          <div className="aspect-[4/3] w-full bg-[#111214] relative overflow-hidden border-b border-white/[0.06]">
+            {safeImg ? (
+              <img
+                src={safeImg}
+                alt={item.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center text-[#80848e] gap-1">
+                <Package className="size-8" />
+                <span className="text-[11px] font-medium">{item.category}</span>
+              </div>
+            )}
+
+            {item.status === 'sold' && (
+              <div className="absolute inset-0 bg-black/65 flex items-center justify-center">
+                <span className="px-3 py-1 bg-[#f2f3f5] text-[#111214] font-extrabold text-xs rounded-lg tracking-wide uppercase">
+                  TERJUAL
+                </span>
+              </div>
+            )}
+
+            {item.status === 'rejected' && (
+              <div className="absolute inset-0 bg-black/70 flex items-center justify-center">
+                <span className="px-3 py-1 bg-[#da373c] text-white font-extrabold text-xs rounded-lg tracking-wide uppercase">
+                  DITOLAK MODERASI
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 space-y-2.5">
+            <div className="text-[11px] text-[#949ba4] font-medium">
+              {item.condition} · {item.category}
+            </div>
+
+            <div className="space-y-0.5">
+              <div className="text-base font-extrabold text-[#f2f3f5] tabular-nums">
+                {formatRupiah(item.priceIdr)}
+              </div>
+              <h4 className="text-sm font-bold text-[#f2f3f5] line-clamp-2">{item.title}</h4>
+            </div>
+
+            <p className="text-xs text-[#b5bac1] line-clamp-3 leading-relaxed">{item.description}</p>
+
+            {item.status === 'rejected' && (
+              <div className="p-2.5 rounded-lg bg-[#da373c]/12 border border-[#da373c]/35 text-[11px] text-[#ff8b8e]">
+                <strong>Alasan penolakan:</strong>{' '}
+                {item.rejectedReason || 'Melanggar ketentuan Marketplace JST.'}
+              </div>
+            )}
+
+            <div className="text-[11px] text-[#949ba4] pt-0.5">
+              Kontak: <strong className="text-[#dbdee1]">{item.contactInfo}</strong>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onInspectSeller?.(item.sellerUid)}
+              className="w-full pt-2.5 border-t border-white/[0.06] flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-85"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <LuxuryAvatarFrame
+                  username={item.sellerName}
+                  frameId={item.sellerFrame}
+                  size="xs"
+                  isDaoSovereign={item.sellerIsDao}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#f2f3f5] truncate flex items-center gap-1">
+                    <span className="truncate">{item.sellerName}</span>
+                    {item.sellerIsDao && <Crown className="size-3 text-[#f0b232] shrink-0" />}
+                    {isSellerMod && (
+                      <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
+                    )}
+                  </div>
+                  <div className="text-[10px] text-[#80848e] tabular-nums">
+                    Lv. {item.sellerIsDao ? 99999 : item.sellerLevel}
+                  </div>
+                </div>
+              </div>
+              <span className="text-[10px] text-[#80848e] shrink-0">
+                {formatDateTime(item.createdAtMs)}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Actions */}
+        <div className="px-4 pb-4 flex items-center gap-1.5">
+          {item.status === 'rejected' ? (
+            isVerifiedAdmin ? (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleRestoreItem(item)}
+                className="flex-1 min-h-[40px] px-3 py-2 bg-[#23a55a] hover:bg-[#1f904e] text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>Pulihkan Dagangan</span>
+              </button>
+            ) : (
+              <div className="flex-1 min-h-[40px] px-3 py-2 bg-[#111214] border border-white/[0.06] text-[#949ba4] text-[11px] font-medium rounded-xl flex items-center justify-center text-center">
+                Ditolak Moderasi
+              </div>
+            )
+          ) : isMine ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleToggleItemStatus(item)}
+              className={`flex-1 min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl cursor-pointer transition-colors disabled:opacity-50 ${
+                item.status === 'available'
+                  ? 'bg-[#23a55a]/15 border border-[#23a55a]/35 text-[#6ee7a0] hover:bg-[#23a55a]/25'
+                  : 'bg-[#5865f2] text-white hover:bg-[#4752c4]'
+              }`}
+            >
+              {item.status === 'available' ? 'Tandai Terjual' : 'Aktifkan Kembali'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={item.status !== 'available'}
+              onClick={() => {
+                setOrderError(null);
+                setOrderQty(1);
+                setCheckoutItem(item);
+              }}
+              className="flex-1 min-h-[40px] px-3 py-2 bg-[#5865f2] hover:bg-[#4752c4] disabled:bg-[#2b2d31] disabled:text-[#80848e] text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <ShoppingCart className="size-3.5" />
+              <span>{item.status === 'available' ? 'Beli / Pesan' : 'Sudah Terjual'}</span>
+            </button>
+          )}
+
+          {canReject && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                setRejectItem(item);
+                setRejectReason('');
+              }}
+              title="Tolak Dagangan (Moderasi)"
+              className="min-h-[40px] px-2.5 bg-[#f0b232]/15 hover:bg-[#f0b232]/25 border border-[#f0b232]/35 text-[#f0b232] text-xs font-semibold rounded-xl flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <XCircle className="size-3.5" />
+              <span className="hidden sm:inline">Tolak</span>
+            </button>
+          )}
+
+          {canDelete && (
+            confirmDeleteId === item.id ? (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void handleDeleteListing(item.id)}
+                  className="min-h-[40px] px-2.5 bg-[#da373c] hover:bg-[#be2d32] text-white text-[11px] font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                >
+                  Hapus?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="min-h-[40px] px-2 bg-[#2b2d31] text-[#dbdee1] text-[11px] font-semibold rounded-xl cursor-pointer"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleDeleteListing(item.id)}
+                title={isMine ? 'Hapus Iklan Saya' : 'Hapus Barang (Admin)'}
+                className="min-h-[40px] min-w-[40px] bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <Trash2 className="size-4" />
+              </button>
+            )
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-5 text-[#f2f3f5]">
+      {/* Header & Navigation Tabs */}
+      <div className="border-b border-white/[0.07] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base sm:text-lg font-bold text-[#f2f3f5] flex items-center gap-2">
+            <Store className="size-5 text-[#5865f2]" />
             <span>Marketplace Online JST</span>
           </h3>
-          <p className="text-xs text-gray-600 mt-1">
-            Jual beli barang fisik, produk digital, dan jasa langsung antar pengguna JST Room Chat.
+          <p className="text-xs text-[#949ba4] mt-0.5">
+            Jual beli barang fisik, produk digital, dan jasa langsung antar member JST Room Chat.
           </p>
         </div>
 
@@ -268,15 +550,30 @@ export default function MarketplacePanel({
           <button
             type="button"
             onClick={() => setSubTab('browse')}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               subTab === 'browse'
-                ? 'bg-gray-900 text-white'
-                : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                ? 'bg-[#5865f2] text-white'
+                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
             }`}
           >
             <ShoppingBag className="size-3.5" />
-            <span>Jelajahi ({items.length})</span>
+            <span>Jelajahi ({publicBrowseItems.length})</span>
           </button>
+
+          {showRejectedTab && (
+            <button
+              type="button"
+              onClick={() => setSubTab('rejected')}
+              className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                subTab === 'rejected'
+                  ? 'bg-[#da373c] text-white'
+                  : 'bg-[#1e1f22] border border-white/[0.07] text-[#ff8b8e] hover:bg-[#da373c]/15'
+              }`}
+            >
+              <XCircle className="size-3.5" />
+              <span>Ditolak ({visibleRejectedItems.length})</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -285,10 +582,10 @@ export default function MarketplacePanel({
               setFormSuccess(null);
               setSubTab('sell');
             }}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               subTab === 'sell'
-                ? 'bg-gray-900 text-white'
-                : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                ? 'bg-[#5865f2] text-white'
+                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
             }`}
           >
             <Plus className="size-3.5" />
@@ -298,10 +595,10 @@ export default function MarketplacePanel({
           <button
             type="button"
             onClick={() => setSubTab('orders')}
-            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+            className={`min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               subTab === 'orders'
-                ? 'bg-gray-900 text-white'
-                : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                ? 'bg-[#5865f2] text-white'
+                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
             }`}
           >
             <ShoppingCart className="size-3.5" />
@@ -311,42 +608,40 @@ export default function MarketplacePanel({
       </div>
 
       {globalError && (
-        <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700">
+        <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
           {globalError}
         </div>
       )}
-
-      {formSuccess && subTab === 'browse' && (
-        <div className="p-3 border border-emerald-200 bg-emerald-50 rounded-xl text-xs text-emerald-700 flex items-center gap-2">
+      {(globalSuccess || (formSuccess && subTab === 'browse')) && (
+        <div className="p-3 border border-[#23a55a]/40 bg-[#23a55a]/10 rounded-xl text-xs text-[#6ee7a0] flex items-center gap-2">
           <CheckCircle2 className="size-4 shrink-0" />
-          <span>{formSuccess}</span>
+          <span>{globalSuccess || formSuccess}</span>
         </div>
       )}
 
-      {/* TAB 1: BROWSE MARKETPLACE ITEMS */}
+      {/* TAB 1: BROWSE */}
       {subTab === 'browse' && (
         <div className="space-y-4">
-          {/* Search + Filters */}
           <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
             <div className="relative flex-1 max-w-md">
-              <Search className="size-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="size-4 text-[#80848e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari barang, jasa, atau nama penjual..."
-                className="w-full min-h-[40px] pl-9 pr-3 py-1.5 bg-white border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none"
+                placeholder="Cari barang, jasa, atau penjual..."
+                className="w-full min-h-[40px] pl-9 pr-3 py-1.5 bg-[#1e1f22] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
               />
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 text-xs font-medium text-[#b5bac1] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={onlyAvailable}
                 onChange={(e) => setOnlyAvailable(e.target.checked)}
-                className="rounded border-gray-300 text-gray-900"
+                className="rounded border-white/20 bg-[#111214] accent-[#5865f2]"
               />
-              <span>Hanya yang masih tersedia</span>
+              <span>Hanya yang tersedia</span>
             </label>
           </div>
 
@@ -356,8 +651,8 @@ export default function MarketplacePanel({
               onClick={() => setSelectedCategory('all')}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
                 selectedCategory === 'all'
-                  ? 'bg-gray-900 text-white'
-                  : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                  ? 'bg-[#5865f2] text-white'
+                  : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
               }`}
             >
               Semua Kategori
@@ -369,8 +664,8 @@ export default function MarketplacePanel({
                 onClick={() => setSelectedCategory(cat)}
                 className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer ${
                   selectedCategory === cat
-                    ? 'bg-gray-900 text-white'
-                    : 'bg-white border border-gray-200 text-gray-700 hover:bg-gray-50'
+                    ? 'bg-[#5865f2] text-white'
+                    : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
                 }`}
               >
                 {cat}
@@ -379,206 +674,60 @@ export default function MarketplacePanel({
           </div>
 
           {filteredItems.length === 0 ? (
-            <div className="bg-white border border-gray-200 rounded-2xl p-10 text-center space-y-2">
-              <Store className="size-8 text-gray-400 mx-auto" />
-              <p className="text-sm font-semibold text-gray-800">
+            <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-10 text-center space-y-2">
+              <Store className="size-8 text-[#80848e] mx-auto" />
+              <p className="text-sm font-semibold text-[#f2f3f5]">
                 Belum ada barang yang ditampilkan
               </p>
-              <p className="text-xs text-gray-500">
-                Jadilah yang pertama berjualan di Marketplace JST dengan menekan tombol &ldquo;Jual Barang&rdquo;.
+              <p className="text-xs text-[#949ba4]">
+                Tekan tombol &ldquo;Jual Barang&rdquo; untuk memasang iklan pertama Anda.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredItems.map((item) => {
-                const safeImg = sanitizeSafeMediaUrl(item.imageUrl, 125000);
-                const isMine = item.sellerUid === myProfile.uid;
-                const canDelete = isMine || isVerifiedAdmin;
-                const isBusy = busyActionId === item.id;
-
-                return (
-                  <div
-                    key={item.id}
-                    className="bg-white border border-gray-200 rounded-2xl overflow-hidden flex flex-col justify-between shadow-xs hover:border-gray-300 transition-colors"
-                  >
-                    <div>
-                      {/* Product Photo */}
-                      <div className="aspect-[4/3] w-full bg-gray-100 relative overflow-hidden border-b border-gray-100">
-                        {safeImg ? (
-                          <img
-                            src={safeImg}
-                            alt={item.title}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center text-gray-400 gap-1">
-                            <Package className="size-9" />
-                            <span className="text-[11px] font-medium">{item.category}</span>
-                          </div>
-                        )}
-
-                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 bg-white/95 text-gray-900 text-[10px] font-bold rounded-md border border-gray-200 shadow-2xs">
-                            {item.condition}
-                          </span>
-                          <span className="px-2 py-0.5 bg-gray-900/90 text-white text-[10px] font-semibold rounded-md">
-                            {item.category}
-                          </span>
-                        </div>
-
-                        {item.status === 'sold' && (
-                          <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
-                            <span className="px-3 py-1 bg-white text-gray-900 font-bold text-xs rounded-lg tracking-wide uppercase">
-                              TERJUAL
-                            </span>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Details */}
-                      <div className="p-4 space-y-2.5">
-                        <div className="space-y-1">
-                          <div className="text-base font-extrabold text-gray-900 tabular-nums">
-                            {formatRupiah(item.priceIdr)}
-                          </div>
-                          <h4 className="text-sm font-bold text-gray-900 line-clamp-2">
-                            {item.title}
-                          </h4>
-                        </div>
-
-                        <p className="text-xs text-gray-600 line-clamp-3 leading-relaxed">
-                          {item.description}
-                        </p>
-
-                        <div className="text-[11px] text-gray-500 pt-1">
-                          Kontak: <strong className="text-gray-800">{item.contactInfo}</strong>
-                        </div>
-
-                        {/* Seller Chip */}
-                        <button
-                          type="button"
-                          onClick={() => onInspectSeller?.(item.sellerUid)}
-                          className="w-full pt-2 border-t border-gray-100 flex items-center justify-between gap-2 text-left cursor-pointer hover:opacity-80"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <LuxuryAvatarFrame
-                              username={item.sellerName}
-                              frameId={item.sellerFrame}
-                              size="xs"
-                              isDaoSovereign={item.sellerIsDao}
-                            />
-                            <div className="min-w-0">
-                              <div className="text-xs font-semibold text-gray-900 truncate flex items-center gap-1">
-                                <span>{item.sellerName}</span>
-                                {item.sellerIsDao && (
-                                  <Crown className="size-3 text-amber-500 shrink-0" />
-                                )}
-                              </div>
-                              <div className="text-[10px] text-gray-500">
-                                Lv. {item.sellerIsDao ? 99999 : item.sellerLevel}
-                              </div>
-                            </div>
-                          </div>
-                          <span className="text-[10px] text-gray-400 shrink-0">
-                            {formatDateTime(item.createdAtMs)}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Actions */}
-                    <div className="px-4 pb-4 flex items-center gap-2">
-                      {isMine ? (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleToggleItemStatus(item)}
-                          className={`flex-1 min-h-[40px] px-3 py-2 text-xs font-semibold rounded-xl cursor-pointer transition-colors disabled:opacity-50 ${
-                            item.status === 'available'
-                              ? 'bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100'
-                              : 'bg-gray-900 text-white hover:bg-gray-800'
-                          }`}
-                        >
-                          {item.status === 'available' ? 'Tandai Terjual' : 'Aktifkan Kembali'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={item.status !== 'available'}
-                          onClick={() => {
-                            setOrderError(null);
-                            setOrderQty(1);
-                            setCheckoutItem(item);
-                          }}
-                          className="flex-1 min-h-[40px] px-3 py-2 bg-gray-900 hover:bg-gray-800 disabled:bg-gray-200 disabled:text-gray-500 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <ShoppingCart className="size-3.5" />
-                          <span>{item.status === 'available' ? 'Beli / Pesan' : 'Sudah Terjual'}</span>
-                        </button>
-                      )}
-
-                      {canDelete && (
-                        confirmDeleteId === item.id ? (
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              disabled={isBusy}
-                              onClick={() => void handleDeleteListing(item.id)}
-                              className="min-h-[40px] px-2.5 bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold rounded-xl cursor-pointer disabled:opacity-50"
-                            >
-                              Hapus?
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteId(null)}
-                              className="min-h-[40px] px-2 border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 text-[11px] font-semibold rounded-xl cursor-pointer"
-                            >
-                              Batal
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void handleDeleteListing(item.id)}
-                            title={isMine ? 'Hapus Iklan Saya' : 'Hapus Barang (Admin)'}
-                            className="min-h-[40px] min-w-[40px] border border-red-200 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl flex items-center justify-center cursor-pointer disabled:opacity-50 shrink-0"
-                          >
-                            <Trash2 className="size-4" />
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+              {filteredItems.map(renderItemCard)}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 2: SELL ITEM FORM */}
+      {/* TAB 2: REJECTED ITEMS (Staff + Seller's own rejected items) */}
+      {subTab === 'rejected' && showRejectedTab && (
+        <div className="space-y-4">
+          {visibleRejectedItems.length === 0 ? (
+            <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-10 text-center space-y-2">
+              <CheckCircle2 className="size-8 text-[#23a55a] mx-auto" />
+              <p className="text-sm font-semibold text-[#f2f3f5]">Tidak ada dagangan yang ditolak</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {visibleRejectedItems.map(renderItemCard)}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SELL FORM */}
       {subTab === 'sell' && (
         <form
           onSubmit={handleCreateListing}
-          className="bg-white border border-gray-200 rounded-2xl p-5 sm:p-6 max-w-2xl space-y-4 shadow-xs"
+          className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-5 sm:p-6 max-w-2xl space-y-4"
         >
-          <div className="border-b border-gray-100 pb-3">
-            <h4 className="text-sm font-bold text-gray-900">Pasang Iklan Barang / Jasa Online</h4>
-            <p className="text-xs text-gray-500 mt-0.5">
+          <div className="border-b border-white/[0.06] pb-3">
+            <h4 className="text-sm font-bold text-[#f2f3f5]">Pasang Iklan Barang / Jasa Online</h4>
+            <p className="text-xs text-[#949ba4] mt-0.5">
               Lengkapi detail produk agar pembeli mudah memesan.
             </p>
           </div>
 
           {formError && (
-            <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700">
+            <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
               {formError}
             </div>
           )}
 
-          {/* Product Photo Uploader */}
           <div className="space-y-2">
-            <label className="block text-xs font-semibold text-gray-700">Foto Produk</label>
+            <label className="block text-xs font-semibold text-[#b5bac1]">Foto Produk</label>
             <input
               ref={photoInputRef}
               type="file"
@@ -588,12 +737,12 @@ export default function MarketplacePanel({
             />
             <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
               {imageUrl ? (
-                <div className="relative w-28 h-24 rounded-xl overflow-hidden border border-gray-200 shrink-0">
+                <div className="relative w-28 h-24 rounded-xl overflow-hidden border border-white/[0.1] shrink-0">
                   <img src={imageUrl} alt="Preview" className="w-full h-full object-cover" />
                   <button
                     type="button"
                     onClick={() => setImageUrl('')}
-                    className="absolute top-1 right-1 p-1 bg-black/70 text-white rounded-full cursor-pointer"
+                    className="absolute top-1 right-1 p-1 bg-black/75 text-white rounded-full cursor-pointer"
                     aria-label="Hapus foto"
                   >
                     <X className="size-3" />
@@ -605,9 +754,9 @@ export default function MarketplacePanel({
                   type="button"
                   disabled={uploadingPhoto}
                   onClick={() => photoInputRef.current?.click()}
-                  className="w-full min-h-[42px] px-4 py-2 border border-gray-200 hover:bg-gray-50 bg-white text-gray-900 text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
+                  className="w-full min-h-[42px] px-4 py-2 border border-white/[0.08] bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Camera className="size-4 text-gray-700" />
+                  <Camera className="size-4 text-[#b5bac1]" />
                   <span>{uploadingPhoto ? 'Mengompres Foto...' : 'Unggah Foto Produk'}</span>
                 </button>
                 <input
@@ -615,14 +764,14 @@ export default function MarketplacePanel({
                   value={imageUrl.startsWith('data:') ? '' : imageUrl}
                   onChange={(e) => setImageUrl(e.target.value)}
                   placeholder="Atau tempel URL foto https://..."
-                  className="w-full min-h-[38px] px-3 py-1.5 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none"
+                  className="w-full min-h-[38px] px-3 py-1.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
                 />
               </div>
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+            <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
               Nama / Judul Barang
             </label>
             <input
@@ -633,17 +782,17 @@ export default function MarketplacePanel({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Contoh: ThinkPad X280 Core i5 / Jasa Audit Web"
-              className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-sm text-gray-900 outline-none"
+              className={inputCls}
             />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">Kategori</label>
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">Kategori</label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as MarketplaceCategory)}
-                className="w-full min-h-[44px] px-3 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none"
+                className={inputCls}
               >
                 {MARKETPLACE_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
@@ -654,17 +803,17 @@ export default function MarketplacePanel({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">Kondisi</label>
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">Kondisi</label>
               <div className="grid grid-cols-2 gap-1.5">
                 {(['Baru', 'Bekas'] as const).map((cond) => (
                   <button
                     key={cond}
                     type="button"
                     onClick={() => setCondition(cond)}
-                    className={`min-h-[44px] px-2 text-xs font-semibold rounded-xl border cursor-pointer ${
+                    className={`min-h-[42px] px-2 text-xs font-semibold rounded-xl border cursor-pointer ${
                       condition === cond
-                        ? 'bg-gray-900 border-gray-900 text-white'
-                        : 'bg-gray-50 border-gray-200 text-gray-700'
+                        ? 'bg-[#5865f2] border-[#5865f2] text-white'
+                        : 'bg-[#111214] border-white/[0.08] text-[#b5bac1]'
                     }`}
                   >
                     {cond}
@@ -674,7 +823,7 @@ export default function MarketplacePanel({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-gray-700 mb-1.5">Harga (Rp)</label>
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">Harga (Rp)</label>
               <input
                 type="number"
                 required
@@ -684,13 +833,13 @@ export default function MarketplacePanel({
                 value={priceInput}
                 onChange={(e) => setPriceInput(e.target.value)}
                 placeholder="50000"
-                className="w-full min-h-[44px] px-3 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-sm text-gray-900 outline-none tabular-nums"
+                className={`${inputCls} tabular-nums`}
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+            <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
               Kontak Penjual (WhatsApp / Telegram / Metode COD &amp; Kirim)
             </label>
             <input
@@ -701,12 +850,12 @@ export default function MarketplacePanel({
               value={contactInfo}
               onChange={(e) => setContactInfo(e.target.value)}
               placeholder="Contoh: WA 0812xxxx / Bisa Rekber & COD Jakarta"
-              className="w-full min-h-[44px] px-3.5 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none"
+              className={inputCls}
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+            <label className="block text-xs font-semibold text-[#b5bac1] mb-1.5">
               Deskripsi Lengkap
             </label>
             <textarea
@@ -717,14 +866,14 @@ export default function MarketplacePanel({
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Jelaskan spesifikasi, kelengkapan, garansi, atau detail layanan..."
-              className="w-full px-3.5 py-2.5 bg-gray-50 border border-gray-200 focus:border-gray-900 focus:bg-white rounded-xl text-xs text-gray-900 outline-none resize-none"
+              className="w-full px-3.5 py-2.5 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none resize-none"
             />
           </div>
 
           <button
             type="submit"
             disabled={creatingItem || uploadingPhoto}
-            className="w-full min-h-[46px] px-5 py-3 bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            className="w-full min-h-[46px] px-5 py-3 bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center justify-center gap-2 cursor-pointer transition-colors"
           >
             <Tag className="size-4" />
             <span>{creatingItem ? 'Memposting Barang...' : 'Terbitkan Barang ke Marketplace'}</span>
@@ -732,14 +881,14 @@ export default function MarketplacePanel({
         </form>
       )}
 
-      {/* TAB 3: MY BUYER & SELLER ORDERS */}
+      {/* TAB 4: ORDERS */}
       {subTab === 'orders' && (
         <div className="space-y-3">
           {orders.length === 0 ? (
-            <div className="bg-white border border-gray-200 rounded-2xl p-10 text-center space-y-2">
-              <ShoppingCart className="size-8 text-gray-400 mx-auto" />
-              <p className="text-sm font-semibold text-gray-800">Belum ada riwayat pesanan</p>
-              <p className="text-xs text-gray-500">
+            <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-10 text-center space-y-2">
+              <ShoppingCart className="size-8 text-[#80848e] mx-auto" />
+              <p className="text-sm font-semibold text-[#f2f3f5]">Belum ada riwayat pesanan</p>
+              <p className="text-xs text-[#949ba4]">
                 Pesanan pembelian dan penjualan masuk akan tampil otomatis di sini.
               </p>
             </div>
@@ -752,51 +901,50 @@ export default function MarketplacePanel({
               return (
                 <div
                   key={ord.id}
-                  className="bg-white border border-gray-200 rounded-2xl p-4 space-y-3 shadow-xs text-xs"
+                  className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-4 space-y-3 text-xs"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-gray-100 pb-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span
-                        className={`px-2 py-0.5 text-[10px] font-bold rounded ${
-                          isSeller
-                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        className={`text-[10px] font-bold uppercase tracking-wider ${
+                          isSeller ? 'text-[#949cf7]' : 'text-[#6ee7a0]'
                         }`}
                       >
-                        {isSeller ? 'PESANAN MASUK' : 'PEMBELIAN SAYA'}
+                        {isSeller ? 'Pesanan Masuk' : 'Pembelian Saya'}
                       </span>
-                      <span className="font-bold text-sm text-gray-900">{ord.itemTitle}</span>
+                      <span className="text-[#80848e]">·</span>
+                      <span className="font-bold text-sm text-[#f2f3f5]">{ord.itemTitle}</span>
                     </div>
 
                     <div className="font-bold flex items-center gap-1.5 shrink-0">
                       {ord.status === 'pending' && (
-                        <span className="text-amber-700 flex items-center gap-1">
+                        <span className="text-[#f0b232] flex items-center gap-1">
                           <Clock className="size-3.5" /> Menunggu Penjual
                         </span>
                       )}
                       {ord.status === 'confirmed' && (
-                        <span className="text-blue-700 flex items-center gap-1">
+                        <span className="text-[#949cf7] flex items-center gap-1">
                           <CheckCircle2 className="size-3.5" /> Diproses
                         </span>
                       )}
                       {ord.status === 'completed' && (
-                        <span className="text-emerald-700 flex items-center gap-1">
+                        <span className="text-[#23a55a] flex items-center gap-1">
                           <CheckCircle2 className="size-3.5" /> Selesai
                         </span>
                       )}
                       {ord.status === 'cancelled' && (
-                        <span className="text-red-600 flex items-center gap-1">
+                        <span className="text-[#ff8b8e] flex items-center gap-1">
                           <XCircle className="size-3.5" /> Dibatalkan
                         </span>
                       )}
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-gray-600">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[#b5bac1]">
+                    <div className="space-y-0.5">
                       <div>
-                        Jumlah: <strong className="text-gray-900">{ord.quantity} unit</strong> · Total:{' '}
-                        <strong className="text-gray-900 tabular-nums">
+                        Jumlah: <strong className="text-[#f2f3f5]">{ord.quantity} unit</strong> · Total:{' '}
+                        <strong className="text-[#f2f3f5] tabular-nums">
                           {formatRupiah(ord.totalIdr)}
                         </strong>
                       </div>
@@ -804,7 +952,7 @@ export default function MarketplacePanel({
                         {isSeller ? (
                           <>
                             Pembeli: {ord.buyerName} · Kontak:{' '}
-                            <strong className="text-gray-900">{ord.buyerContact}</strong>
+                            <strong className="text-[#f2f3f5]">{ord.buyerContact}</strong>
                           </>
                         ) : (
                           <>
@@ -814,12 +962,12 @@ export default function MarketplacePanel({
                               return liveSellerContact ? (
                                 <>
                                   {' '}· Kontak Penjual:{' '}
-                                  <strong className="text-gray-900">{liveSellerContact}</strong>
+                                  <strong className="text-[#f2f3f5]">{liveSellerContact}</strong>
                                 </>
                               ) : (
                                 <>
                                   {' '}· Kontak Anda:{' '}
-                                  <strong className="text-gray-900">{ord.buyerContact}</strong>
+                                  <strong className="text-[#f2f3f5]">{ord.buyerContact}</strong>
                                 </>
                               );
                             })()}
@@ -827,15 +975,14 @@ export default function MarketplacePanel({
                         )}
                       </div>
                     </div>
-                    <div className="sm:text-right text-gray-500">
+                    <div className="sm:text-right text-[#80848e]">
                       <div>{formatDateTime(ord.createdAtMs)}</div>
                       {ord.shippingNote && (
-                        <div className="text-gray-700 truncate">Catatan: {ord.shippingNote}</div>
+                        <div className="text-[#b5bac1] truncate">Catatan: {ord.shippingNote}</div>
                       )}
                     </div>
                   </div>
 
-                  {/* Order Workflow Controls */}
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {isSeller && ord.status === 'pending' && (
                       <>
@@ -843,7 +990,7 @@ export default function MarketplacePanel({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleOrderStatusChange(ord.id, 'confirmed')}
-                          className="min-h-[36px] px-3 py-1.5 bg-gray-900 hover:bg-gray-800 text-white font-semibold rounded-lg cursor-pointer"
+                          className="min-h-[36px] px-3 py-1.5 bg-[#5865f2] hover:bg-[#4752c4] text-white font-semibold rounded-lg cursor-pointer"
                         >
                           Konfirmasi Pesanan
                         </button>
@@ -851,7 +998,7 @@ export default function MarketplacePanel({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleOrderStatusChange(ord.id, 'cancelled')}
-                          className="min-h-[36px] px-3 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-lg cursor-pointer"
+                          className="min-h-[36px] px-3 py-1.5 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg cursor-pointer"
                         >
                           Tolak / Batalkan
                         </button>
@@ -864,15 +1011,15 @@ export default function MarketplacePanel({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleOrderStatusChange(ord.id, 'completed')}
-                          className="min-h-[36px] px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg cursor-pointer"
+                          className="min-h-[36px] px-3 py-1.5 bg-[#23a55a] hover:bg-[#1f904e] text-white font-semibold rounded-lg cursor-pointer"
                         >
-                          Tandai Transaksi Selesai
+                          Tandai Selesai
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleOrderStatusChange(ord.id, 'cancelled')}
-                          className="min-h-[36px] px-3 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-lg cursor-pointer"
+                          className="min-h-[36px] px-3 py-1.5 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg cursor-pointer"
                         >
                           Batalkan
                         </button>
@@ -884,7 +1031,7 @@ export default function MarketplacePanel({
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleOrderStatusChange(ord.id, 'cancelled')}
-                        className="min-h-[36px] px-3 py-1.5 border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-semibold rounded-lg cursor-pointer"
+                        className="min-h-[36px] px-3 py-1.5 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg cursor-pointer"
                       >
                         Batalkan Pesanan
                       </button>
@@ -900,43 +1047,43 @@ export default function MarketplacePanel({
       {/* CHECKOUT ORDER MODAL */}
       {checkoutItem && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setCheckoutItem(null)}
         >
           <div
-            className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 space-y-4 shadow-2xl text-gray-900"
+            className="w-full max-w-md bg-[#1e1f22] border border-white/[0.1] rounded-2xl p-6 space-y-4 shadow-2xl text-[#f2f3f5]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h4 className="text-base font-bold text-gray-900">Buat Pesanan</h4>
+            <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
+              <h4 className="text-base font-bold text-[#f2f3f5]">Buat Pesanan</h4>
               <button
                 type="button"
                 onClick={() => setCheckoutItem(null)}
-                className="p-1.5 text-gray-500 hover:text-gray-900 rounded-lg cursor-pointer"
+                className="p-1.5 text-[#949ba4] hover:text-white rounded-lg cursor-pointer"
               >
                 <X className="size-4" />
               </button>
             </div>
 
-            <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 space-y-1 text-xs">
-              <div className="font-bold text-gray-900">{checkoutItem.title}</div>
-              <div className="text-gray-600">
-                Penjual: {checkoutItem.sellerName} · Harga Satuan:{' '}
-                <strong className="text-gray-900 tabular-nums">
+            <div className="bg-[#111214] border border-white/[0.06] rounded-xl p-3 space-y-1 text-xs">
+              <div className="font-bold text-[#f2f3f5]">{checkoutItem.title}</div>
+              <div className="text-[#949ba4]">
+                Penjual: {checkoutItem.sellerName} · Harga:{' '}
+                <strong className="text-[#f2f3f5] tabular-nums">
                   {formatRupiah(checkoutItem.priceIdr)}
                 </strong>
               </div>
             </div>
 
             {orderError && (
-              <div className="p-3 border border-red-200 bg-red-50 rounded-xl text-xs text-red-700">
+              <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
                 {orderError}
               </div>
             )}
 
             <form onSubmit={handleSubmitOrder} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">Jumlah</label>
+                <label className="block text-xs font-semibold text-[#b5bac1] mb-1">Jumlah</label>
                 <input
                   type="number"
                   required
@@ -944,12 +1091,12 @@ export default function MarketplacePanel({
                   max={99}
                   value={orderQty}
                   onChange={(e) => setOrderQty(Math.max(1, Math.min(99, Number(e.target.value) || 1)))}
-                  className="w-full min-h-[42px] px-3 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-xl text-sm text-gray-900 outline-none tabular-nums"
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                <label className="block text-xs font-semibold text-[#b5bac1] mb-1">
                   Kontak Anda (WhatsApp / Telegram / HP)
                 </label>
                 <input
@@ -960,12 +1107,12 @@ export default function MarketplacePanel({
                   value={buyerContact}
                   onChange={(e) => setBuyerContact(e.target.value)}
                   placeholder="Contoh: WA 0813xxxx"
-                  className="w-full min-h-[42px] px-3 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none"
+                  className={inputCls}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-700 mb-1">
+                <label className="block text-xs font-semibold text-[#b5bac1] mb-1">
                   Catatan Alamat / Pengiriman (Opsional)
                 </label>
                 <textarea
@@ -974,13 +1121,13 @@ export default function MarketplacePanel({
                   value={shippingNote}
                   onChange={(e) => setShippingNote(e.target.value)}
                   placeholder="Alamat tujuan, jadwal COD, atau catatan varian..."
-                  className="w-full px-3 py-2 bg-gray-50 border border-gray-200 focus:border-gray-900 rounded-xl text-xs text-gray-900 outline-none resize-none"
+                  className="w-full px-3 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none resize-none"
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-gray-100 text-sm">
-                <span className="font-semibold text-gray-700">Total Pembayaran</span>
-                <span className="font-extrabold text-gray-900 tabular-nums">
+              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-sm">
+                <span className="font-semibold text-[#b5bac1]">Total Pembayaran</span>
+                <span className="font-extrabold text-[#f2f3f5] tabular-nums">
                   {formatRupiah(checkoutItem.priceIdr * orderQty)}
                 </span>
               </div>
@@ -988,12 +1135,73 @@ export default function MarketplacePanel({
               <button
                 type="submit"
                 disabled={submittingOrder}
-                className="w-full min-h-[46px] bg-gray-900 hover:bg-gray-800 disabled:opacity-50 text-white text-xs font-semibold rounded-xl cursor-pointer"
+                className="w-full min-h-[46px] bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer"
               >
                 {submittingOrder ? 'Mengirim Pesanan...' : 'Kirim Pesanan ke Penjual'}
               </button>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* REJECT LISTING MODAL (Moderator & Admin) */}
+      {rejectItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setRejectItem(null)}
+        >
+          <form
+            onSubmit={handleConfirmReject}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#1e1f22] border border-white/[0.1] rounded-2xl p-5 space-y-4 shadow-2xl text-[#f2f3f5]"
+          >
+            <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
+              <h4 className="text-sm font-bold text-[#f2f3f5]">Tolak Dagangan</h4>
+              <button
+                type="button"
+                onClick={() => setRejectItem(null)}
+                className="p-1 text-[#949ba4] hover:text-white cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+            <div className="p-3 bg-[#111214] border border-white/[0.06] rounded-xl text-xs space-y-0.5">
+              <div className="font-bold text-[#f2f3f5]">{rejectItem.title}</div>
+              <div className="text-[#949ba4]">
+                Penjual: {rejectItem.sellerName} · {formatRupiah(rejectItem.priceIdr)}
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#b5bac1] mb-1">
+                Alasan Penolakan
+              </label>
+              <textarea
+                rows={3}
+                required
+                maxLength={200}
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="Contoh: Produk melanggar ketentuan / terindikasi spam..."
+                className="w-full px-3 py-2 bg-[#111214] border border-white/[0.08] focus:border-[#da373c] rounded-xl text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none resize-none"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectItem(null)}
+                className="min-h-[40px] px-4 bg-[#2b2d31] hover:bg-[#35373c] text-[#dbdee1] text-xs font-semibold rounded-lg cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={rejectBusy}
+                className="min-h-[40px] px-4 bg-[#da373c] hover:bg-[#be2d32] text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+              >
+                {rejectBusy ? 'Menolak...' : 'Tolak Dagangan'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

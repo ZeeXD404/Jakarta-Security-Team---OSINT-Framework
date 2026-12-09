@@ -6,18 +6,22 @@ import {
   Mic,
   MicOff,
   PhoneOff,
-  Users,
+  Volume2,
+  VolumeX,
   AlertTriangle
 } from 'lucide-react';
 import {
   CallParticipantRecord,
   ChatGroupRecord,
+  MutedUserRecord,
   PublicProfile,
   consumeWebRtcSignal,
   countLiveCallParticipants,
   formatFriendlyError,
+  formatRemainingMute,
   getLiveCallUids,
   heartbeatGroupCallSlot,
+  isMuteActive,
   joinGroupCallSlotAtomic,
   leaveGroupCallSlotAtomic,
   sendWebRtcSignal,
@@ -32,6 +36,7 @@ interface WebRtcCallRoomProps {
   group: ChatGroupRecord;
   myProfile: PublicProfile;
   isVerifiedAdmin?: boolean;
+  activeMute?: MutedUserRecord | null;
 }
 
 const RTC_CONFIG: RTCConfiguration = {
@@ -70,7 +75,11 @@ function RemoteMediaTile({
   }, [stream, streamVersion, isSelf, participant.videoEnabled, participant.audioEnabled]);
 
   return (
-    <div className="relative bg-gray-100 border border-gray-200 rounded-xl overflow-hidden min-h-[180px] flex flex-col items-center justify-center p-3 shadow-xs">
+    <div
+      className={`relative bg-[#111214] border rounded-2xl overflow-hidden min-h-[200px] sm:min-h-[220px] flex flex-col items-center justify-center p-4 transition-colors ${
+        participant.audioEnabled ? 'border-[#23a55a]/45' : 'border-white/[0.08]'
+      }`}
+    >
       <video
         ref={videoRef}
         autoPlay
@@ -84,60 +93,48 @@ function RemoteMediaTile({
       />
 
       {hasLiveVideo && (
-        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/15 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/20 pointer-events-none" />
       )}
 
       {!hasLiveVideo && (
-        <div className="relative z-10 flex flex-col items-center gap-2 py-2">
+        <div className="relative z-10 flex flex-col items-center gap-2 py-3">
           <LuxuryAvatarFrame
             avatarUrl={participant.avatarUrl}
             username={participant.username}
             frameId={participant.equippedFrame}
-            size="md"
+            size="lg"
             isDaoSovereign={participant.isDaoSovereign}
           />
         </div>
       )}
 
       <div className="relative z-10 mt-auto w-full flex items-center justify-between gap-2 pt-2">
-        <div className="min-w-0">
-          <div
-            className={`text-xs font-semibold truncate flex items-center gap-1.5 ${
-              hasLiveVideo ? 'text-white' : 'text-gray-900'
-            }`}
-          >
+        <div className="min-w-0 bg-black/55 backdrop-blur-xs px-2.5 py-1 rounded-lg">
+          <div className="text-xs font-semibold text-white truncate flex items-center gap-1">
             <span>{participant.username}</span>
-            {isSelf && (
-              <span className={`text-[11px] ${hasLiveVideo ? 'text-gray-200' : 'text-gray-500'}`}>
-                (Anda)
-              </span>
-            )}
+            {isSelf && <span className="text-[10px] text-[#b5bac1]">(Anda)</span>}
           </div>
-          <div
-            className={`text-[11px] tabular-nums ${
-              hasLiveVideo ? 'text-gray-200' : 'text-gray-600'
-            }`}
-          >
+          <div className="text-[10px] text-[#b5bac1] tabular-nums">
             {participant.isDaoSovereign ? 'Lv. 99999 · DAO SURGAWI' : `Lv. ${participant.level}`}
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <span
-            className={`p-1.5 rounded-lg border ${
+            className={`p-1.5 rounded-full ${
               participant.audioEnabled
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                : 'border-red-200 bg-red-50 text-red-600'
+                ? 'bg-[#23a55a]/25 text-[#6ee7a0]'
+                : 'bg-[#da373c]/30 text-[#ff8b8e]'
             }`}
             title={participant.audioEnabled ? 'Mikrofon Aktif' : 'Mikrofon Dibisukan'}
           >
             {participant.audioEnabled ? <Mic className="size-3.5" /> : <MicOff className="size-3.5" />}
           </span>
           <span
-            className={`p-1.5 rounded-lg border ${
+            className={`p-1.5 rounded-full ${
               participant.videoEnabled
-                ? 'border-blue-200 bg-blue-50 text-blue-700'
-                : 'border-gray-200 bg-white text-gray-400'
+                ? 'bg-[#5865f2]/30 text-[#a5b4fc]'
+                : 'bg-[#2b2d31] text-[#80848e]'
             }`}
             title={participant.videoEnabled ? 'Kamera Aktif' : 'Kamera Mati'}
           >
@@ -152,7 +149,8 @@ function RemoteMediaTile({
 export default function WebRtcCallRoom({
   group,
   myProfile,
-  isVerifiedAdmin = false
+  isVerifiedAdmin = false,
+  activeMute = null
 }: WebRtcCallRoomProps) {
   const [participants, setParticipants] = useState<CallParticipantRecord[]>([]);
   const [inCall, setInCall] = useState(false);
@@ -162,6 +160,7 @@ export default function WebRtcCallRoom({
   const [callError, setCallError] = useState<string | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [streamVersion, setStreamVersion] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
@@ -171,6 +170,14 @@ export default function WebRtcCallRoom({
 
   const groupId = group.id;
   const myUid = myProfile.uid;
+  const isMutedNow = !isVerifiedAdmin && isMuteActive(activeMute, nowMs);
+
+  useEffect(() => {
+    if (!activeMute || isVerifiedAdmin) return;
+    if (activeMute.mutedUntilMs <= Date.now()) return;
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [activeMute, isVerifiedAdmin]);
 
   useEffect(() => {
     const unsub = subscribeCallParticipants(groupId, setParticipants);
@@ -212,6 +219,14 @@ export default function WebRtcCallRoom({
     }
   };
 
+  // If user gets muted while actively in a voice call, leave gracefully
+  useEffect(() => {
+    if (isMutedNow && inCallRef.current) {
+      void cleanupCallResources(true);
+      setCallError('Anda sedang di-mute sehingga dikeluarkan dari panggilan suara.');
+    }
+  }, [isMutedNow]);
+
   const getOrCreatePeer = (remoteUid: string): RTCPeerConnection => {
     const existing = peersRef.current.get(remoteUid);
     if (existing && existing.signalingState !== 'closed') {
@@ -243,12 +258,12 @@ export default function WebRtcCallRoom({
     pc.ontrack = (event) => {
       const incomingStream = event.streams?.[0] || new MediaStream([event.track]);
       setRemoteStreams((prev) => {
-        const existing = prev[remoteUid];
-        if (!event.streams?.[0] && existing) {
-          if (!existing.getTracks().some((t) => t.id === event.track.id)) {
-            existing.addTrack(event.track);
+        const existingStream = prev[remoteUid];
+        if (!event.streams?.[0] && existingStream) {
+          if (!existingStream.getTracks().some((t) => t.id === event.track.id)) {
+            existingStream.addTrack(event.track);
           }
-          return { ...prev, [remoteUid]: existing };
+          return { ...prev, [remoteUid]: existingStream };
         }
         return {
           ...prev,
@@ -402,6 +417,12 @@ export default function WebRtcCallRoom({
   }, [inCall, groupId, myUid]);
 
   const handleJoinCall = async (withVideo: boolean) => {
+    if (isMutedNow && activeMute) {
+      setCallError(
+        `Anda sedang di-mute (${formatRemainingMute(activeMute.mutedUntilMs, nowMs)}) dan tidak dapat bergabung ke panggilan.`
+      );
+      return;
+    }
     setCallError(null);
     setJoining(true);
     try {
@@ -560,106 +581,136 @@ export default function WebRtcCallRoom({
   const roomFull = countLiveCallParticipants(group) >= MAX_GROUP_CALL_PARTICIPANTS && !inCall;
 
   return (
-    <div className="bg-white border border-gray-200 rounded-xl p-4 sm:p-5 space-y-4 shadow-xs text-gray-900">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-gray-100 pb-3.5">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-            <Users className="size-4 text-gray-700" />
-            <span>Panggilan Suara &amp; Video Grup</span>
+    <div className="bg-[#0e0f11] border border-white/[0.07] rounded-2xl p-4 sm:p-5 space-y-5 text-[#f2f3f5] min-h-[420px] flex flex-col justify-between">
+      <div className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-3.5">
+          <div>
+            <div className="flex items-center gap-2 text-sm font-bold text-[#f2f3f5]">
+              <Volume2 className="size-4 text-[#23a55a]" />
+              <span>Saluran Suara &amp; Video · {group.name}</span>
+            </div>
+            <p className="text-xs text-[#949ba4] mt-0.5 tabular-nums">
+              {activeCount} / {MAX_GROUP_CALL_PARTICIPANTS} peserta aktif · WebRTC P2P terenkripsi
+            </p>
           </div>
-          <p className="text-xs text-gray-500 mt-0.5 tabular-nums">
-            Peserta aktif: {activeCount} / {MAX_GROUP_CALL_PARTICIPANTS} (maksimal 5 peserta dalam satu panggilan)
-          </p>
+          {inCall && (
+            <span className="text-xs font-semibold text-[#6ee7a0]">Terhubung ke saluran</span>
+          )}
         </div>
 
+        {isMutedNow && activeMute && (
+          <div className="p-3.5 border border-[#f0b232]/35 bg-[#f0b232]/10 rounded-xl text-xs text-[#f0b232] flex items-center gap-2.5">
+            <VolumeX className="size-4 shrink-0" />
+            <div>
+              <strong>Anda sedang di-mute</strong> · Sisa{' '}
+              <span className="tabular-nums font-bold">
+                {formatRemainingMute(activeMute.mutedUntilMs, nowMs)}
+              </span>{' '}
+              ({activeMute.reason}). Panggilan suara &amp; video dinonaktifkan sementara.
+            </div>
+          </div>
+        )}
+
+        {callError && (
+          <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e] flex items-center gap-2">
+            <AlertTriangle className="size-4 shrink-0" />
+            <span>{callError}</span>
+          </div>
+        )}
+
+        {visibleParticipants.length === 0 ? (
+          <div className="py-14 text-center space-y-2 bg-[#16171a] rounded-2xl border border-white/[0.05] px-4">
+            <div className="w-12 h-12 mx-auto rounded-full bg-[#23a55a]/15 text-[#23a55a] flex items-center justify-center">
+              <Volume2 className="size-6" />
+            </div>
+            <p className="text-sm font-semibold text-[#f2f3f5]">Belum ada peserta di saluran suara</p>
+            <p className="text-xs text-[#949ba4] max-w-xs mx-auto">
+              Tekan tombol di bawah untuk bergabung ke panggilan suara atau video grup (maks. 5 orang).
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {visibleParticipants.map((p) => {
+              const isSelf = p.uid === myUid;
+              const stream = isSelf ? localStreamRef.current : remoteStreams[p.uid] || null;
+              return (
+                <div key={p.uid}>
+                  <RemoteMediaTile
+                    participant={p}
+                    stream={stream}
+                    streamVersion={streamVersion}
+                    isSelf={isSelf}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* OwnCord Floating Bottom Control Dock */}
+      <div className="pt-2 flex items-center justify-center">
         {!inCall ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-2.5 bg-[#1e1f22] border border-white/[0.08] p-2 rounded-2xl shadow-xl">
             <button
               type="button"
-              disabled={joining || roomFull}
+              disabled={joining || roomFull || isMutedNow}
               onClick={() => void handleJoinCall(false)}
-              className="min-h-[44px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[44px] px-5 py-2.5 bg-[#23a55a] hover:bg-[#1f904e] disabled:opacity-40 text-white text-xs font-bold rounded-xl flex items-center gap-2 cursor-pointer transition-colors"
             >
               <PhoneCall className="size-4" />
               <span>{roomFull ? 'Penuh (5/5)' : joining ? 'Menyambung...' : 'Gabung Suara'}</span>
             </button>
             <button
               type="button"
-              disabled={joining || roomFull}
+              disabled={joining || roomFull || isMutedNow}
               onClick={() => void handleJoinCall(true)}
-              className="min-h-[44px] px-4 py-2 bg-gray-900 hover:bg-gray-800 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer whitespace-nowrap transition-colors"
+              className="min-h-[44px] px-5 py-2.5 bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-40 text-white text-xs font-bold rounded-xl flex items-center gap-2 cursor-pointer transition-colors"
             >
               <Video className="size-4" />
               <span>{roomFull ? 'Penuh (5/5)' : 'Gabung Video'}</span>
             </button>
           </div>
         ) : (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-3 bg-[#1e1f22] border border-white/[0.08] px-4 py-2.5 rounded-full shadow-2xl">
             <button
               type="button"
               onClick={handleToggleAudio}
-              className={`min-h-[44px] px-3.5 py-2 border text-xs font-medium rounded-lg flex items-center gap-2 cursor-pointer ${
+              aria-label={audioEnabled ? 'Bisukan Mikrofon' : 'Aktifkan Mikrofon'}
+              title={audioEnabled ? 'Bisukan Mikrofon' : 'Aktifkan Mikrofon'}
+              className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                 audioEnabled
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                  : 'border-red-200 bg-red-50 text-red-600'
+                  ? 'bg-[#2b2d31] hover:bg-[#35373c] text-white'
+                  : 'bg-white text-[#111214]'
               }`}
             >
-              {audioEnabled ? <Mic className="size-4" /> : <MicOff className="size-4" />}
-              <span>{audioEnabled ? 'Mikrofon Aktif' : 'Mikrofon Mati'}</span>
+              {audioEnabled ? <Mic className="size-5" /> : <MicOff className="size-5" />}
             </button>
             <button
               type="button"
               onClick={() => void handleToggleVideo()}
-              className={`min-h-[44px] px-3.5 py-2 border text-xs font-medium rounded-lg flex items-center gap-2 cursor-pointer ${
+              aria-label={videoEnabled ? 'Matikan Kamera' : 'Nyalakan Kamera'}
+              title={videoEnabled ? 'Matikan Kamera' : 'Nyalakan Kamera'}
+              className={`w-12 h-12 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
                 videoEnabled
-                  ? 'border-blue-200 bg-blue-50 text-blue-700'
-                  : 'border-gray-200 bg-gray-50 text-gray-700'
+                  ? 'bg-[#5865f2] hover:bg-[#4752c4] text-white'
+                  : 'bg-[#2b2d31] hover:bg-[#35373c] text-white'
               }`}
             >
-              {videoEnabled ? <Video className="size-4" /> : <VideoOff className="size-4" />}
-              <span>{videoEnabled ? 'Kamera Aktif' : 'Kamera Mati'}</span>
+              {videoEnabled ? <Video className="size-5" /> : <VideoOff className="size-5" />}
             </button>
             <button
               type="button"
               onClick={() => void cleanupCallResources(true)}
-              className="min-h-[44px] px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg flex items-center gap-2 cursor-pointer"
+              aria-label="Keluar Panggilan"
+              title="Keluar Panggilan"
+              className="w-12 h-12 rounded-full bg-[#da373c] hover:bg-[#be2d32] text-white flex items-center justify-center cursor-pointer transition-colors"
             >
-              <PhoneOff className="size-4" />
-              <span>Keluar Panggilan</span>
+              <PhoneOff className="size-5" />
             </button>
           </div>
         )}
       </div>
-
-      {callError && (
-        <div className="p-3 border border-red-200 bg-red-50 rounded-lg text-xs text-red-700 flex items-center gap-2">
-          <AlertTriangle className="size-4 shrink-0 text-red-500" />
-          <span>{callError}</span>
-        </div>
-      )}
-
-      {visibleParticipants.length === 0 ? (
-        <div className="py-8 text-center text-xs text-gray-500 bg-gray-50 rounded-lg border border-dashed border-gray-200">
-          Belum ada peserta di saluran suara ini. Tekan <strong>Gabung Suara</strong> atau <strong>Gabung Video</strong> untuk memulai panggilan grup (maks. 5 orang).
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {visibleParticipants.map((p) => {
-            const isSelf = p.uid === myUid;
-            const stream = isSelf ? localStreamRef.current : remoteStreams[p.uid] || null;
-            return (
-              <div key={p.uid}>
-                <RemoteMediaTile
-                  participant={p}
-                  stream={stream}
-                  streamVersion={streamVersion}
-                  isSelf={isSelf}
-                />
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }
