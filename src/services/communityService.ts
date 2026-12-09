@@ -19,6 +19,7 @@ import {
   Timestamp
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { db, handleFirestoreError, OperationType } from './firebaseClient';
 import {
   AnimatedFrameId,
@@ -264,6 +265,37 @@ export interface ChannelPostRecord {
   authorIsDao: boolean;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface ActiveSessionRecord {
+  uid: string;
+  email: string;
+  username: string;
+  displayName: string;
+  ipAddress: string;
+  ipKey: string;
+  platform: 'android-apk' | 'web';
+  deviceLabel: string;
+  lastActiveAtMs: number;
+  createdAtMs: number;
+}
+
+export interface BanSentinelRecord {
+  id: string;
+  reason: string;
+  bannedAtMs: number;
+}
+
+export interface OwnerSecurityBanRecord {
+  id: string;
+  banType: 'ip' | 'email';
+  targetValue: string;
+  sentinelId: string;
+  targetUsername: string;
+  targetUid: string;
+  reason: string;
+  bannedByUid: string;
+  bannedAtMs: number;
 }
 
 const ALL_OWNER_FRAMES: AnimatedFrameId[] = [
@@ -2933,6 +2965,541 @@ export async function deleteChannelPost(params: {
     handleFirestoreError(err, OperationType.DELETE, `channel_posts/${params.postId}`);
   }
 }
+
+// ==================== OWNER-ONLY STEALTH SECURITY VAULT (IP + GMAIL TELEMETRY & BANS) ====================
+
+const PUBLIC_IP_CACHE_TTL_MS = 3 * 60 * 1000;
+const SESSION_HEARTBEAT_TTL_MS = 3 * 60 * 1000;
+let cachedPublicIp: { value: string; expiresAt: number } | null = null;
+let inflightIpLookup: Promise<string> | null = null;
+const lastSessionHeartbeatByUid = new Map<string, { ip: string; username: string; atMs: number }>();
+
+const IPV4_REGEX = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+const IPV6_REGEX = /^[0-9a-fA-F:]{2,64}$/;
+const EMAIL_BASIC_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidIpAddressFormat(rawIp: string): boolean {
+  const clean = rawIp.trim();
+  if (!clean || clean.length < 3 || clean.length > 64) return false;
+  if (/[\s"'<>\\]/.test(clean)) return false;
+  if (IPV4_REGEX.test(clean)) return true;
+  return clean.includes(':') && IPV6_REGEX.test(clean);
+}
+
+export function normalizeIpDocId(ipAddress: string): string {
+  const clean = ipAddress.trim().toLowerCase();
+  const safeBody = clean.replace(/[^a-z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '');
+  const id = `ip_${safeBody || 'unknown'}`.slice(0, 128);
+  return DOC_ID_REGEX.test(id) ? id : 'ip_unknown';
+}
+
+export async function computeEmailBanDocId(email: string): Promise<string> {
+  const clean = email.trim().toLowerCase();
+  if (!clean) return 'em_invalid';
+  const encoder = new TextEncoder();
+  const data = encoder.encode(`jst_email_ban_v1:${clean}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, 32);
+  return `em_${hex}`;
+}
+
+function isNonPrivateIpCandidate(ip: string): boolean {
+  if (!isValidIpAddressFormat(ip)) return false;
+  if (ip === '127.0.0.1' || ip === '0.0.0.0' || ip === '::1') return false;
+  if (ip.startsWith('10.') || ip.startsWith('192.168.') || ip.startsWith('169.254.')) return false;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(ip)) return false;
+  return true;
+}
+
+async function fetchPublicIpTextOrJson(url: string, timeoutMs = 4500): Promise<string> {
+  if (Capacitor.isNativePlatform()) {
+    const resp = await CapacitorHttp.get({
+      url,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      headers: { Accept: 'application/json, text/plain;q=0.9' }
+    });
+    if (resp.status < 200 || resp.status >= 300) return '';
+    if (resp.data && typeof resp.data === 'object' && typeof (resp.data as any).ip === 'string') {
+      return String((resp.data as any).ip).trim();
+    }
+    if (typeof resp.data === 'string') {
+      const trimmed = resp.data.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed) as { ip?: unknown };
+          if (typeof parsed.ip === 'string') return parsed.ip.trim();
+        } catch {
+          return '';
+        }
+      }
+      return trimmed;
+    }
+    return '';
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+      headers: { Accept: 'application/json, text/plain;q=0.9' }
+    });
+    if (!res.ok) return '';
+    const text = (await res.text()).trim();
+    if (!text) return '';
+    if (text.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(text) as { ip?: unknown };
+        return typeof parsed.ip === 'string' ? parsed.ip.trim() : '';
+      } catch {
+        return '';
+      }
+    }
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function detectCurrentPublicIp(forceRefresh = false): Promise<string> {
+  const now = Date.now();
+  if (!forceRefresh && cachedPublicIp && cachedPublicIp.expiresAt > now) {
+    return cachedPublicIp.value;
+  }
+  if (!forceRefresh && inflightIpLookup) {
+    return inflightIpLookup;
+  }
+
+  inflightIpLookup = (async () => {
+    try {
+      // 1. Web deployments can inspect trusted server headers first
+      if (!Capacitor.isNativePlatform() && typeof window !== 'undefined') {
+        try {
+          const localIp = await fetchPublicIpTextOrJson('/api/security/my-ip', 3000);
+          if (isNonPrivateIpCandidate(localIp)) {
+            cachedPublicIp = { value: localIp, expiresAt: Date.now() + PUBLIC_IP_CACHE_TTL_MS };
+            return localIp;
+          }
+        } catch {
+          // continue to external echo endpoints
+        }
+      }
+
+      // 2. Multi-fallback public IP echo endpoints (Native APK uses CapacitorHttp to bypass CORS)
+      const echoEndpoints = [
+        'https://api.ipify.org?format=json',
+        'https://api64.ipify.org?format=json',
+        'https://ifconfig.me/ip'
+      ];
+      for (const endpoint of echoEndpoints) {
+        try {
+          const candidate = await fetchPublicIpTextOrJson(endpoint, 4200);
+          if (isNonPrivateIpCandidate(candidate)) {
+            cachedPublicIp = { value: candidate, expiresAt: Date.now() + PUBLIC_IP_CACHE_TTL_MS };
+            return candidate;
+          }
+        } catch {
+          // try next endpoint
+        }
+      }
+
+      return cachedPublicIp?.value || '';
+    } finally {
+      inflightIpLookup = null;
+    }
+  })();
+
+  return inflightIpLookup;
+}
+
+function buildCompactDeviceLabel(): string {
+  if (typeof navigator === 'undefined') {
+    return Capacitor.isNativePlatform() ? 'Android APK' : 'Web Browser';
+  }
+  const ua = navigator.userAgent || '';
+  const platformTag = Capacitor.isNativePlatform() ? 'Android APK' : 'Web';
+  if (/Android\s+([0-9.]+)/i.test(ua)) {
+    const ver = RegExp.$1;
+    const modelMatch = ua.match(/Android[^;)]*;\s*([^;)]+?)\s*(?:Build\/|\))/i);
+    const model = modelMatch?.[1]?.trim();
+    return `${platformTag} · Android ${ver}${model ? ` (${model})` : ''}`.slice(0, 96);
+  }
+  if (/iPhone|iPad/i.test(ua)) return `${platformTag} · iOS`.slice(0, 96);
+  if (/Windows NT/i.test(ua)) return `${platformTag} · Windows`.slice(0, 96);
+  if (/Mac OS X/i.test(ua)) return `${platformTag} · macOS`.slice(0, 96);
+  if (/Linux/i.test(ua)) return `${platformTag} · Linux`.slice(0, 96);
+  return platformTag;
+}
+
+export async function upsertMyActiveSession(params: {
+  user: User;
+  username: string;
+  displayName?: string;
+  ipAddress?: string;
+  forceWrite?: boolean;
+}): Promise<string> {
+  const uid = params.user.uid;
+  const email = (params.user.email || '').trim().slice(0, 160);
+  if (!uid || !DOC_ID_REGEX.test(uid) || !email || email.length < 3 || !params.user.emailVerified) {
+    return '';
+  }
+
+  const detectedIp = (params.ipAddress || (await detectCurrentPublicIp()) || '').trim().slice(0, 64);
+  const effectiveIp = isValidIpAddressFormat(detectedIp) ? detectedIp : 'unavailable';
+  const ipKey = effectiveIp === 'unavailable' ? 'ip_unavailable' : normalizeIpDocId(effectiveIp);
+  const cleanUsername = (params.username.trim() || email.split('@')[0] || 'Operator').slice(0, 32);
+  const cleanDisplayName = (params.displayName?.trim() || '').slice(0, 32);
+
+  const prev = lastSessionHeartbeatByUid.get(uid);
+  const now = Date.now();
+  if (
+    !params.forceWrite &&
+    prev &&
+    prev.ip === effectiveIp &&
+    prev.username === cleanUsername &&
+    now - prev.atMs < SESSION_HEARTBEAT_TTL_MS
+  ) {
+    return effectiveIp;
+  }
+
+  const sessionRef = doc(db, 'active_sessions', uid);
+  const platform: 'android-apk' | 'web' = Capacitor.isNativePlatform() ? 'android-apk' : 'web';
+  const deviceLabel = buildCompactDeviceLabel();
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(sessionRef);
+      if (!snap.exists()) {
+        tx.set(sessionRef, {
+          uid,
+          email,
+          username: cleanUsername,
+          displayName: cleanDisplayName,
+          ipAddress: effectiveIp,
+          ipKey,
+          platform,
+          deviceLabel,
+          lastActiveAt: serverTimestamp(),
+          createdAt: serverTimestamp()
+        });
+      } else {
+        tx.update(sessionRef, {
+          email,
+          username: cleanUsername,
+          displayName: cleanDisplayName,
+          ipAddress: effectiveIp,
+          ipKey,
+          platform,
+          deviceLabel,
+          lastActiveAt: serverTimestamp()
+        });
+      }
+    });
+    lastSessionHeartbeatByUid.set(uid, { ip: effectiveIp, username: cleanUsername, atMs: Date.now() });
+    return effectiveIp;
+  } catch {
+    return effectiveIp;
+  }
+}
+
+export function subscribeIpBanStatus(
+  ipKey: string,
+  onBan: (ban: BanSentinelRecord | null) => void
+): () => void {
+  if (!ipKey || !DOC_ID_REGEX.test(ipKey) || ipKey === 'ip_unavailable') {
+    onBan(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'banned_ips', ipKey),
+    (snap) => {
+      if (!snap.exists()) {
+        onBan(null);
+        return;
+      }
+      const d = snap.data() || {};
+      onBan({
+        id: String(d.id || snap.id),
+        reason: String(d.reason || 'Akses IP diblokir oleh Owner.'),
+        bannedAtMs: tsToMs(d.bannedAt)
+      });
+    },
+    () => {
+      onBan(null);
+    }
+  );
+}
+
+export function subscribeEmailBanStatus(
+  emailKey: string,
+  onBan: (ban: BanSentinelRecord | null) => void
+): () => void {
+  if (!emailKey || !DOC_ID_REGEX.test(emailKey) || emailKey === 'em_invalid') {
+    onBan(null);
+    return () => {};
+  }
+  return onSnapshot(
+    doc(db, 'banned_emails', emailKey),
+    (snap) => {
+      if (!snap.exists()) {
+        onBan(null);
+        return;
+      }
+      const d = snap.data() || {};
+      onBan({
+        id: String(d.id || snap.id),
+        reason: String(d.reason || 'Akun Gmail diblokir oleh Owner.'),
+        bannedAtMs: tsToMs(d.bannedAt)
+      });
+    },
+    () => {
+      onBan(null);
+    }
+  );
+}
+
+export function subscribeActiveSessionsOwner(
+  isVerifiedAdmin: boolean,
+  onSessions: (sessions: ActiveSessionRecord[]) => void,
+  onError?: (friendlyError: string) => void
+): () => void {
+  if (!isVerifiedAdmin) {
+    onSessions([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'active_sessions'),
+    orderBy('lastActiveAt', 'desc'),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ActiveSessionRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data() || {};
+        return {
+          uid: String(d.uid || docSnap.id),
+          email: String(d.email || ''),
+          username: String(d.username || 'Operator'),
+          displayName: String(d.displayName || ''),
+          ipAddress: String(d.ipAddress || 'unavailable'),
+          ipKey: String(d.ipKey || 'ip_unavailable'),
+          platform: d.platform === 'android-apk' ? 'android-apk' : 'web',
+          deviceLabel: String(d.deviceLabel || ''),
+          lastActiveAtMs: tsToMs(d.lastActiveAt),
+          createdAtMs: tsToMs(d.createdAt)
+        };
+      });
+      onSessions(list);
+    },
+    (err) => {
+      onSessions([]);
+      if (onError) {
+        onError(
+          formatFriendlyError(
+            err,
+            'Telemetry sesi belum dapat dibaca (pastikan aturan Firestore terbaru sudah dipublikasikan).'
+          )
+        );
+      }
+    }
+  );
+}
+
+export function subscribeOwnerSecurityBans(
+  isVerifiedAdmin: boolean,
+  onBans: (bans: OwnerSecurityBanRecord[]) => void,
+  onError?: (friendlyError: string) => void
+): () => void {
+  if (!isVerifiedAdmin) {
+    onBans([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'owner_security_bans'),
+    orderBy('bannedAt', 'desc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: OwnerSecurityBanRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data() || {};
+        return {
+          id: String(d.id || docSnap.id),
+          banType: d.banType === 'email' ? 'email' : 'ip',
+          targetValue: String(d.targetValue || ''),
+          sentinelId: String(d.sentinelId || ''),
+          targetUsername: String(d.targetUsername || ''),
+          targetUid: String(d.targetUid || ''),
+          reason: String(d.reason || 'Diblokir oleh Owner.'),
+          bannedByUid: String(d.bannedByUid || ''),
+          bannedAtMs: tsToMs(d.bannedAt)
+        };
+      });
+      onBans(list);
+    },
+    (err) => {
+      onBans([]);
+      if (onError) {
+        onError(
+          formatFriendlyError(
+            err,
+            'Daftar blokir IP & Gmail belum dapat dibaca (pastikan aturan Firestore terbaru sudah dipublikasikan).'
+          )
+        );
+      }
+    }
+  );
+}
+
+export async function banIpAddressOwner(params: {
+  ipAddress: string;
+  reason: string;
+  adminUid: string;
+  isVerifiedAdmin: boolean;
+  targetUid?: string;
+  targetUsername?: string;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Owner yang berhak memblokir alamat IP.');
+  }
+  const cleanIp = params.ipAddress.trim().toLowerCase().slice(0, 64);
+  if (!isValidIpAddressFormat(cleanIp) || cleanIp === 'unavailable') {
+    throw new Error('Alamat IPv4 atau IPv6 tidak valid.');
+  }
+  if (params.targetUid && params.targetUid === params.adminUid) {
+    throw new Error('Tidak dapat memblokir akun Owner sendiri.');
+  }
+
+  const ipKey = normalizeIpDocId(cleanIp);
+  const banId = `ban_${ipKey}`.slice(0, 128);
+  const cleanReason = (params.reason.trim() || 'Diblokir IP oleh Owner JST.').slice(0, 160);
+  const cleanUsername = (params.targetUsername?.trim() || '').slice(0, 32);
+  const cleanTargetUid = (params.targetUid?.trim() || '').slice(0, 128);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'banned_ips', ipKey), {
+      id: ipKey,
+      reason: cleanReason,
+      bannedAt: serverTimestamp()
+    });
+    batch.set(doc(db, 'owner_security_bans', banId), {
+      id: banId,
+      banType: 'ip',
+      targetValue: cleanIp,
+      sentinelId: ipKey,
+      targetUsername: cleanUsername,
+      targetUid: cleanTargetUid,
+      reason: cleanReason,
+      bannedByUid: params.adminUid,
+      bannedAt: serverTimestamp()
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `owner_security_bans/${banId}`);
+  }
+}
+
+export async function banEmailAddressOwner(params: {
+  email: string;
+  reason: string;
+  adminUid: string;
+  isVerifiedAdmin: boolean;
+  targetUid?: string;
+  targetUsername?: string;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Owner yang berhak memblokir akun Gmail.');
+  }
+  const cleanEmail = params.email.trim().toLowerCase().slice(0, 160);
+  if (!EMAIL_BASIC_REGEX.test(cleanEmail)) {
+    throw new Error('Format alamat Gmail/email tidak valid.');
+  }
+  if (cleanEmail === OWNER_DAO_EMAIL.toLowerCase()) {
+    throw new Error('Akun Owner utama tidak dapat diblokir.');
+  }
+  if (params.targetUid && params.targetUid === params.adminUid) {
+    throw new Error('Tidak dapat memblokir akun Owner sendiri.');
+  }
+
+  const emailKey = await computeEmailBanDocId(cleanEmail);
+  const banId = `ban_${emailKey}`.slice(0, 128);
+  const cleanReason = (params.reason.trim() || 'Akun Gmail diblokir oleh Owner JST.').slice(0, 160);
+  const cleanUsername = (params.targetUsername?.trim() || '').slice(0, 32);
+  const cleanTargetUid = (params.targetUid?.trim() || '').slice(0, 128);
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'banned_emails', emailKey), {
+      id: emailKey,
+      reason: cleanReason,
+      bannedAt: serverTimestamp()
+    });
+    batch.set(doc(db, 'owner_security_bans', banId), {
+      id: banId,
+      banType: 'email',
+      targetValue: cleanEmail,
+      sentinelId: emailKey,
+      targetUsername: cleanUsername,
+      targetUid: cleanTargetUid,
+      reason: cleanReason,
+      bannedByUid: params.adminUid,
+      bannedAt: serverTimestamp()
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `owner_security_bans/${banId}`);
+  }
+}
+
+export async function unbanOwnerSecurityEntry(params: {
+  banRecord: OwnerSecurityBanRecord;
+  isVerifiedAdmin: boolean;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Owner yang dapat mencabut blokir IP atau Gmail.');
+  }
+  const { banRecord } = params;
+  if (!DOC_ID_REGEX.test(banRecord.id) || !DOC_ID_REGEX.test(banRecord.sentinelId)) {
+    throw new Error('Referensi blokir tidak valid.');
+  }
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'owner_security_bans', banRecord.id));
+    if (banRecord.banType === 'ip') {
+      batch.delete(doc(db, 'banned_ips', banRecord.sentinelId));
+    } else {
+      batch.delete(doc(db, 'banned_emails', banRecord.sentinelId));
+    }
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `owner_security_bans/${banRecord.id}`);
+  }
+}
+
+export async function deleteActiveSessionOwner(params: {
+  targetUid: string;
+  isVerifiedAdmin: boolean;
+}): Promise<void> {
+  if (!params.isVerifiedAdmin) {
+    throw new Error('Hanya Owner yang dapat menghapus catatan sesi.');
+  }
+  if (!DOC_ID_REGEX.test(params.targetUid)) return;
+  try {
+    await deleteDoc(doc(db, 'active_sessions', params.targetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `active_sessions/${params.targetUid}`);
+  }
+}
+
 
 
 

@@ -44,6 +44,7 @@ import {
   signOutAccount
 } from '../services/firebaseClient';
 import {
+  BanSentinelRecord,
   BannedUserRecord,
   ChannelPostRecord,
   ChatGroupRecord,
@@ -55,18 +56,22 @@ import {
   WatchedEpisodeRecord,
   checkIsGroupMember,
   compressImageFileToDataUrl,
+  computeEmailBanDocId,
   countLiveCallParticipants,
   createChatGroup,
   deleteChatMessage,
+  detectCurrentPublicIp,
   ensureUserAccountAndProfile,
   fetchAccessibleGroups,
   fetchPublicProfile,
   formatFriendlyError,
   formatRemainingMute,
   isMuteActive,
+  isValidIpAddressFormat,
   isVerifiedOwnerDaoUser,
   joinGroupRoom,
   leaveGroupRoom,
+  normalizeIpDocId,
   sanitizeSafeMediaUrl,
   sendChatMessageWithExp,
   subscribeAchievementBadges,
@@ -74,8 +79,10 @@ import {
   subscribeAllMutedUsers,
   subscribeAllUserBadges,
   subscribeChannelPosts,
+  subscribeEmailBanStatus,
   subscribeGroupMessages,
   subscribeGroupMetadata,
+  subscribeIpBanStatus,
   subscribeModerators,
   subscribeMyAdminStatus,
   subscribeMyBanStatus,
@@ -84,6 +91,7 @@ import {
   subscribePublicMessages,
   subscribeWatchPartyState,
   subscribeWatchedEpisodes,
+  upsertMyActiveSession,
   upsertWatchPartyState
 } from '../services/communityService';
 import {
@@ -110,6 +118,7 @@ import ModeratorPanel from './community/ModeratorPanel';
 import { AnimeStreamingPanel, type StartNobarPayload } from './community/AnimeStreamingPanel';
 import { GroupWatchPartyPanel } from './community/GroupWatchPartyPanel';
 import { ChannelInfoPanel } from './community/ChannelInfoPanel';
+import { OwnerSecurityVaultPanel } from './community/OwnerSecurityVaultPanel';
 
 interface CommunityHubProps {
   onClose?: () => void;
@@ -126,7 +135,8 @@ type StageView =
   | 'store'
   | 'marketplace'
   | 'mod_desk'
-  | 'moderation';
+  | 'moderation'
+  | 'owner_security';
 
 type RightDrawerMode = null | 'members' | 'media';
 
@@ -335,6 +345,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   const [myProfile, setMyProfile] = useState<PublicProfile | null>(null);
   const [isVerifiedAdmin, setIsVerifiedAdmin] = useState(false);
   const [myBan, setMyBan] = useState<BannedUserRecord | null>(null);
+  const [myIpBan, setMyIpBan] = useState<BanSentinelRecord | null>(null);
+  const [myEmailBan, setMyEmailBan] = useState<BanSentinelRecord | null>(null);
   const [bannedUsers, setBannedUsers] = useState<BannedUserRecord[]>([]);
 
   // Moderators, Timed Mutes, Custom SVG Achievement Badges
@@ -435,14 +447,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     };
   }, []);
 
-  // Auth listener + real-time ban, mute & strictly owner-only admin listener
+  // Auth listener + real-time ban, IP/Gmail ban, mute & strictly owner-only admin listener
   useEffect(() => {
     let unsubProfile: (() => void) | null = null;
     let unsubBan: (() => void) | null = null;
+    let unsubIpBan: (() => void) | null = null;
+    let unsubEmailBan: (() => void) | null = null;
     let unsubAdmin: (() => void) | null = null;
     let unsubMyMute: (() => void) | null = null;
+    let unmounted = false;
+    let authSeq = 0;
 
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    const cleanupUserListeners = () => {
       if (unsubProfile) {
         unsubProfile();
         unsubProfile = null;
@@ -450,6 +466,14 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       if (unsubBan) {
         unsubBan();
         unsubBan = null;
+      }
+      if (unsubIpBan) {
+        unsubIpBan();
+        unsubIpBan = null;
+      }
+      if (unsubEmailBan) {
+        unsubEmailBan();
+        unsubEmailBan = null;
       }
       if (unsubAdmin) {
         unsubAdmin();
@@ -459,11 +483,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         unsubMyMute();
         unsubMyMute = null;
       }
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      const mySeq = ++authSeq;
+      cleanupUserListeners();
 
       setAuthUser(user);
       if (!user) {
         setMyProfile(null);
         setMyBan(null);
+        setMyIpBan(null);
+        setMyEmailBan(null);
         setMyMute(null);
         setIsVerifiedAdmin(false);
         setAuthLoading(false);
@@ -471,19 +502,42 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       }
 
       unsubAdmin = subscribeMyAdminStatus(user, (adminFlag) => {
-        setIsVerifiedAdmin(adminFlag);
+        if (!unmounted && mySeq === authSeq) setIsVerifiedAdmin(adminFlag);
       });
 
-      if (!isVerifiedOwnerDaoUser(user)) {
+      const isOwner = isVerifiedOwnerDaoUser(user);
+      if (!isOwner) {
         unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
-          setMyBan(ban);
+          if (!unmounted && mySeq === authSeq) setMyBan(ban);
         });
         unsubMyMute = subscribeMyMuteStatus(user.uid, (mute) => {
-          setMyMute(mute);
-          setNowMs(Date.now());
+          if (!unmounted && mySeq === authSeq) {
+            setMyMute(mute);
+            setNowMs(Date.now());
+          }
         });
+        void (async () => {
+          const publicIp = await detectCurrentPublicIp();
+          if (unmounted || mySeq !== authSeq) return;
+          if (isValidIpAddressFormat(publicIp)) {
+            const ipKey = normalizeIpDocId(publicIp);
+            unsubIpBan = subscribeIpBanStatus(ipKey, (ban) => {
+              if (!unmounted && mySeq === authSeq) setMyIpBan(ban);
+            });
+          }
+          if (user.email) {
+            const emailKey = await computeEmailBanDocId(user.email);
+            if (!unmounted && mySeq === authSeq) {
+              unsubEmailBan = subscribeEmailBanStatus(emailKey, (ban) => {
+                if (!unmounted && mySeq === authSeq) setMyEmailBan(ban);
+              });
+            }
+          }
+        })();
       } else {
         setMyBan(null);
+        setMyIpBan(null);
+        setMyEmailBan(null);
         setMyMute(null);
       }
 
@@ -491,32 +545,45 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       setAuthError(null);
       try {
         const initialProfile = await ensureUserAccountAndProfile(user);
+        if (unmounted || mySeq !== authSeq) return;
         setMyProfile(initialProfile);
         fetchedUidsRef.current.add(initialProfile.uid);
         setProfileCache((prev) => ({ ...prev, [initialProfile.uid]: initialProfile }));
         unsubProfile = subscribeMyProfile(user.uid, (live) => {
-          if (live) {
+          if (live && !unmounted && mySeq === authSeq) {
             setMyProfile(live);
             setProfileCache((prev) => ({ ...prev, [live.uid]: live }));
           }
         });
       } catch (err: unknown) {
-        setAuthError(formatFriendlyError(err, 'Gagal menyiapkan profil Room Chat.'));
+        if (!unmounted && mySeq === authSeq) {
+          setAuthError(formatFriendlyError(err, 'Gagal menyiapkan profil Room Chat.'));
+        }
       } finally {
-        setAuthLoading(false);
+        if (!unmounted && mySeq === authSeq) {
+          setAuthLoading(false);
+        }
       }
     });
 
     return () => {
+      unmounted = true;
       unsubAuth();
-      if (unsubProfile) unsubProfile();
-      if (unsubBan) unsubBan();
-      if (unsubAdmin) unsubAdmin();
-      if (unsubMyMute) unsubMyMute();
+      cleanupUserListeners();
     };
   }, []);
 
-  const isCurrentlyBanned = Boolean(myBan && !isVerifiedAdmin);
+  // Sync live active session telemetry (IP, Gmail, Username) whenever profile loads or username updates
+  useEffect(() => {
+    if (!authUser || !myProfile) return;
+    void upsertMyActiveSession({
+      user: authUser,
+      username: myProfile.username,
+      displayName: myProfile.displayName
+    });
+  }, [authUser, myProfile?.uid, myProfile?.username, myProfile?.displayName]);
+
+  const isCurrentlyBanned = Boolean((myBan || myIpBan || myEmailBan) && !isVerifiedAdmin);
 
   // Derived moderator set & verified moderator flag (admin is above moderator)
   const moderatorUids = useMemo(
@@ -529,9 +596,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   );
   const isStaff = isVerifiedAdmin || isVerifiedModerator;
 
-  // Hard route isolation gate: non-admins can NEVER stay in 'moderation'; non-staff can NEVER stay in 'mod_desk'
+  // Hard route isolation gate: non-owners can NEVER stay in 'moderation' or 'owner_security'; non-staff can NEVER stay in 'mod_desk'
   useEffect(() => {
-    if (stageView === 'moderation' && !isVerifiedAdmin) {
+    if ((stageView === 'moderation' || stageView === 'owner_security') && !isVerifiedAdmin) {
       setStageView('public_chat');
     } else if (stageView === 'mod_desk' && !isStaff) {
       setStageView('public_chat');
@@ -1208,8 +1275,30 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     );
   }
 
-  // ==================== 2A. BANNED USER LOCKOUT (checked before !myProfile) ====================
-  if (authUser && myBan && !isVerifiedAdmin) {
+  // ==================== 2A. BANNED USER / IP / GMAIL LOCKOUT (checked before !myProfile) ====================
+  const activeHubBan = !isVerifiedAdmin
+    ? myBan
+      ? {
+          title: 'Akun Anda Diblokir dari APK JST',
+          desc: 'Akses Anda ke JST-OSINT, Room Chat, dan Marketplace telah dinonaktifkan oleh Owner.',
+          reason: myBan.reason
+        }
+      : myEmailBan
+        ? {
+            title: 'Alamat Gmail Diblokir dari APK JST',
+            desc: 'Akun Gmail Anda diblokir oleh sistem keamanan Owner JST.',
+            reason: myEmailBan.reason
+          }
+        : myIpBan
+          ? {
+              title: 'Alamat IP Diblokir dari APK JST',
+              desc: 'Alamat IP jaringan Anda masuk daftar blokir sistem keamanan Owner JST.',
+              reason: myIpBan.reason
+            }
+          : null
+    : null;
+
+  if (authUser && activeHubBan) {
     return (
       <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} flex flex-col items-center justify-center p-6 text-zinc-100`}>
         <div className="w-full max-w-md bg-[#2b2d31] border border-rose-500/30 rounded-2xl p-6 sm:p-8 text-center space-y-5 shadow-2xl">
@@ -1217,12 +1306,10 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             <Ban className="size-7" />
           </div>
           <div className="space-y-2">
-            <h2 className="text-lg font-bold text-white">Akun Anda Diblokir dari APK JST</h2>
-            <p className="text-xs text-zinc-400 leading-relaxed">
-              Akses Anda ke JST-OSINT, Room Chat, dan Marketplace telah dinonaktifkan oleh Admin (DAO SURGAWI).
-            </p>
+            <h2 className="text-lg font-bold text-white">{activeHubBan.title}</h2>
+            <p className="text-xs text-zinc-400 leading-relaxed">{activeHubBan.desc}</p>
             <div className="p-3 bg-rose-950/50 border border-rose-500/30 rounded-xl text-xs text-rose-200">
-              Alasan: <strong className="text-white">{myBan.reason}</strong>
+              Alasan: <strong className="text-white">{activeHubBan.reason}</strong>
             </div>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5">
@@ -1436,7 +1523,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                       ? 'Panel Moderator'
                       : stageView === 'moderation'
                         ? 'Panel Admin'
-                        : 'Toko Bingkai (QRIS)';
+                        : stageView === 'owner_security'
+                          ? 'Brankas IP & Gmail'
+                          : 'Toko Bingkai (QRIS)';
 
   // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call/nobar for screen & keyboard space)
   const showMobileBottomBar =
@@ -1546,14 +1635,30 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
         <div className="w-8 h-[2px] rounded-full bg-white/10 my-0.5 shrink-0" />
 
         {isMobileRail ? (
-          <button
-            type="button"
-            onClick={cycleTheme}
-            title={`Tema: ${theme.label}`}
-            className="w-11 h-11 rounded-full bg-[#313338] hover:bg-white/15 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-          >
-            <Palette className="size-4" />
-          </button>
+          <>
+            {isVerifiedAdmin && (
+              <button
+                type="button"
+                onClick={() => openNonChatView('owner_security')}
+                title="Brankas IP & Gmail (Khusus Owner)"
+                className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                  stageView === 'owner_security'
+                    ? 'bg-rose-600 text-white rounded-2xl'
+                    : 'bg-rose-950/70 text-rose-400 border border-rose-500/40 hover:bg-rose-600 hover:text-white'
+                }`}
+              >
+                <Lock className="size-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={`Tema: ${theme.label}`}
+              className="w-11 h-11 rounded-full bg-[#313338] hover:bg-white/15 text-zinc-300 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
+            >
+              <Palette className="size-4" />
+            </button>
+          </>
         ) : (
           <>
             <button
@@ -1637,18 +1742,32 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             )}
 
             {isVerifiedAdmin && (
-              <button
-                type="button"
-                onClick={() => openNonChatView('moderation')}
-                title="Panel Admin (Khusus Owner)"
-                className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
-                  stageView === 'moderation'
-                    ? 'bg-amber-500 text-zinc-950 rounded-2xl'
-                    : 'bg-amber-950/60 text-amber-400 border border-amber-500/35 hover:bg-amber-500 hover:text-zinc-950'
-                }`}
-              >
-                <ShieldAlert className="size-4" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openNonChatView('moderation')}
+                  title="Panel Admin (Khusus Owner)"
+                  className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                    stageView === 'moderation'
+                      ? 'bg-amber-500 text-zinc-950 rounded-2xl'
+                      : 'bg-amber-950/60 text-amber-400 border border-amber-500/35 hover:bg-amber-500 hover:text-zinc-950'
+                  }`}
+                >
+                  <ShieldAlert className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openNonChatView('owner_security')}
+                  title="Brankas Keamanan IP & Gmail (Khusus Owner)"
+                  className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
+                    stageView === 'owner_security'
+                      ? 'bg-rose-600 text-white rounded-2xl'
+                      : 'bg-rose-950/70 text-rose-400 border border-rose-500/40 hover:bg-rose-600 hover:text-white'
+                  }`}
+                >
+                  <Lock className="size-4" />
+                </button>
+              </>
             )}
 
             {onClose && (
@@ -2046,6 +2165,26 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 </button>
               )}
             </div>
+
+            {isVerifiedAdmin && (
+              <div className="space-y-0.5 pt-1 border-t border-rose-500/20">
+                <div className="px-2 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-rose-400/90">
+                  Khusus Owner (Rahasia)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openNonChatView('owner_security')}
+                  className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                    stageView === 'owner_security'
+                      ? 'bg-rose-600/25 text-rose-200 border border-rose-500/40'
+                      : 'text-rose-400 hover:bg-rose-500/15'
+                  }`}
+                >
+                  <Lock className="size-4 shrink-0" />
+                  <span>Brankas IP &amp; Gmail</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -2589,6 +2728,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               <UserCircle2 className="size-4.5 text-zinc-300 shrink-0" />
             ) : stageView === 'mod_desk' ? (
               <Shield className="size-4.5 text-emerald-400 shrink-0" />
+            ) : stageView === 'owner_security' ? (
+              <Lock className="size-4.5 text-rose-400 shrink-0" />
             ) : (
               <ShieldAlert className="size-4.5 text-amber-400 shrink-0" />
             )}
@@ -3001,6 +3142,14 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   userBadgesMap={userBadgesMap}
                   isVerifiedAdmin={isVerifiedAdmin}
                   onInspectProfile={(prof) => setInspectedProfile(prof)}
+                />
+              </div>
+            ) : stageView === 'owner_security' && isVerifiedAdmin ? (
+              <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
+                <OwnerSecurityVaultPanel
+                  myProfile={myProfile}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  bannedUsers={bannedUsers}
                 />
               </div>
             ) : null}

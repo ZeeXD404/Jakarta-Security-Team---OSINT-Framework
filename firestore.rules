@@ -314,6 +314,55 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidActiveSession(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'username', 'displayName', 'ipAddress', 'ipKey',
+          'platform', 'deviceLabel', 'lastActiveAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'username', 'displayName', 'ipAddress', 'ipKey',
+          'platform', 'deviceLabel', 'lastActiveAt', 'createdAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.displayName is string && data.displayName.size() <= 32 &&
+        data.ipAddress is string && data.ipAddress.size() >= 3 && data.ipAddress.size() <= 64 &&
+        isValidId(data.ipKey) &&
+        data.platform in ['android-apk', 'web'] &&
+        data.deviceLabel is string && data.deviceLabel.size() <= 96 &&
+        data.lastActiveAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBanSentinel(data) {
+      return data.keys().hasAll(['id', 'reason', 'bannedAt']) &&
+        data.keys().hasOnly(['id', 'reason', 'bannedAt']) &&
+        isValidId(data.id) &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        data.bannedAt is timestamp;
+    }
+
+    function isValidOwnerSecurityBan(data) {
+      return data.keys().hasAll([
+          'id', 'banType', 'targetValue', 'sentinelId',
+          'targetUsername', 'targetUid', 'reason', 'bannedByUid', 'bannedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'banType', 'targetValue', 'sentinelId',
+          'targetUsername', 'targetUid', 'reason', 'bannedByUid', 'bannedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.banType in ['ip', 'email'] &&
+        data.targetValue is string && data.targetValue.size() >= 3 && data.targetValue.size() <= 160 &&
+        isValidId(data.sentinelId) &&
+        data.targetUsername is string && data.targetUsername.size() <= 32 &&
+        data.targetUid is string && data.targetUid.size() <= 128 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160 &&
+        isValidId(data.bannedByUid) &&
+        data.bannedAt is timestamp;
+    }
+
     function isValidPublicMessage(data) {
       return data.keys().hasAll([
           'id', 'senderUid', 'senderName', 'senderFrame', 'senderLevel',
@@ -635,6 +684,65 @@ service cloud.firestore {
         incoming().bannedByUid == request.auth.uid &&
         incoming().bannedAt == request.time;
       allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Stealth Owner-Only Active Sessions Telemetry (IP, Gmail, Username — invisible to all non-owners)
+    match /active_sessions/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
+        isValidActiveSession(incoming()) &&
+        incoming().uid == userId &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().lastActiveAt == request.time;
+      allow update: if isValidId(userId) && isVerifiedUser() && isOwner(userId) &&
+        isValidActiveSession(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().lastActiveAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'email', 'username', 'displayName', 'ipAddress', 'ipKey',
+          'platform', 'deviceLabel', 'lastActiveAt'
+        ]);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // PII-free IP Ban Enforcement Sentinels (Owner writes; single-doc check by signed-in client)
+    match /banned_ips/{ipKey} {
+      allow get: if isValidId(ipKey) && isSignedIn();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(ipKey) && isAdmin() &&
+        isValidBanSentinel(incoming()) &&
+        incoming().id == ipKey &&
+        incoming().bannedAt == request.time;
+      allow delete: if isValidId(ipKey) && isAdmin();
+    }
+
+    // PII-free Hashed Gmail Ban Sentinels (Owner writes; single-doc check by signed-in client)
+    match /banned_emails/{emailKey} {
+      allow get: if isValidId(emailKey) && isSignedIn();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(emailKey) && isAdmin() &&
+        isValidBanSentinel(incoming()) &&
+        incoming().id == emailKey &&
+        incoming().bannedAt == request.time;
+      allow delete: if isValidId(emailKey) && isAdmin();
+    }
+
+    // Stealth Owner-Only IP & Gmail Ban Ledger (Strictly lolzedever@gmail.com ONLY)
+    match /owner_security_bans/{banKey} {
+      allow get: if isValidId(banKey) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(banKey) && isAdmin() &&
+        isValidOwnerSecurityBan(incoming()) &&
+        incoming().id == banKey &&
+        incoming().bannedByUid == request.auth.uid &&
+        incoming().targetUid != request.auth.uid &&
+        !(incoming().banType == 'email' && incoming().targetValue == 'lolzedever@gmail.com') &&
+        incoming().bannedAt == request.time;
+      allow delete: if isValidId(banKey) && isAdmin();
     }
 
     // Public Cultivation & OwnCord Profiles (PII-free)

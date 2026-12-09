@@ -552,6 +552,73 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ActiveSession": {
+      "title": "ActiveSession",
+      "description": "Live user session telemetry (IP address, verified Gmail, username, platform) strictly readable only by Owner Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "ipAddress": { "type": "string" },
+        "ipKey": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android-apk", "web"] },
+        "deviceLabel": { "type": "string" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "username",
+        "displayName",
+        "ipAddress",
+        "ipKey",
+        "platform",
+        "deviceLabel",
+        "lastActiveAt",
+        "createdAt"
+      ]
+    },
+    "BanSentinel": {
+      "title": "BanSentinel",
+      "description": "PII-free single-document lookup sentinel for enforcing IP and hashed Gmail bans.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reason": { "type": "string" },
+        "bannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reason", "bannedAt"]
+    },
+    "OwnerSecurityBan": {
+      "title": "OwnerSecurityBan",
+      "description": "Full Owner-only ledger of banned IP addresses and Gmail accounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "banType": { "type": "string", "enum": ["ip", "email"] },
+        "targetValue": { "type": "string" },
+        "sentinelId": { "type": "string" },
+        "targetUsername": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "reason": { "type": "string" },
+        "bannedByUid": { "type": "string" },
+        "bannedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "banType",
+        "targetValue",
+        "sentinelId",
+        "targetUsername",
+        "targetUid",
+        "reason",
+        "bannedByUid",
+        "bannedAt"
+      ]
     }
   },
   "firestore": {
@@ -582,6 +649,22 @@
     "/banned_users/{userId}": {
       "schema": { "$ref": "#/entities/BannedUser" },
       "description": "Banned accounts blocked across the JST application (strictly admin-only)."
+    },
+    "/active_sessions/{userId}": {
+      "schema": { "$ref": "#/entities/ActiveSession" },
+      "description": "Live user IP, Gmail, and username telemetry strictly visible only to Owner Admin."
+    },
+    "/banned_ips/{ipKey}": {
+      "schema": { "$ref": "#/entities/BanSentinel" },
+      "description": "PII-free IP ban lookup sentinel (write strictly Owner-only; single-doc check on login)."
+    },
+    "/banned_emails/{emailKey}": {
+      "schema": { "$ref": "#/entities/BanSentinel" },
+      "description": "PII-free SHA-256 hashed Gmail ban sentinel (write strictly Owner-only; single-doc check on login)."
+    },
+    "/owner_security_bans/{banKey}": {
+      "schema": { "$ref": "#/entities/OwnerSecurityBan" },
+      "description": "Stealth Owner-only security registry listing all banned IPs and Gmail addresses."
     },
     "/profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

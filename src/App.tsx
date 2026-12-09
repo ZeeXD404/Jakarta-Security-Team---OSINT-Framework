@@ -28,9 +28,17 @@ import {
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, signOutAccount } from './services/firebaseClient';
 import {
+  BanSentinelRecord,
   BannedUserRecord,
+  computeEmailBanDocId,
+  detectCurrentPublicIp,
+  isValidIpAddressFormat,
   isVerifiedOwnerDaoUser,
-  subscribeMyBanStatus
+  normalizeIpDocId,
+  subscribeEmailBanStatus,
+  subscribeIpBanStatus,
+  subscribeMyBanStatus,
+  upsertMyActiveSession
 } from './services/communityService';
 import { tacticalAudio } from './utils/tacticalAudio';
 import UsernameSearch from './components/UsernameSearch';
@@ -81,6 +89,8 @@ export default function App() {
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [isRoomChatOpen, setIsRoomChatOpen] = useState(false);
   const [appBanRecord, setAppBanRecord] = useState<BannedUserRecord | null>(null);
+  const [appIpBan, setAppIpBan] = useState<BanSentinelRecord | null>(null);
+  const [appEmailBan, setAppEmailBan] = useState<BanSentinelRecord | null>(null);
 
   const openWorkspace = (subTab: WorkspaceSubTab = 'graph') => {
     setWorkspaceSubTab(subTab);
@@ -132,22 +142,85 @@ export default function App() {
 
   useEffect(() => {
     let unsubBan: (() => void) | null = null;
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
+    let unsubIpBan: (() => void) | null = null;
+    let unsubEmailBan: (() => void) | null = null;
+    let cancelled = false;
+    let authSeq = 0;
+
+    const cleanupSubs = () => {
       if (unsubBan) {
         unsubBan();
         unsubBan = null;
       }
-      if (!user || isVerifiedOwnerDaoUser(user)) {
+      if (unsubIpBan) {
+        unsubIpBan();
+        unsubIpBan = null;
+      }
+      if (unsubEmailBan) {
+        unsubEmailBan();
+        unsubEmailBan = null;
+      }
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      const mySeq = ++authSeq;
+      cleanupSubs();
+
+      if (!user) {
         setAppBanRecord(null);
+        setAppIpBan(null);
+        setAppEmailBan(null);
         return;
       }
-      unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
-        setAppBanRecord(ban);
-      });
+
+      const isOwner = isVerifiedOwnerDaoUser(user);
+      if (isOwner) {
+        setAppBanRecord(null);
+        setAppIpBan(null);
+        setAppEmailBan(null);
+      } else {
+        unsubBan = subscribeMyBanStatus(user.uid, (ban) => {
+          if (!cancelled && mySeq === authSeq) setAppBanRecord(ban);
+        });
+      }
+
+      void (async () => {
+        const publicIp = await detectCurrentPublicIp();
+        if (cancelled || mySeq !== authSeq) return;
+
+        if (user.emailVerified) {
+          void upsertMyActiveSession({
+            user,
+            username: user.displayName || user.email?.split('@')[0] || 'Operator',
+            displayName: user.displayName || '',
+            ipAddress: publicIp
+          });
+        }
+
+        if (isOwner) return;
+
+        if (isValidIpAddressFormat(publicIp)) {
+          const ipKey = normalizeIpDocId(publicIp);
+          unsubIpBan = subscribeIpBanStatus(ipKey, (ban) => {
+            if (!cancelled && mySeq === authSeq) setAppIpBan(ban);
+          });
+        }
+
+        if (user.email) {
+          const emailKey = await computeEmailBanDocId(user.email);
+          if (!cancelled && mySeq === authSeq) {
+            unsubEmailBan = subscribeEmailBanStatus(emailKey, (ban) => {
+              if (!cancelled && mySeq === authSeq) setAppEmailBan(ban);
+            });
+          }
+        }
+      })();
     });
+
     return () => {
+      cancelled = true;
       unsubAuth();
-      if (unsubBan) unsubBan();
+      cleanupSubs();
     };
   }, []);
 
@@ -163,7 +236,27 @@ export default function App() {
     return findTreePathForTarget(activeTab, activeSubTab);
   }, [activeTab, activeSubTab]);
 
-  if (appBanRecord) {
+  const effectiveBanReason = appBanRecord
+    ? {
+        headline: 'AKSES APK JST DIBLOKIR',
+        detail: `Akun ${appBanRecord.username} telah di-banned dari aplikasi JST-OSINT, Room Chat, dan Marketplace oleh Owner.`,
+        reason: appBanRecord.reason
+      }
+    : appEmailBan
+      ? {
+          headline: 'AKUN GMAIL DIBLOKIR',
+          detail: 'Alamat Gmail Anda telah diblokir dari aplikasi JST-OSINT, Room Chat, dan Marketplace oleh sistem keamanan Owner.',
+          reason: appEmailBan.reason
+        }
+      : appIpBan
+        ? {
+            headline: 'ALAMAT IP DIBLOKIR',
+            detail: 'Koneksi / alamat IP Anda saat ini masuk dalam daftar blokir sistem keamanan Owner JST.',
+            reason: appIpBan.reason
+          }
+        : null;
+
+  if (effectiveBanReason) {
     return (
       <div className="fixed inset-0 bg-cyber-bg flex items-center justify-center p-6 z-50">
         <div className="w-full max-w-md bg-black border border-cyber-red/60 p-6 sm:p-8 text-center space-y-5 shadow-[0_0_40px_rgba(239,68,68,0.25)]">
@@ -172,13 +265,13 @@ export default function App() {
           </div>
           <div className="space-y-2">
             <h1 className="font-mono text-lg sm:text-xl font-bold tracking-wider uppercase text-white">
-              AKSES APK JST DIBLOKIR
+              {effectiveBanReason.headline}
             </h1>
             <p className="text-xs text-gray-300 leading-relaxed">
-              Akun <strong className="text-white">{appBanRecord.username}</strong> telah di-banned dari aplikasi JST-OSINT, Room Chat, dan Marketplace oleh Admin.
+              {effectiveBanReason.detail}
             </p>
             <div className="p-3 bg-cyber-red/10 border border-cyber-red/30 text-xs font-mono text-red-300 break-words">
-              ALASAN: {appBanRecord.reason}
+              ALASAN: {effectiveBanReason.reason}
             </div>
           </div>
           <button

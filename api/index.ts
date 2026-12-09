@@ -4080,6 +4080,38 @@ app.get("/api/anime/resolve-stream", async (req, res) => {
   }
 });
 
+function extractPublicClientIpFromRequest(req: express.Request): { ip: string; source: string } {
+  const candidates: Array<{ raw: unknown; source: string }> = [
+    { raw: req.headers["cf-connecting-ip"], source: "cf-connecting-ip" },
+    { raw: req.headers["x-real-ip"], source: "x-real-ip" },
+    { raw: req.headers["x-forwarded-for"], source: "x-forwarded-for" },
+    { raw: req.socket?.remoteAddress || req.ip, source: "socket" }
+  ];
+
+  for (const entry of candidates) {
+    const val = Array.isArray(entry.raw) ? entry.raw[0] : entry.raw;
+    if (typeof val !== "string" || !val.trim()) continue;
+    const parts = val.split(",");
+    for (const part of parts) {
+      let candidate = part.trim();
+      if (!candidate) continue;
+      if (candidate.startsWith("::ffff:")) {
+        candidate = candidate.slice(7);
+      }
+      if (net.isIP(candidate) > 0 && !isPrivateOrReservedIp(candidate)) {
+        return { ip: candidate.slice(0, 64), source: entry.source };
+      }
+    }
+  }
+  return { ip: "", source: "private" };
+}
+
+app.get("/api/security/my-ip", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  const detected = extractPublicClientIpFromRequest(req);
+  res.json(detected);
+});
+
 async function startServer() {
   app.use("/api", (_req, res) => {
     res.status(404).json({ error: "API endpoint not found" });
