@@ -19,6 +19,57 @@ export const ANICHIN_BASE_CANDIDATES = [
   'https://anichin.vip'
 ] as const;
 
+const AD_ONLY_HOST_REGEX =
+  /(?:safelink|shortlink|ouo\.io|ouo\.press|shrinkme|shrinkearn|adf\.ly|clk\.sh|exe\.io|fc\.lc|za\.gl|linkvertise|sfile\.mobi\/ads|minunetclose|highperformanceformat|popads\.net|popcash|onclickads|exoclick|juicyads|adsterra|propellerads|trafficjunky|hilltopads|doubleclick\.net|googlesyndication|adservice\.google|revenuehits|mgid\.com|taboola\.com|outbrain\.com)/i;
+
+const AD_SPAM_LABEL_REGEX =
+  /\b(?:iklan|ads?\b|promo|slot|togel|gacor|judol|judi|betting|casino|safelink|shortlink|vpn\s*gratis|download\s*apk\s*vip)\b/i;
+
+const CLEAN_EMBED_HOST_REGEX =
+  /(?:blogger\.com|googlevideo\.com|pixeldrain\.com|ok\.ru|odnoklassniki|krakenfiles\.com|mp4upload\.com|dailymotion\.com|youtube\.com|youtu\.be|drive\.google\.com|plyr\.freeon\.site|acefile\.co)/i;
+
+export function isBlockedAdMirrorUrl(rawUrl: string, rawLabel = ''): boolean {
+  const url = String(rawUrl || '').trim();
+  const label = String(rawLabel || '').trim();
+  if (label && AD_SPAM_LABEL_REGEX.test(label)) return true;
+  if (!url) return false;
+  if (AD_ONLY_HOST_REGEX.test(url)) return true;
+  if (/\/(?:ads?|banner|popunder|popup|click|redirect)\b/i.test(url) && !/\.(m3u8|mp4)(\?|$)/i.test(url)) {
+    return true;
+  }
+  return false;
+}
+
+export function scoreMirrorPriority(m: AnimeStreamMirror): number {
+  let score = 0;
+  if (m.streamKind === 'hls') score += 500;
+  else if (m.streamKind === 'mp4') score += 450;
+  else if (m.embedUrl && CLEAN_EMBED_HOST_REGEX.test(m.embedUrl)) score += 220;
+  else if (m.embedUrl) score += 100;
+  else score += 30; // lazy server
+
+  if (m.resolution === '1080p') score += 40;
+  else if (m.resolution === '720p') score += 30;
+  else if (m.resolution === '480p') score += 20;
+  else if (m.resolution === '360p') score += 10;
+
+  return score;
+}
+
+export function sanitizeAndRankMirrors(mirrors: AnimeStreamMirror[], limitCount = 20): AnimeStreamMirror[] {
+  const clean: AnimeStreamMirror[] = [];
+  const seen = new Set<string>();
+  for (const m of mirrors) {
+    if (isBlockedAdMirrorUrl(m.directVideoUrl || m.embedUrl, m.label)) continue;
+    const dedup = `${m.resolution}|${m.directVideoUrl || m.embedUrl || m.lazyServerId || m.id}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    clean.push(m);
+  }
+  clean.sort((a, b) => scoreMirrorPriority(b) - scoreMirrorPriority(a));
+  return clean.slice(0, limitCount).map((m, idx) => ({ ...m, id: `m_${idx + 1}` }));
+}
+
 export function labelForThemesiaBase(baseUrl: string): string {
   try {
     const host = new URL(baseUrl).hostname.replace(/^www\./i, '');
@@ -90,7 +141,11 @@ export function decodeBase64Safe(input: string): string {
   return '';
 }
 
-export function sanitizeExternalMediaUrl(rawUrl: string, baseOrigin?: string): string {
+export function sanitizeExternalMediaUrl(
+  rawUrl: string,
+  baseOrigin?: string,
+  options?: { preserveHttpForIp?: boolean }
+): string {
   const trimmed = decodeHtmlEntities(String(rawUrl || '')).trim();
   if (!trimmed) return '';
   if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return '';
@@ -118,7 +173,8 @@ export function sanitizeExternalMediaUrl(rawUrl: string, baseOrigin?: string): s
     ) {
       return '';
     }
-    if (parsed.protocol === 'http:') {
+    const isBareIpv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host);
+    if (parsed.protocol === 'http:' && !(options?.preserveHttpForIp && isBareIpv4)) {
       parsed.protocol = 'https:';
     }
     return parsed.toString();
@@ -152,6 +208,7 @@ export function extractSlugFromUrl(urlStr: string): string {
 
 export function normalizeMediaKind(raw: string): AnimeMediaKind {
   const lower = raw.toLowerCase();
+  if (lower.includes('drakor') || lower.includes('drama korea') || lower.includes('kdrama')) return 'Drakor';
   if (lower.includes('movie') || lower.includes('film')) return 'Movie';
   if (lower.includes('special') || lower.includes('ova') || lower.includes('ona')) return 'Special';
   if (lower.includes('anime') && !lower.includes('donghua')) return 'Anime';
@@ -167,7 +224,7 @@ export function normalizeResolutionLabel(raw: string): VideoResolutionLabel {
   return 'Auto';
 }
 
-function getAttr(tagHtml: string, attrName: string): string {
+export function getAttr(tagHtml: string, attrName: string): string {
   const re = new RegExp(`${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
   const m = tagHtml.match(re);
   return decodeHtmlEntities((m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim());
@@ -190,7 +247,11 @@ function parseArticleCards(chunk: string, baseUrl: string): AnimeCardItem[] {
 
     const imgMatch = block.match(/<img\b[^>]*>/i);
     const posterRaw =
-      (imgMatch && (getAttr(imgMatch[0], 'data-src') || getAttr(imgMatch[0], 'data-lazy-src') || getAttr(imgMatch[0], 'src'))) ||
+      (imgMatch &&
+        (getAttr(imgMatch[0], 'data-src') ||
+          getAttr(imgMatch[0], 'data-lazy-src') ||
+          getAttr(imgMatch[0], 'data-original') ||
+          getAttr(imgMatch[0], 'src'))) ||
       '';
     const posterUrl = sanitizeExternalMediaUrl(posterRaw, baseUrl);
 
@@ -329,7 +390,6 @@ function parseEpisodeList(html: string, baseUrl: string): AnimeEpisodeLink[] {
     const url = sanitizeExternalMediaUrl(href, baseUrl);
     const slug = extractSlugFromUrl(url || href);
     if (!slug || seen.has(slug)) continue;
-    // Skip navigation links that aren't episode URLs
     if (!li.includes('epl-num') && !li.includes('epl-title') && !/episode|ep-|-ep-/i.test(slug)) {
       continue;
     }
@@ -372,7 +432,9 @@ export function parseAnichinSeriesHtml(html: string, baseUrl: string, slug: stri
   const posterRaw = thumbMatch
     ? thumbMatch[0].includes('<meta')
       ? getAttr(thumbMatch[0], 'content')
-      : getAttr(thumbMatch[1], 'data-src') || getAttr(thumbMatch[1], 'src')
+      : getAttr(thumbMatch[1], 'data-src') ||
+        getAttr(thumbMatch[1], 'data-lazy-src') ||
+        getAttr(thumbMatch[1], 'src')
     : '';
   const posterUrl = sanitizeExternalMediaUrl(posterRaw, baseUrl);
 
@@ -425,7 +487,7 @@ export function parseAnichinSeriesHtml(html: string, baseUrl: string, slug: stri
   };
 }
 
-function classifyEmbedOrStreamUrl(url: string): 'hls' | 'mp4' | 'iframe' {
+export function classifyEmbedOrStreamUrl(url: string): 'hls' | 'mp4' | 'iframe' {
   const lower = url.toLowerCase();
   if (/\.m3u8(\?|$|#)/.test(lower)) return 'hls';
   if (/\.mp4(\?|$|#)/.test(lower) || lower.includes('googlevideo.com/videoplayback')) return 'mp4';
@@ -437,9 +499,13 @@ export function extractDirectStreamUrlsFromHtml(html: string, originUrl?: string
   const seen = new Set<string>();
 
   const pushCandidate = (raw: string) => {
-    const unescaped = raw.replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
+    const unescaped = raw
+      .replace(/\\\//g, '/')
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\u0026/gi, '&');
     const clean = sanitizeExternalMediaUrl(unescaped, originUrl);
     if (!clean || seen.has(clean)) return;
+    if (isBlockedAdMirrorUrl(clean)) return;
     const kind = classifyEmbedOrStreamUrl(clean);
     if (kind === 'hls' || kind === 'mp4') {
       seen.add(clean);
@@ -447,9 +513,9 @@ export function extractDirectStreamUrlsFromHtml(html: string, originUrl?: string
     }
   };
 
-  // Look for explicit <source src="..."> or direct media links in player JSON/scripts
   const patterns = [
-    /["']?(?:file|src|url|hls|mp4)["']?\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+\.(?:m3u8|mp4)[^"'\s<>]*)["']/gi,
+    /["']?(?:file|src|url|hls|mp4|stream_url|playlist)["']?\s*:\s*["'](https?:\\?\/\\?\/[^"'\s<>]+\.(?:m3u8|mp4)[^"'\s<>]*)["']/gi,
+    /["']?(?:file|src|url|hls|mp4)["']?\s*:\s*["']((?:https?:)?\/\/[^"'\s<>]*googlevideo\.com\/videoplayback[^"'\s<>]*)["']/gi,
     /<source\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi,
     /(https?:\/\/[^\s"'<>\\]+\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?)/gi
   ];
@@ -488,7 +554,6 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
   const posterUrl = ogImg ? sanitizeExternalMediaUrl(getAttr(ogImg[0], 'content'), baseUrl) : '';
 
   const mirrors: AnimeStreamMirror[] = [];
-  const seenMirrorKeys = new Set<string>();
 
   const addMirror = (labelRaw: string, rawValOrUrl: string, forceResolution?: VideoResolutionLabel) => {
     let decodedHtml = rawValOrUrl;
@@ -512,13 +577,12 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     if (!safeUrl) return;
 
     const label = stripHtmlTags(labelRaw) || 'Server Utama';
+    if (isBlockedAdMirrorUrl(safeUrl, label)) return;
+
     const resolution = forceResolution || normalizeResolutionLabel(label);
     const serverName = label.replace(/\b(1080p|720p|480p|360p|fhd|hd|sd)\b/gi, '').trim() || label;
-    const dedupKey = `${resolution}|${safeUrl}`;
-    if (seenMirrorKeys.has(dedupKey)) return;
-    seenMirrorKeys.add(dedupKey);
-
     const streamKind = classifyEmbedOrStreamUrl(safeUrl);
+
     mirrors.push({
       id: `m_${mirrors.length + 1}`,
       label,
@@ -530,7 +594,6 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     });
   };
 
-  // 1. Parse Themesia mirror selector (<select class="mirror"><option value="base64">Label</option>)
   const selectMatch = html.match(/<select\b[^>]*class=["'][^"']*\bmirror\b[^"']*["'][^>]*>([\s\S]*?)<\/select>/i);
   if (selectMatch) {
     const optRe = /<option\b([^>]*)>([\s\S]*?)<\/option>/gi;
@@ -542,7 +605,6 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     }
   }
 
-  // 2. Fallback: active #embed_holder / #pembed iframe
   const activeEmbed =
     html.match(/<div\b[^>]*id=["'](?:embed_holder|pembed)["'][^>]*>[\s\S]*?(<iframe\b[^>]*>)/i)?.[1] ||
     html.match(/<div\b[^>]*class=["'][^"']*\bplayer-embed\b[^"']*["'][^>]*>[\s\S]*?(<iframe\b[^>]*>)/i)?.[1];
@@ -550,7 +612,6 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     addMirror('Player Utama', activeEmbed);
   }
 
-  // 3. Parse direct download/stream links in .soraddlx / .mctnx (often grouped by 360p/480p/720p/1080p)
   const dlBlocks = html.match(/<div\b[^>]*class=["'][^"']*\bsorattlx\b[^"']*["'][^>]*>[\s\S]*?(?=<div\b[^>]*class=["'][^"']*(?:soraddlx|bixbox)\b|$)/gi) || [];
   for (const blk of dlBlocks) {
     const resLabel = normalizeResolutionLabel(stripHtmlTags(blk.slice(0, 120)));
@@ -565,7 +626,6 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     }
   }
 
-  // 4. Prev / Next Episode links
   const prevMatch =
     html.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*rel=["']prev["'][^>]*>/i) ||
     html.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>[^<]*(?:Prev|Sebelumnya)[^<]*<\/a>/i);
@@ -583,7 +643,7 @@ export function parseAnichinWatchHtml(html: string, baseUrl: string, episodeSlug
     seriesTitle,
     episodeTitle,
     posterUrl,
-    mirrors: mirrors.slice(0, 24),
+    mirrors: sanitizeAndRankMirrors(mirrors, 24),
     prevEpisodeSlug: prevEpisodeSlug !== episodeSlug ? prevEpisodeSlug : '',
     nextEpisodeSlug: nextEpisodeSlug !== episodeSlug ? nextEpisodeSlug : '',
     episodes,

@@ -1,4 +1,4 @@
-export type AnimeMediaKind = 'Donghua' | 'Anime' | 'Movie' | 'Special';
+export type AnimeMediaKind = 'Donghua' | 'Anime' | 'Movie' | 'Drakor' | 'Special';
 
 export type VideoResolutionLabel = '1080p' | '720p' | '480p' | '360p' | 'Auto';
 
@@ -7,7 +7,16 @@ export type AnimeProviderId =
   | 'sanka-otakudesu'
   | 'sanka-samehadaku'
   | 'sanka-oploverz'
-  | 'themesia-donghua';
+  | 'themesia-donghua'
+  | 'rebahin-movie'
+  | 'dutafilm-movie'
+  | 'drakorcute-movie'
+  | 'samehadaku-movie'
+  | 'drakorcute-drakor'
+  | 'oppadrama-drakor'
+  | 'dutafilm-drakor'
+  | 'sohib21-drakor'
+  | 'drakorindo-drakor';
 
 export interface AnimeCardItem {
   slug: string;

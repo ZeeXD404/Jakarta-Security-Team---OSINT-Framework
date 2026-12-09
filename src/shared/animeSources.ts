@@ -1,6 +1,7 @@
 import {
   normalizeMediaKind,
   normalizeResolutionLabel,
+  sanitizeAndRankMirrors,
   sanitizeExternalMediaUrl,
   stripHtmlTags
 } from './anichinParser';
@@ -22,7 +23,16 @@ export const VALID_ANIME_PROVIDERS: readonly AnimeProviderId[] = [
   'sanka-otakudesu',
   'sanka-samehadaku',
   'sanka-oploverz',
-  'themesia-donghua'
+  'themesia-donghua',
+  'rebahin-movie',
+  'dutafilm-movie',
+  'drakorcute-movie',
+  'samehadaku-movie',
+  'drakorcute-drakor',
+  'oppadrama-drakor',
+  'dutafilm-drakor',
+  'sohib21-drakor',
+  'drakorindo-drakor'
 ] as const;
 
 export function normalizeProviderParam(raw: unknown): AnimeProviderId | undefined {
@@ -129,7 +139,9 @@ export function normalizeSankaDonghuaHome(
       type: normalizeClassification(row?.type, title, 'Donghua'),
       status: safeStr(row?.status, 32) || 'Ongoing',
       episode: safeStr(row?.current_episode, 48) || safeStr(row?.status, 32) || 'Terbaru',
-      posterUrl: sanitizeExternalMediaUrl(safeStr(row?.poster, 1000)),
+      posterUrl: sanitizeExternalMediaUrl(
+        safeStr(row?.poster || row?.thumbnail || row?.thumb || row?.image || row?.cover, 1000)
+      ),
       url: sanitizeExternalMediaUrl(safeStr(row?.anichinUrl, 1000)),
       score: safeStr(row?.rating, 16),
       sourceBaseUrl: SANKA_API_BASE,
@@ -170,7 +182,9 @@ export function normalizeSankaDonghuaSearch(json: any): AnimeCardItem[] {
       type: normalizeClassification(row?.type, title, 'Donghua'),
       status: safeStr(row?.status, 32) || 'Sub Indo',
       episode: safeStr(row?.current_episode, 48) || safeStr(row?.status, 32) || 'Sub Indo',
-      posterUrl: sanitizeExternalMediaUrl(safeStr(row?.poster, 1000)),
+      posterUrl: sanitizeExternalMediaUrl(
+        safeStr(row?.poster || row?.thumbnail || row?.thumb || row?.image || row?.cover, 1000)
+      ),
       url: sanitizeExternalMediaUrl(safeStr(row?.anichinUrl, 1000)),
       score: safeStr(row?.rating, 16),
       sourceBaseUrl: SANKA_API_BASE,
@@ -284,6 +298,9 @@ export function normalizeSankaDonghuaWatch(json: any, episodeSlug: string): Anim
         .filter((x: AnimeEpisodeLink | null): x is AnimeEpisodeLink => Boolean(x))
     : [];
 
+  const rankedMirrors = sanitizeAndRankMirrors(mirrors, 20);
+  if (rankedMirrors.length === 0) return null;
+
   return {
     episodeSlug,
     seriesSlug:
@@ -291,8 +308,10 @@ export function normalizeSankaDonghuaWatch(json: any, episodeSlug: string): Anim
       stripEpisodeSuffix(episodeSlug),
     seriesTitle: cleanAnimeTitle(json.donghua_details?.title, episodeTitle),
     episodeTitle: episodeTitle || episodeSlug.replace(/-/g, ' '),
-    posterUrl: sanitizeExternalMediaUrl(safeStr(json.donghua_details?.poster, 1000)),
-    mirrors: mirrors.slice(0, 20),
+    posterUrl: sanitizeExternalMediaUrl(
+      safeStr(json.donghua_details?.poster || json.donghua_details?.thumbnail || json.donghua_details?.image, 1000)
+    ),
+    mirrors: rankedMirrors,
     prevEpisodeSlug: safeStr(json.navigation?.previous_episode?.slug, 140),
     nextEpisodeSlug: safeStr(json.navigation?.next_episode?.slug, 140),
     episodes,
@@ -494,7 +513,7 @@ export function normalizeSankaOtakudesuWatch(json: any, episodeSlug: string): An
     seriesTitle: cleanAnimeTitle(episodeTitle.replace(/\s+Episode\s+\d+.*$/i, ''), episodeTitle),
     episodeTitle: episodeTitle || episodeSlug.replace(/-/g, ' '),
     posterUrl: sanitizeExternalMediaUrl(safeStr(data.poster, 1000)),
-    mirrors: mirrors.slice(0, 20),
+    mirrors: sanitizeAndRankMirrors(mirrors, 20),
     prevEpisodeSlug: safeStr(data.prevEpisode?.episodeId, 140),
     nextEpisodeSlug: safeStr(data.nextEpisode?.episodeId, 140),
     episodes,
@@ -679,7 +698,7 @@ export function normalizeSankaSamehadakuWatch(json: any, episodeSlug: string): A
     seriesTitle: cleanAnimeTitle(episodeTitle.replace(/\s+Episode\s+\d+.*$/i, ''), episodeTitle),
     episodeTitle: episodeTitle || episodeSlug.replace(/-/g, ' '),
     posterUrl: sanitizeExternalMediaUrl(safeStr(data.poster, 1000)),
-    mirrors: mirrors.slice(0, 20),
+    mirrors: sanitizeAndRankMirrors(mirrors, 20),
     prevEpisodeSlug: safeStr(data.prevEpisode?.episodeId, 140),
     nextEpisodeSlug: safeStr(data.nextEpisode?.episodeId, 140),
     episodes: [],
@@ -792,7 +811,8 @@ export function normalizeSankaOploverzWatch(json: any, episodeSlug: string): Ani
     });
   }
 
-  if (mirrors.length === 0) return null;
+  const ranked = sanitizeAndRankMirrors(mirrors, 20);
+  if (ranked.length === 0) return null;
 
   return {
     episodeSlug,
@@ -800,7 +820,7 @@ export function normalizeSankaOploverzWatch(json: any, episodeSlug: string): Ani
     seriesTitle: cleanAnimeTitle(episodeTitle.replace(/\s+Episode\s+\d+.*$/i, ''), episodeTitle),
     episodeTitle: episodeTitle || episodeSlug.replace(/-/g, ' '),
     posterUrl: '',
-    mirrors: mirrors.slice(0, 20),
+    mirrors: ranked,
     prevEpisodeSlug: '',
     nextEpisodeSlug: '',
     episodes: [],
