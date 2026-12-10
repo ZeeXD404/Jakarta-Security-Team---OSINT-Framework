@@ -4,7 +4,12 @@ export type BadgeAnimationStyle =
   | 'explosion'
   | 'holo'
   | 'terminal'
-  | 'royal';
+  | 'royal'
+  | 'prism'
+  | 'matrix'
+  | 'aurora'
+  | 'cybergrid'
+  | 'flame';
 
 export type BadgeIconKey =
   | 'crown'
@@ -22,8 +27,18 @@ export type BadgeIconKey =
   | 'heart'
   | 'medal'
   | 'skull'
-  | 'terminal';
+  | 'terminal'
+  | 'music'
+  | 'headphones'
+  | 'sparkles'
+  | 'dragon'
+  | 'lightning'
+  | 'lock'
+  | 'globe'
+  | 'cpu';
 
+export type BadgeShape = 'rounded' | 'shield' | 'cyber' | 'ribbon' | 'hex';
+export type BadgeGlowLevel = 'soft' | 'medium' | 'intense';
 export type BadgeAnimationSpeed = 'slow' | 'normal' | 'fast';
 
 export interface AchievementBadgeRecord {
@@ -32,6 +47,8 @@ export interface AchievementBadgeRecord {
   subtitle: string;
   style: BadgeAnimationStyle;
   icon: BadgeIconKey;
+  shape?: BadgeShape;
+  glowLevel?: BadgeGlowLevel;
   primaryColor: string;
   secondaryColor: string;
   bgColor: string;
@@ -59,7 +76,26 @@ export const BADGE_STYLE_OPTIONS: Array<{
   { key: 'explosion', label: 'Burst Flare', hint: 'Pancaran energi & partikel kilau' },
   { key: 'holo', label: 'Holographic', hint: 'Kilau diagonal metalik modern' },
   { key: 'terminal', label: 'GitHub Terminal', hint: 'Plakat kode gelap & kursor aktif' },
-  { key: 'royal', label: 'Royal Crest', hint: 'Bingkai emas & bintang berputar' }
+  { key: 'royal', label: 'Royal Crest', hint: 'Bingkai emas & berlian sudut' },
+  { key: 'prism', label: 'Prism Spectrum', hint: 'Gradasi spektrum pelangi bergerak' },
+  { key: 'matrix', label: 'Matrix Rain', hint: 'Hujan biner kode digital vertikal' },
+  { key: 'aurora', label: 'Aurora Wave', hint: 'Gelombang cahaya kutub lembut' },
+  { key: 'cybergrid', label: 'Cyber HUD', hint: 'Garis target & radar sudut futuristik' },
+  { key: 'flame', label: 'Inferno Ember', hint: 'Bara api & gelombang panas aktif' }
+];
+
+export const BADGE_SHAPE_OPTIONS: Array<{ key: BadgeShape; label: string }> = [
+  { key: 'rounded', label: 'Klasik Membulat' },
+  { key: 'cyber', label: 'Cyber Chamfer' },
+  { key: 'ribbon', label: 'Banner Pita' },
+  { key: 'shield', label: 'Pelat Perisai' },
+  { key: 'hex', label: 'Heksagonal' }
+];
+
+export const BADGE_GLOW_OPTIONS: Array<{ key: BadgeGlowLevel; label: string }> = [
+  { key: 'soft', label: 'Halus' },
+  { key: 'medium', label: 'Standar' },
+  { key: 'intense', label: 'Maksimal' }
 ];
 
 export const BADGE_ICON_OPTIONS: Array<{ key: BadgeIconKey; label: string }> = [
@@ -78,7 +114,15 @@ export const BADGE_ICON_OPTIONS: Array<{ key: BadgeIconKey; label: string }> = [
   { key: 'heart', label: 'Hati' },
   { key: 'medal', label: 'Medali' },
   { key: 'skull', label: 'Tengkorak' },
-  { key: 'terminal', label: 'Terminal' }
+  { key: 'terminal', label: 'Terminal' },
+  { key: 'music', label: 'Musik' },
+  { key: 'headphones', label: 'Headphone' },
+  { key: 'sparkles', label: 'Kilau VIP' },
+  { key: 'dragon', label: 'Naga Langit' },
+  { key: 'lightning', label: 'Kilat Turbo' },
+  { key: 'lock', label: 'Vault Security' },
+  { key: 'globe', label: 'Jaringan Dunia' },
+  { key: 'cpu', label: 'Chip Inti' }
 ];
 
 export const BADGE_SPEED_OPTIONS: Array<{ key: BadgeAnimationSpeed; label: string; factor: number }> = [
@@ -93,6 +137,8 @@ export const BADGE_PRESET_TEMPLATES: Array<{
   subtitle: string;
   style: BadgeAnimationStyle;
   icon: BadgeIconKey;
+  shape: BadgeShape;
+  glowLevel: BadgeGlowLevel;
   primaryColor: string;
   secondaryColor: string;
   bgColor: string;
@@ -105,6 +151,8 @@ export const BADGE_PRESET_TEMPLATES: Array<{
     subtitle: 'Penemu Celah Kritis JST',
     style: 'glitch',
     icon: 'bug',
+    shape: 'cyber',
+    glowLevel: 'medium',
     primaryColor: '#00f0ff',
     secondaryColor: '#ff2a6d',
     bgColor: '#0d1117',
@@ -117,6 +165,8 @@ export const BADGE_PRESET_TEMPLATES: Array<{
     subtitle: 'Anggota Terverifikasi',
     style: 'neon',
     icon: 'bolt',
+    shape: 'rounded',
+    glowLevel: 'intense',
     primaryColor: '#5865f2',
     secondaryColor: '#a855f7',
     bgColor: '#0f1016',
@@ -124,11 +174,13 @@ export const BADGE_PRESET_TEMPLATES: Array<{
     speed: 'normal'
   },
   {
-    label: 'Zero-Day (Burst)',
+    label: 'Zero-Day (Flame)',
     name: 'ZERO-DAY',
     subtitle: 'Riset Keamanan Tingkat Tinggi',
-    style: 'explosion',
+    style: 'flame',
     icon: 'flame',
+    shape: 'shield',
+    glowLevel: 'intense',
     primaryColor: '#ff6b35',
     secondaryColor: '#ffd166',
     bgColor: '#160d0b',
@@ -141,6 +193,8 @@ export const BADGE_PRESET_TEMPLATES: Array<{
     subtitle: 'Analis Investigasi Unggulan',
     style: 'holo',
     icon: 'eye',
+    shape: 'hex',
+    glowLevel: 'medium',
     primaryColor: '#38bdf8',
     secondaryColor: '#34d399',
     bgColor: '#0c1520',
@@ -148,27 +202,59 @@ export const BADGE_PRESET_TEMPLATES: Array<{
     speed: 'normal'
   },
   {
-    label: 'Core Dev (Terminal)',
-    name: 'CORE DEV',
-    subtitle: 'Kontributor Kode JST',
-    style: 'terminal',
-    icon: 'terminal',
+    label: 'Netrunner Matrix (Matrix)',
+    name: 'CYBER BREAKER',
+    subtitle: 'Operasi Jaringan Rahasia',
+    style: 'matrix',
+    icon: 'cpu',
+    shape: 'cyber',
+    glowLevel: 'medium',
     primaryColor: '#22c55e',
-    secondaryColor: '#10b981',
-    bgColor: '#09110d',
+    secondaryColor: '#4ade80',
+    bgColor: '#061209',
     textColor: '#dcfce7',
-    speed: 'slow'
+    speed: 'fast'
   },
   {
-    label: 'VIP Sovereign (Royal)',
-    name: 'VIP PATRON',
-    subtitle: 'Pendukung Resmi Komunitas',
-    style: 'royal',
-    icon: 'gem',
-    primaryColor: '#f59e0b',
-    secondaryColor: '#fde047',
-    bgColor: '#18120a',
-    textColor: '#fef9c3',
+    label: 'Aurora Prism (Prism)',
+    name: 'STARLIGHT VIP',
+    subtitle: 'Kolektor Bingkai Chibi Eksklusif',
+    style: 'prism',
+    icon: 'sparkles',
+    shape: 'ribbon',
+    glowLevel: 'intense',
+    primaryColor: '#ec4899',
+    secondaryColor: '#38bdf8',
+    bgColor: '#130c1c',
+    textColor: '#fdf4ff',
+    speed: 'normal'
+  },
+  {
+    label: 'Celestial Dragon (Aurora)',
+    name: 'DRAGON KING',
+    subtitle: 'Penakluk Ranah Kultivasi',
+    style: 'aurora',
+    icon: 'dragon',
+    shape: 'shield',
+    glowLevel: 'medium',
+    primaryColor: '#10b981',
+    secondaryColor: '#fbbf24',
+    bgColor: '#091512',
+    textColor: '#ecfdf5',
+    speed: 'normal'
+  },
+  {
+    label: 'Cyber HUD Sentinel (HUD)',
+    name: 'SENTINEL HUD',
+    subtitle: 'Sistem Keamanan Lapis Inti',
+    style: 'cybergrid',
+    icon: 'lock',
+    shape: 'cyber',
+    glowLevel: 'medium',
+    primaryColor: '#38bdf8',
+    secondaryColor: '#f43f5e',
+    bgColor: '#0b1019',
+    textColor: '#f8fafc',
     speed: 'normal'
   }
 ];
@@ -180,10 +266,31 @@ export const SYSTEM_MODERATOR_BADGE: AchievementBadgeRecord = {
   subtitle: 'Penjaga Resmi JST Room Chat',
   style: 'neon',
   icon: 'shield',
+  shape: 'rounded',
+  glowLevel: 'medium',
   primaryColor: '#23a55a',
   secondaryColor: '#38bdf8',
   bgColor: '#0b1612',
   textColor: '#ecfdf5',
+  speed: 'normal',
+  createdByUid: 'system',
+  createdAtMs: 0,
+  updatedAtMs: 0
+};
+
+/** Built-in automatic badge displayed on Administrator JakartaSecTeam (/team_admins/{uid}) */
+export const SYSTEM_TEAM_ADMIN_BADGE: AchievementBadgeRecord = {
+  id: 'sys_team_admin',
+  name: 'ADMIN JST',
+  subtitle: 'Administrator JakartaSecTeam',
+  style: 'cybergrid',
+  icon: 'lock',
+  shape: 'cyber',
+  glowLevel: 'intense',
+  primaryColor: '#38bdf8',
+  secondaryColor: '#6366f1',
+  bgColor: '#0b1220',
+  textColor: '#f0f9ff',
   speed: 'normal',
   createdByUid: 'system',
   createdAtMs: 0,
@@ -197,10 +304,31 @@ export const SYSTEM_OWNER_BADGE: AchievementBadgeRecord = {
   subtitle: 'PEMILIK JST FRAMEWORK',
   style: 'royal',
   icon: 'crown',
+  shape: 'shield',
+  glowLevel: 'intense',
   primaryColor: '#f59e0b',
   secondaryColor: '#ef4444',
   bgColor: '#1a1108',
   textColor: '#fef3c7',
+  speed: 'normal',
+  createdByUid: 'system',
+  createdAtMs: 0,
+  updatedAtMs: 0
+};
+
+/** Built-in VIP Achievement Badge included in Paket VIP 1 Bulan bundle & admin gifting */
+export const SYSTEM_VIP_BADGE: AchievementBadgeRecord = {
+  id: 'sys_vip_patron',
+  name: 'VIP CHIBI',
+  subtitle: 'Anggota Resmi Paket VIP JST',
+  style: 'prism',
+  icon: 'sparkles',
+  shape: 'ribbon',
+  glowLevel: 'intense',
+  primaryColor: '#f472b6',
+  secondaryColor: '#fde047',
+  bgColor: '#190e1b',
+  textColor: '#fdf2f8',
   speed: 'normal',
   createdByUid: 'system',
   createdAtMs: 0,
@@ -217,18 +345,19 @@ export function sanitizeHexColor(raw: unknown, fallback: string): string {
 }
 
 export function isValidBadgeStyle(raw: unknown): raw is BadgeAnimationStyle {
-  return (
-    raw === 'glitch' ||
-    raw === 'neon' ||
-    raw === 'explosion' ||
-    raw === 'holo' ||
-    raw === 'terminal' ||
-    raw === 'royal'
-  );
+  return BADGE_STYLE_OPTIONS.some((opt) => opt.key === raw);
 }
 
 export function isValidBadgeIcon(raw: unknown): raw is BadgeIconKey {
   return BADGE_ICON_OPTIONS.some((opt) => opt.key === raw);
+}
+
+export function isValidBadgeShape(raw: unknown): raw is BadgeShape {
+  return BADGE_SHAPE_OPTIONS.some((opt) => opt.key === raw);
+}
+
+export function isValidBadgeGlowLevel(raw: unknown): raw is BadgeGlowLevel {
+  return BADGE_GLOW_OPTIONS.some((opt) => opt.key === raw);
 }
 
 export function isValidBadgeSpeed(raw: unknown): raw is BadgeAnimationSpeed {

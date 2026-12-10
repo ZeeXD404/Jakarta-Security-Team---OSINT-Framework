@@ -30,6 +30,7 @@ import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 interface ChannelInfoPanelProps {
   myProfile: PublicProfile;
   isVerifiedAdmin: boolean;
+  isVerifiedOwnerAdmin?: boolean;
   posts: ChannelPostRecord[];
   channelError: string | null;
   onZoomImage?: (url: string) => void;
@@ -105,10 +106,12 @@ function renderSafeRichText(text: string): React.ReactNode {
 export const ChannelInfoPanel: React.FC<ChannelInfoPanelProps> = ({
   myProfile,
   isVerifiedAdmin,
+  isVerifiedOwnerAdmin,
   posts,
   channelError,
   onZoomImage
 }) => {
+  const isOwner = isVerifiedOwnerAdmin ?? myProfile.isDaoSovereign;
   const [topicFilter, setTopicFilter] = useState<'semua' | ChannelTopic>('semua');
 
   // Admin / Owner Composer state
@@ -158,6 +161,7 @@ export const ChannelInfoPanel: React.FC<ChannelInfoPanelProps> = ({
       await publishChannelPost({
         author: myProfile,
         isVerifiedAdmin,
+        isVerifiedOwnerAdmin: isOwner,
         channelTopic: topic,
         title,
         content,
@@ -479,13 +483,26 @@ export const ChannelInfoPanel: React.FC<ChannelInfoPanelProps> = ({
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-xs font-bold text-amber-300 truncate">
+                        <span
+                          className={`text-xs font-bold truncate ${
+                            post.authorIsDao || post.authorRole === 'owner'
+                              ? 'text-amber-300'
+                              : 'text-sky-300'
+                          }`}
+                        >
                           {post.authorName}
                         </span>
-                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
-                          <Crown className="w-2.5 h-2.5" />
-                          OWNER
-                        </span>
+                        {post.authorIsDao || post.authorRole === 'owner' ? (
+                          <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                            <Crown className="w-2.5 h-2.5" />
+                            OWNER
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded bg-sky-500/15 border border-sky-500/35 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                            <ShieldCheck className="w-2.5 h-2.5" />
+                            ADMIN JST
+                          </span>
+                        )}
                         <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-semibold ${meta.badgeClass}`}>
                           {meta.tag}
                         </span>
@@ -502,7 +519,7 @@ export const ChannelInfoPanel: React.FC<ChannelInfoPanelProps> = ({
                     </div>
                   </div>
 
-                  {isVerifiedAdmin && (
+                  {(isOwner || (isVerifiedAdmin && post.authorUid === myProfile.uid)) && (
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"

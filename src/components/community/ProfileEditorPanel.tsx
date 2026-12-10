@@ -5,6 +5,7 @@ import {
   Camera,
   Check,
   Crown,
+  Gift,
   Image as ImageIcon,
   Palette,
   Plus,
@@ -23,15 +24,21 @@ import {
   CULTIVATION_REALMS_OVERVIEW,
   DC_FRAME_CATEGORIES,
   DcCategoryKey,
+  PAID_FRAME_IDS,
   PROFILE_FRAMES_CATALOG,
   PaidFrameId,
-  calculateCultivationProgress
+  VIP_TRIAL_DAYS,
+  calculateCultivationProgress,
+  getFrameCatalogItem,
+  isVipChibiFrameId
 } from '../../shared/cultivationSystem';
 import {
   AchievementBadgeRecord,
   OWNCORD_PROFILE_THEMES,
   SYSTEM_MODERATOR_BADGE,
-  SYSTEM_OWNER_BADGE
+  SYSTEM_OWNER_BADGE,
+  SYSTEM_TEAM_ADMIN_BADGE,
+  SYSTEM_VIP_BADGE
 } from '../../shared/achievementBadges';
 import {
   ActivityType,
@@ -44,8 +51,11 @@ import {
   fetchLeaderboardProfiles,
   formatFriendlyError,
   formatRemainingMute,
+  getFrameRemainingDays,
+  isFrameUnlockedForProfile,
   isMuteActive,
   muteUserAccount,
+  ownerGiftFrameToUser,
   removeModerator,
   revokeBadgeFromUser,
   unbanUserAccount,
@@ -59,7 +69,9 @@ import AchievementBadgeSvg from './AchievementBadgeSvg';
 interface ProfileEditorPanelProps {
   myProfile: PublicProfile;
   isVerifiedAdmin?: boolean;
+  isVerifiedTeamAdmin?: boolean;
   isVerifiedModerator?: boolean;
+  teamAdminUids?: Set<string>;
   moderatorUids?: Set<string>;
   bannedUids?: Set<string>;
   allBadges?: AchievementBadgeRecord[];
@@ -81,8 +93,9 @@ function resolveBadgesForUser(
   userBadgesMap: Record<string, string[]>
 ): AchievementBadgeRecord[] {
   const ids = userBadgesMap[uid] || [];
-  if (ids.length === 0 || allBadges.length === 0) return [];
+  if (ids.length === 0) return [];
   const byId = new Map(allBadges.map((b) => [b.id, b]));
+  byId.set(SYSTEM_VIP_BADGE.id, SYSTEM_VIP_BADGE);
   const out: AchievementBadgeRecord[] = [];
   for (const id of ids) {
     const found = byId.get(id);
@@ -95,10 +108,12 @@ export function PublicProfileModal({
   profile,
   onClose,
   viewerIsDaoAdmin = false,
+  viewerIsTeamAdmin = false,
   viewerIsModerator = false,
   actorUid = '',
   actorName = '',
   adminUid = '',
+  isTargetTeamAdmin = false,
   isTargetModerator = false,
   targetBadges = [],
   allBadges = [],
@@ -109,10 +124,12 @@ export function PublicProfileModal({
   profile: PublicProfile | null;
   onClose: () => void;
   viewerIsDaoAdmin?: boolean;
+  viewerIsTeamAdmin?: boolean;
   viewerIsModerator?: boolean;
   actorUid?: string;
   actorName?: string;
   adminUid?: string;
+  isTargetTeamAdmin?: boolean;
   isTargetModerator?: boolean;
   targetBadges?: AchievementBadgeRecord[];
   allBadges?: AchievementBadgeRecord[];
@@ -122,7 +139,7 @@ export function PublicProfileModal({
 }) {
   const effectiveActorUid = actorUid || adminUid;
 
-  // Mute controls (Admin & Moderator)
+  // Mute controls (Owner Admin, Admin JST & Moderator)
   const [muteMinutes, setMuteMinutes] = useState<number>(15);
   const [muteUnit, setMuteUnit] = useState<'m' | 'h' | 'd'>('m');
   const [muteAmount, setMuteAmount] = useState<string>('15');
@@ -131,7 +148,7 @@ export function PublicProfileModal({
   const [muteFeedback, setMuteFeedback] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Admin-only controls (completely unmounted for moderators & members)
+  // Owner Admin & Admin JST controls
   const [banReason, setBanReason] = useState('');
   const [banBusy, setBanBusy] = useState(false);
   const [banFeedback, setBanFeedback] = useState<string | null>(null);
@@ -139,6 +156,8 @@ export function PublicProfileModal({
   const [modBusy, setModBusy] = useState(false);
   const [badgeBusyId, setBadgeBusyId] = useState<string | null>(null);
   const [adminNote, setAdminNote] = useState<string | null>(null);
+  const [giftFrameId, setGiftFrameId] = useState<PaidFrameId>('vip_chibi_kitsune');
+  const [giftBusy, setGiftBusy] = useState(false);
 
   useEffect(() => {
     setBanReason('');
@@ -168,14 +187,23 @@ export function PublicProfileModal({
 
   const isSelf = Boolean(effectiveActorUid && profile.uid === effectiveActorUid);
   const canAdminTarget = viewerIsDaoAdmin && Boolean(effectiveActorUid) && !isSelf && !profile.isDaoSovereign;
-  const canMuteTarget =
-    (viewerIsDaoAdmin || viewerIsModerator) &&
+  const canManageModTarget =
+    (viewerIsDaoAdmin || viewerIsTeamAdmin) &&
     Boolean(effectiveActorUid) &&
     !isSelf &&
     !profile.isDaoSovereign &&
-    (viewerIsDaoAdmin || !isTargetModerator);
+    !isTargetTeamAdmin;
+  const canMuteTarget =
+    (viewerIsDaoAdmin || viewerIsTeamAdmin || viewerIsModerator) &&
+    Boolean(effectiveActorUid) &&
+    !isSelf &&
+    !profile.isDaoSovereign &&
+    (viewerIsDaoAdmin ||
+      (viewerIsTeamAdmin && !isTargetTeamAdmin) ||
+      (viewerIsModerator && !isTargetModerator && !isTargetTeamAdmin));
 
   const targetBadgeIdSet = new Set(targetBadges.map((b) => b.id));
+  const assignableModalBadges = [SYSTEM_VIP_BADGE, ...allBadges];
 
   const computeTotalMinutes = (): number => {
     const trimmed = muteAmount.trim();
@@ -251,7 +279,7 @@ export function PublicProfileModal({
   };
 
   const handleToggleModerator = async () => {
-    if (!canAdminTarget) return;
+    if (!canManageModTarget) return;
     setModBusy(true);
     setAdminNote(null);
     try {
@@ -270,6 +298,29 @@ export function PublicProfileModal({
       setAdminNote(formatFriendlyError(err, 'Gagal memperbarui status moderator.'));
     } finally {
       setModBusy(false);
+    }
+  };
+
+  const handleGiftFrameModal = async () => {
+    if (!viewerIsDaoAdmin || !effectiveActorUid) return;
+    setGiftBusy(true);
+    setAdminNote(null);
+    try {
+      const isVip = isVipChibiFrameId(giftFrameId);
+      await ownerGiftFrameToUser({
+        targetUid: profile.uid,
+        frameId: giftFrameId,
+        trialDays: isVip ? VIP_TRIAL_DAYS : undefined,
+        equipNow: true
+      });
+      const cat = getFrameCatalogItem(giftFrameId);
+      setAdminNote(
+        `Bingkai "${cat.name}" berhasil dihadiahkan ke ${profile.displayName || profile.username} (${isVip ? `Trial ${VIP_TRIAL_DAYS} hari` : 'Permanen'}).`
+      );
+    } catch (err: any) {
+      setAdminNote(formatFriendlyError(err, 'Gagal menghadiahkan bingkai.'));
+    } finally {
+      setGiftBusy(false);
     }
   };
 
@@ -319,6 +370,7 @@ export function PublicProfileModal({
 
           <DiscordNameplateCard
             profile={profile}
+            isTeamAdmin={isTargetTeamAdmin}
             isModerator={isTargetModerator}
             isMuted={muteCurrentlyActive}
             awardedBadges={targetBadges}
@@ -446,13 +498,50 @@ export function PublicProfileModal({
           </div>
         )}
 
-        {/* EXCLUSIVE ADMIN CONTROLS — Strictly lolzedever@gmail.com ONLY (invisible to mods & members) */}
+        {/* TEAM ADMIN (Admin JST) Moderator Management Control */}
+        {viewerIsTeamAdmin && !viewerIsDaoAdmin && canManageModTarget && (
+          <div className="bg-[#1e1f22] border border-sky-500/35 rounded-xl p-3.5 space-y-2.5 text-[#f2f3f5]">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-sky-400">
+              <ShieldCheck className="size-4" />
+              <span>Kelola Moderator (Admin JST)</span>
+            </div>
+            {adminNote && (
+              <div className="text-xs px-2.5 py-1.5 rounded-lg bg-[#2b2d31] text-[#dbdee1]">
+                {adminNote}
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={modBusy}
+              onClick={() => void handleToggleModerator()}
+              className={`w-full min-h-[38px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                isTargetModerator
+                  ? 'bg-[#2b2d31] hover:bg-[#35373c] text-[#f0b232] border border-[#f0b232]/30'
+                  : 'bg-[#23a55a]/15 hover:bg-[#23a55a]/25 text-[#23a55a] border border-[#23a55a]/35'
+              }`}
+            >
+              {isTargetModerator ? (
+                <>
+                  <ShieldOff className="size-4" />
+                  <span>{modBusy ? 'Memproses...' : 'Berhentikan Moderator'}</span>
+                </>
+              ) : (
+                <>
+                  <Shield className="size-4" />
+                  <span>{modBusy ? 'Memproses...' : 'Angkat Jadi Moderator'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+
+        {/* EXCLUSIVE OWNER ADMIN CONTROLS — Strictly lolzedever@gmail.com ONLY */}
         {viewerIsDaoAdmin && Boolean(effectiveActorUid) && (
           <div className="bg-[#1e1f22] border border-[#da373c]/35 rounded-xl p-3.5 space-y-3 text-[#f2f3f5]">
             <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#f2f3f5]">
               <span className="inline-flex items-center gap-1.5">
                 <Crown className="size-4 text-[#f0b232]" />
-                Kontrol Khusus Admin
+                Kontrol Khusus Owner Admin
               </span>
               {isTargetBanned && (
                 <span className="text-[10px] font-bold text-[#da373c] uppercase">Ter-Banned</span>
@@ -465,63 +554,95 @@ export function PublicProfileModal({
               </div>
             )}
 
-            {/* Quick Award / Revoke Custom Badges */}
-            {allBadges.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-semibold text-[#949ba4] flex items-center gap-1">
-                  <Award className="size-3.5 text-[#5865f2]" />
-                  <span>Berikan / Tarik Lencana SVG</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto oc-scrollbar">
-                  {allBadges.map((b) => {
-                    const owned = targetBadgeIdSet.has(b.id);
-                    const busy = badgeBusyId === b.id;
+            {/* Quick Award / Revoke Custom Badges + Official VIP Badge */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#949ba4] flex items-center gap-1">
+                <Award className="size-3.5 text-[#5865f2]" />
+                <span>Berikan / Tarik Lencana SVG &amp; VIP</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto oc-scrollbar">
+                {assignableModalBadges.map((b) => {
+                  const owned = targetBadgeIdSet.has(b.id);
+                  const busy = badgeBusyId === b.id;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleToggleBadge(b.id)}
+                      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
+                        owned
+                          ? 'bg-[#5865f2]/20 border-[#5865f2] text-white'
+                          : 'bg-[#111214] border-white/[0.08] text-[#b5bac1] hover:border-white/25'
+                      }`}
+                    >
+                      <AchievementBadgeSvg badge={b} variant="compact" />
+                      <span>{owned ? '✓' : '+'}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Quick Owner Frame Gift */}
+            <div className="border-t border-white/[0.06] pt-2.5 space-y-2">
+              <div className="text-[11px] font-semibold text-[#f0b232] flex items-center gap-1">
+                <Gift className="size-3.5" />
+                <span>Gift Bingkai ke Pengguna</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <select
+                  value={giftFrameId}
+                  onChange={(e) => setGiftFrameId(e.target.value as PaidFrameId)}
+                  className="flex-1 min-w-0 min-h-[36px] px-2.5 bg-[#111214] border border-white/[0.08] rounded-lg text-xs text-[#f2f3f5] outline-none"
+                >
+                  {PAID_FRAME_IDS.map((fid) => {
+                    const cat = getFrameCatalogItem(fid);
+                    const isVip = isVipChibiFrameId(fid);
                     return (
-                      <button
-                        key={b.id}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleToggleBadge(b.id)}
-                        className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors disabled:opacity-50 ${
-                          owned
-                            ? 'bg-[#5865f2]/20 border-[#5865f2] text-white'
-                            : 'bg-[#111214] border-white/[0.08] text-[#b5bac1] hover:border-white/25'
-                        }`}
-                      >
-                        <AchievementBadgeSvg badge={b} variant="compact" />
-                        <span>{owned ? '✓' : '+'}</span>
-                      </button>
+                      <option key={fid} value={fid}>
+                        {isVip ? '[VIP 50h]' : '[Permanen]'} {cat.name}
+                      </option>
                     );
                   })}
-                </div>
+                </select>
+                <button
+                  type="button"
+                  disabled={giftBusy}
+                  onClick={() => void handleGiftFrameModal()}
+                  className="min-h-[36px] px-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-xs font-bold rounded-lg shrink-0 cursor-pointer"
+                >
+                  {giftBusy ? '...' : 'Gift'}
+                </button>
               </div>
-            )}
+            </div>
 
             {canAdminTarget && (
               <>
-                {/* Promote / Demote Moderator */}
-                <button
-                  type="button"
-                  disabled={modBusy}
-                  onClick={() => void handleToggleModerator()}
-                  className={`w-full min-h-[38px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
-                    isTargetModerator
-                      ? 'bg-[#2b2d31] hover:bg-[#35373c] text-[#f0b232] border border-[#f0b232]/30'
-                      : 'bg-[#23a55a]/15 hover:bg-[#23a55a]/25 text-[#23a55a] border border-[#23a55a]/35'
-                  }`}
-                >
-                  {isTargetModerator ? (
-                    <>
-                      <ShieldOff className="size-4" />
-                      <span>{modBusy ? 'Memproses...' : 'Berhentikan Moderator'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Shield className="size-4" />
-                      <span>{modBusy ? 'Memproses...' : 'Angkat Jadi Moderator'}</span>
-                    </>
-                  )}
-                </button>
+                {canManageModTarget && (
+                  <button
+                    type="button"
+                    disabled={modBusy}
+                    onClick={() => void handleToggleModerator()}
+                    className={`w-full min-h-[38px] px-3 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+                      isTargetModerator
+                        ? 'bg-[#2b2d31] hover:bg-[#35373c] text-[#f0b232] border border-[#f0b232]/30'
+                        : 'bg-[#23a55a]/15 hover:bg-[#23a55a]/25 text-[#23a55a] border border-[#23a55a]/35'
+                    }`}
+                  >
+                    {isTargetModerator ? (
+                      <>
+                        <ShieldOff className="size-4" />
+                        <span>{modBusy ? 'Memproses...' : 'Berhentikan Moderator'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Shield className="size-4" />
+                        <span>{modBusy ? 'Memproses...' : 'Angkat Jadi Moderator'}</span>
+                      </>
+                    )}
+                  </button>
+                )}
 
                 {/* Ban / Unban */}
                 <div className="border-t border-white/[0.06] pt-2.5 space-y-2">
@@ -575,7 +696,9 @@ export function PublicProfileModal({
 export default function ProfileEditorPanel({
   myProfile,
   isVerifiedAdmin = false,
+  isVerifiedTeamAdmin = false,
   isVerifiedModerator = false,
+  teamAdminUids,
   moderatorUids,
   bannedUids,
   allBadges = [],
@@ -768,7 +891,11 @@ export default function ProfileEditorPanel({
           </div>
           <DiscordNameplateCard
             profile={myProfile}
-            isModerator={isVerifiedModerator || Boolean(moderatorUids?.has(myProfile.uid))}
+            isTeamAdmin={isVerifiedTeamAdmin || Boolean(teamAdminUids?.has(myProfile.uid))}
+            isModerator={
+              !isVerifiedTeamAdmin &&
+              (isVerifiedModerator || Boolean(moderatorUids?.has(myProfile.uid)))
+            }
             awardedBadges={myAwardedBadges}
             overrideDisplayName={displayName}
             overrideUsername={username || myProfile.username}
@@ -1154,7 +1281,12 @@ export default function ProfileEditorPanel({
 
               {PROFILE_FRAMES_CATALOG.filter((frame) => {
                 if (frame.exclusiveOwner && !myProfile.isDaoSovereign) return false;
-                const unlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+                const unlocked = isFrameUnlockedForProfile(
+                  myProfile,
+                  frame.id,
+                  Date.now(),
+                  isVerifiedAdmin
+                );
                 if (frameCatFilter === 'owned' && !unlocked) return false;
                 if (
                   frameCatFilter !== 'all' &&
@@ -1172,8 +1304,17 @@ export default function ProfileEditorPanel({
                 }
                 return true;
               }).map((frame) => {
-                const unlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+                const unlocked = isFrameUnlockedForProfile(
+                  myProfile,
+                  frame.id,
+                  Date.now(),
+                  isVerifiedAdmin
+                );
+                const remDays = getFrameRemainingDays(myProfile, frame.id);
                 const selected = equippedFrame === frame.id;
+                const priceLabel = isVipChibiFrameId(frame.id)
+                  ? `Rp 20.000 (${VIP_TRIAL_DAYS}h)`
+                  : 'Rp 15.000';
 
                 return (
                   <div
@@ -1199,7 +1340,11 @@ export default function ProfileEditorPanel({
                           {frame.name}
                         </div>
                         <div className="text-[11px] text-[#80848e] truncate">
-                          {unlocked ? 'Terbuka' : 'Rp 15.000'}
+                          {unlocked
+                            ? remDays !== null
+                              ? `VIP · Sisa ${remDays} hari`
+                              : 'Terbuka'
+                            : priceLabel}
                         </div>
                       </div>
                     </div>
@@ -1255,7 +1400,8 @@ export default function ProfileEditorPanel({
           <div className="space-y-1.5 max-h-72 overflow-y-auto oc-scrollbar pr-1">
             {leaderboard.map((row, idx) => {
               const p = calculateCultivationProgress(row.exp, row.isDaoSovereign);
-              const isRowMod = Boolean(moderatorUids?.has(row.uid)) && !row.isDaoSovereign;
+              const isRowTa = Boolean(teamAdminUids?.has(row.uid)) && !row.isDaoSovereign;
+              const isRowMod = !isRowTa && Boolean(moderatorUids?.has(row.uid)) && !row.isDaoSovereign;
               return (
                 <button
                   key={row.uid}
@@ -1279,6 +1425,9 @@ export default function ProfileEditorPanel({
                         <span className="truncate">{row.displayName || row.username}</span>
                         {row.isDaoSovereign && (
                           <AchievementBadgeSvg badge={SYSTEM_OWNER_BADGE} variant="compact" />
+                        )}
+                        {isRowTa && (
+                          <AchievementBadgeSvg badge={SYSTEM_TEAM_ADMIN_BADGE} variant="compact" />
                         )}
                         {isRowMod && (
                           <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
@@ -1323,10 +1472,12 @@ export default function ProfileEditorPanel({
         profile={inspectProfile}
         onClose={() => setInspectProfile(null)}
         viewerIsDaoAdmin={isVerifiedAdmin}
+        viewerIsTeamAdmin={isVerifiedTeamAdmin}
         viewerIsModerator={isVerifiedModerator}
         actorUid={myProfile.uid}
         actorName={myProfile.displayName || myProfile.username}
-        isTargetModerator={Boolean(inspectProfile && moderatorUids?.has(inspectProfile.uid))}
+        isTargetTeamAdmin={Boolean(inspectProfile && !inspectProfile.isDaoSovereign && teamAdminUids?.has(inspectProfile.uid))}
+        isTargetModerator={Boolean(inspectProfile && !inspectProfile.isDaoSovereign && !teamAdminUids?.has(inspectProfile.uid) && moderatorUids?.has(inspectProfile.uid))}
         targetBadges={
           inspectProfile ? resolveBadgesForUser(inspectProfile.uid, allBadges, userBadgesMap) : []
         }

@@ -9,7 +9,9 @@ import {
   Sparkles,
   ShieldCheck,
   Send,
-  Search
+  Search,
+  Crown,
+  Gift
 } from 'lucide-react';
 import {
   AnimatedFrameId,
@@ -19,19 +21,32 @@ import {
   PROFILE_FRAMES_CATALOG,
   PaidFrameId,
   ProfileFrameCatalogItem,
-  QRIS_MERCHANT_IMAGE_PATH
+  QRIS_MERCHANT_IMAGE_PATH,
+  VIP_BUNDLE_ITEM_ID,
+  VIP_BUNDLE_PRICE_IDR,
+  VIP_BUNDLE_TRIAL_DAYS,
+  VIP_CHIBI_FRAME_IDS,
+  VIP_FRAME_PRICE_IDR,
+  VIP_TRIAL_DAYS,
+  getFrameCatalogItem,
+  isVipChibiFrameId
 } from '../../shared/cultivationSystem';
+import { SYSTEM_VIP_BADGE } from '../../shared/achievementBadges';
 import {
+  FrameOrderItemId,
   FrameOrderRecord,
   PublicProfile,
   createQrisFrameOrder,
   formatFriendlyError,
+  getFrameRemainingDays,
+  isFrameUnlockedForProfile,
   reviewQrisFrameOrder,
   subscribeAllFrameOrdersAdmin,
   subscribeMyFrameOrders,
   updateMyCosmeticProfile
 } from '../../services/communityService';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
+import AchievementBadgeSvg from './AchievementBadgeSvg';
 
 interface FrameStoreQrisPanelProps {
   myProfile: PublicProfile;
@@ -61,7 +76,7 @@ export default function FrameStoreQrisPanel({
 
   const [selectedCategory, setSelectedCategory] = useState<'all' | DcCategoryKey>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [checkoutFrameId, setCheckoutFrameId] = useState<PaidFrameId | null>(
+  const [checkoutItemId, setCheckoutItemId] = useState<FrameOrderItemId | null>(
     preselectedFrameId || null
   );
   const [payerAccountName, setPayerAccountName] = useState('');
@@ -69,6 +84,7 @@ export default function FrameStoreQrisPanel({
   const [submitting, setSubmitting] = useState(false);
   const [equippingId, setEquippingId] = useState<AnimatedFrameId | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [lastCreatedOrder, setLastCreatedOrder] = useState<FrameOrderRecord | null>(null);
   const [myOrders, setMyOrders] = useState<FrameOrderRecord[]>([]);
   const [adminOrders, setAdminOrders] = useState<FrameOrderRecord[]>([]);
@@ -77,7 +93,7 @@ export default function FrameStoreQrisPanel({
 
   useEffect(() => {
     if (preselectedFrameId) {
-      setCheckoutFrameId(preselectedFrameId);
+      setCheckoutItemId(preselectedFrameId);
       setLastCreatedOrder(null);
       setActionError(null);
     }
@@ -110,9 +126,16 @@ export default function FrameStoreQrisPanel({
     });
   }, [paidFrames, selectedCategory, searchQuery]);
 
-  const checkoutFrame = checkoutFrameId
-    ? paidFrames.find((f) => f.id === checkoutFrameId) || null
-    : null;
+  const isBundleCheckout = checkoutItemId === VIP_BUNDLE_ITEM_ID;
+  const checkoutFrame =
+    checkoutItemId && !isBundleCheckout
+      ? paidFrames.find((f) => f.id === checkoutItemId) || null
+      : null;
+  const checkoutAmountIdr = isBundleCheckout
+    ? VIP_BUNDLE_PRICE_IDR
+    : checkoutFrame && isVipChibiFrameId(checkoutFrame.id)
+      ? VIP_FRAME_PRICE_IDR
+      : FRAME_PRICE_IDR;
 
   const handleEquipFrame = async (frameId: AnimatedFrameId) => {
     setActionError(null);
@@ -137,16 +160,16 @@ export default function FrameStoreQrisPanel({
     }
   };
 
-  const existingPendingForCheckout = checkoutFrame
-    ? myOrders.find((o) => o.frameId === checkoutFrame.id && o.status === 'pending') || null
+  const existingPendingForCheckout = checkoutItemId
+    ? myOrders.find((o) => o.frameId === checkoutItemId && o.status === 'pending') || null
     : null;
 
   const handleSubmitQrisOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkoutFrame) return;
+    if (!checkoutItemId) return;
     if (existingPendingForCheckout) {
       setActionError(
-        `Pesanan bingkai ini (${existingPendingForCheckout.paymentCode}) masih menunggu verifikasi admin.`
+        `Pesanan ini (${existingPendingForCheckout.paymentCode}) masih menunggu verifikasi admin.`
       );
       return;
     }
@@ -155,7 +178,7 @@ export default function FrameStoreQrisPanel({
     try {
       const order = await createQrisFrameOrder({
         profile: myProfile,
-        frameId: checkoutFrame.id,
+        frameId: checkoutItemId,
         payerAccountName,
         txReference
       });
@@ -172,13 +195,27 @@ export default function FrameStoreQrisPanel({
   const handleAdminReview = async (order: FrameOrderRecord, approve: boolean) => {
     if (!isVerifiedAdmin) return;
     setActionError(null);
+    setActionSuccess(null);
     setReviewingOrderId(order.id);
     try {
-      await reviewQrisFrameOrder({
+      const res = await reviewQrisFrameOrder({
         order,
         approve,
-        adminNote: adminNotesByOrder[order.id]
+        adminNote: adminNotesByOrder[order.id],
+        adminUid: myProfile.uid
       });
+      if (approve && res.grantedFrameId) {
+        const grantedMeta = getFrameCatalogItem(res.grantedFrameId);
+        if (order.frameId === VIP_BUNDLE_ITEM_ID) {
+          setActionSuccess(
+            `Paket VIP 1 Bulan disetujui! ${order.buyerName} memperoleh bingkai acak "${grantedMeta?.name || res.grantedFrameId}" (30 hari) + Lencana VIP CHIBI.`
+          );
+        } else {
+          setActionSuccess(
+            `Pesanan "${order.frameName}" untuk ${order.buyerName} disetujui.`
+          );
+        }
+      }
     } catch (err: any) {
       setActionError(formatFriendlyError(err, 'Gagal memproses verifikasi pesanan QRIS.'));
     } finally {
@@ -186,14 +223,14 @@ export default function FrameStoreQrisPanel({
     }
   };
 
-  if (checkoutFrame) {
+  if (checkoutItemId && (isBundleCheckout || checkoutFrame)) {
     return (
       <div className="space-y-5 text-[#f2f3f5]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-4">
           <button
             type="button"
             onClick={() => {
-              setCheckoutFrameId(null);
+              setCheckoutItemId(null);
               setLastCreatedOrder(null);
               setActionError(null);
               onClearPreselected?.();
@@ -205,7 +242,7 @@ export default function FrameStoreQrisPanel({
           </button>
 
           <div className="text-xs font-semibold text-[#6ee7a0] tabular-nums">
-            Pembayaran QRIS · {formatRupiah(FRAME_PRICE_IDR)}
+            Pembayaran QRIS · {formatRupiah(checkoutAmountIdr)}
           </div>
         </div>
 
@@ -218,7 +255,7 @@ export default function FrameStoreQrisPanel({
                 <span>QRIS Resmi Merchant</span>
               </div>
               <span className="text-xs font-bold text-[#6ee7a0] tabular-nums">
-                {formatRupiah(FRAME_PRICE_IDR)}
+                {formatRupiah(checkoutAmountIdr)}
               </span>
             </div>
 
@@ -239,7 +276,7 @@ export default function FrameStoreQrisPanel({
 
             <a
               href={QRIS_MERCHANT_IMAGE_PATH}
-              download="QRIS_WINTERR_STORE_JST_15000.png"
+              download={`QRIS_WINTERR_STORE_JST_${checkoutAmountIdr}.png`}
               className="w-full min-h-[44px] px-4 py-2 border border-white/[0.08] bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] text-xs font-semibold flex items-center justify-center gap-2 rounded-xl transition-colors"
             >
               <Download className="size-4" />
@@ -249,32 +286,65 @@ export default function FrameStoreQrisPanel({
             <div className="border-t border-white/[0.06] pt-3 space-y-1.5 text-xs text-[#b5bac1] leading-relaxed">
               <p>1. Pindai atau unggah gambar QRIS di atas melalui aplikasi e-wallet / mobile banking.</p>
               <p>
-                2. Transfer sesuai nominal tepat <strong className="text-[#f2f3f5]">Rp 15.000</strong>.
+                2. Transfer sesuai nominal tepat <strong className="text-[#f2f3f5]">{formatRupiah(checkoutAmountIdr)}</strong>.
               </p>
-              <p>3. Isi formulir konfirmasi di samping agar pesanan bingkai dapat segera diverifikasi.</p>
+              <p>3. Isi formulir konfirmasi di samping agar pesanan dapat segera diverifikasi.</p>
             </div>
           </div>
 
           {/* Order Confirmation Form */}
           <div className="lg:col-span-7 bg-[#1e1f22] border border-white/[0.08] rounded-2xl p-5 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-white/[0.06] pb-4">
-              <div className="p-3 rounded-2xl shrink-0 self-start bg-[#111214] border border-white/[0.08]">
-                <LuxuryAvatarFrame
-                  avatarUrl={myProfile.avatarUrl}
-                  username={myProfile.username}
-                  frameId={checkoutFrame.id}
-                  size="lg"
-                  isDaoSovereign={myProfile.isDaoSovereign}
-                />
-              </div>
-              <div className="space-y-1 min-w-0">
-                <div className="text-[11px] font-semibold text-[#949ba4]">
-                  {checkoutFrame.rarityLabel}
+            {isBundleCheckout ? (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-white/[0.06] pb-4">
+                <div className="p-3 rounded-2xl shrink-0 self-start bg-[#111214] border border-amber-400/30">
+                  <LuxuryAvatarFrame
+                    avatarUrl={myProfile.avatarUrl}
+                    username={myProfile.username}
+                    frameId={VIP_CHIBI_FRAME_IDS[0]}
+                    size="lg"
+                    isDaoSovereign={myProfile.isDaoSovereign}
+                  />
                 </div>
-                <h3 className="text-lg font-bold text-[#f2f3f5]">{checkoutFrame.name}</h3>
-                <p className="text-xs text-[#b5bac1] leading-relaxed">{checkoutFrame.subtitle}</p>
+                <div className="space-y-2 min-w-0">
+                  <div className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">
+                    Bundle VIP · {VIP_BUNDLE_TRIAL_DAYS} Hari + Lencana Eksklusif
+                  </div>
+                  <h3 className="text-lg font-bold text-[#f2f3f5]">
+                    Paket VIP 1 Bulan (Acak + Badge VIP)
+                  </h3>
+                  <p className="text-xs text-[#b5bac1] leading-relaxed">
+                    Mendapatkan 1 bingkai VIP Chibi Anime acak berdurasi {VIP_BUNDLE_TRIAL_DAYS} hari + bonus lencana pencapaian animasi VIP CHIBI permanen.
+                  </p>
+                  <AchievementBadgeSvg badge={SYSTEM_VIP_BADGE} variant="plaque" />
+                </div>
               </div>
-            </div>
+            ) : (
+              checkoutFrame && (
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 border-b border-white/[0.06] pb-4">
+                  <div className="p-3 rounded-2xl shrink-0 self-start bg-[#111214] border border-white/[0.08]">
+                    <LuxuryAvatarFrame
+                      avatarUrl={myProfile.avatarUrl}
+                      username={myProfile.username}
+                      frameId={checkoutFrame.id}
+                      size="lg"
+                      isDaoSovereign={myProfile.isDaoSovereign}
+                    />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-[11px] font-semibold text-[#949ba4]">
+                      {checkoutFrame.rarityLabel}
+                    </div>
+                    <h3 className="text-lg font-bold text-[#f2f3f5]">{checkoutFrame.name}</h3>
+                    <p className="text-xs text-[#b5bac1] leading-relaxed">{checkoutFrame.subtitle}</p>
+                    {checkoutFrame.isVip && (
+                      <div className="text-[11px] text-amber-300 font-semibold">
+                        Aktif {VIP_TRIAL_DAYS} hari (Trial VIP · bukan permanen)
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            )}
 
             {actionError && (
               <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
@@ -355,7 +425,9 @@ export default function FrameStoreQrisPanel({
                 >
                   <Send className="size-4" />
                   <span>
-                    {submitting ? 'Mengirim Konfirmasi...' : 'Konfirmasi Sudah Bayar Rp 15.000'}
+                    {submitting
+                      ? 'Mengirim Konfirmasi...'
+                      : `Konfirmasi Sudah Bayar ${formatRupiah(checkoutAmountIdr)}`}
                   </span>
                 </button>
               </form>
@@ -372,10 +444,10 @@ export default function FrameStoreQrisPanel({
         <div>
           <h3 className="text-base sm:text-lg font-bold text-[#f2f3f5] flex items-center gap-2">
             <Sparkles className="size-5 text-[#f0b232]" />
-            <span>Toko Bingkai Animasi ({paidFrames.length} APNG)</span>
+            <span>Toko Bingkai &amp; VIP Chibi ({paidFrames.length} Item)</span>
           </h3>
           <p className="text-xs text-[#949ba4] mt-0.5">
-            Koleksi bingkai avatar animasi (APNG) tersedia seharga Rp 15.000 via QRIS resmi.
+            Bingkai animasi reguler Rp 15.000 permanen · Bingkai VIP Chibi Anime Rp 20.000 (Trial 50 Hari) · Bundle VIP 1 Bulan Rp 35.000.
           </p>
         </div>
 
@@ -411,22 +483,80 @@ export default function FrameStoreQrisPanel({
             onClick={() => setSelectedCategory(cat.key)}
             className={`px-3 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               selectedCategory === cat.key
-                ? 'bg-[#5865f2] text-white'
-                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
+                ? cat.key === 'vip_chibi'
+                  ? 'bg-gradient-to-r from-pink-600 to-amber-500 text-white'
+                  : 'bg-[#5865f2] text-white'
+                : cat.key === 'vip_chibi'
+                  ? 'bg-pink-500/15 border border-pink-400/35 text-pink-200 hover:bg-pink-500/25'
+                  : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
             }`}
           >
-            {cat.label}
+            {cat.key === 'vip_chibi' ? '★ VIP Chibi Anime (15)' : cat.label}
           </button>
         ))}
       </div>
+
+      {/* Featured VIP 1 Month Bundle Card */}
+      {(selectedCategory === 'all' || selectedCategory === 'vip_chibi') && (
+        <div className="rounded-2xl bg-gradient-to-br from-[#281529] via-[#1f192d] to-[#1a1820] border border-pink-400/35 p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-xl">
+          <div className="flex items-start sm:items-center gap-4 min-w-0">
+            <div className="p-2 rounded-2xl bg-black/40 border border-pink-400/30 shrink-0">
+              <LuxuryAvatarFrame
+                avatarUrl={myProfile.avatarUrl}
+                username={myProfile.username}
+                frameId={VIP_CHIBI_FRAME_IDS[0]}
+                size="md"
+                isDaoSovereign={myProfile.isDaoSovereign}
+              />
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold uppercase tracking-wider">
+                  <Crown className="size-3" />
+                  Bundle VIP 1 Bulan
+                </span>
+                <AchievementBadgeSvg badge={SYSTEM_VIP_BADGE} variant="compact" />
+              </div>
+              <h4 className="text-sm sm:text-base font-bold text-white">
+                Paket VIP 1 Bulan — Bingkai Chibi Acak + Bonus Lencana Achievement VIP
+              </h4>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Otomatis membuka 1 bingkai VIP Chibi Anime acak (aktif {VIP_BUNDLE_TRIAL_DAYS} hari) beserta lencana animasi eksklusif <strong>VIP CHIBI</strong>. Bingkai VIP Chibi satuan juga tersedia seharga {formatRupiah(VIP_FRAME_PRICE_IDR)} (Trial {VIP_TRIAL_DAYS} Hari).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActionError(null);
+              setLastCreatedOrder(null);
+              setCheckoutItemId(VIP_BUNDLE_ITEM_ID);
+            }}
+            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-gradient-to-r from-pink-500 to-amber-500 hover:from-pink-400 hover:to-amber-400 text-zinc-950 text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer shrink-0 shadow-lg"
+          >
+            <Gift className="size-4" />
+            <span>
+              {myOrders.some((o) => o.frameId === VIP_BUNDLE_ITEM_ID && o.status === 'pending')
+                ? 'Menunggu Verifikasi'
+                : `Beli Paket VIP · ${formatRupiah(VIP_BUNDLE_PRICE_IDR)}`}
+            </span>
+          </button>
+        </div>
+      )}
 
       {actionError && (
         <div className="p-3 border border-[#da373c]/40 bg-[#da373c]/10 rounded-xl text-xs text-[#ff8b8e]">
           {actionError}
         </div>
       )}
+      {actionSuccess && (
+        <div className="p-3 border border-[#23a55a]/40 bg-[#23a55a]/10 rounded-xl text-xs text-[#6ee7a0]">
+          {actionSuccess}
+        </div>
+      )}
 
-      {/* Animated APNG Frames Grid */}
+      {/* Animated Frames Grid */}
       {filteredFrames.length === 0 ? (
         <div className="bg-[#1e1f22] border border-white/[0.07] rounded-2xl p-8 text-center text-xs text-[#80848e]">
           Tidak ada bingkai yang cocok dengan &ldquo;{searchQuery}&rdquo;.
@@ -434,7 +564,8 @@ export default function FrameStoreQrisPanel({
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
           {filteredFrames.map((frame) => {
-            const isUnlocked = isVerifiedAdmin || myProfile.unlockedFrames.includes(frame.id);
+            const isUnlocked = isFrameUnlockedForProfile(myProfile, frame.id, Date.now(), isVerifiedAdmin);
+            const remainingDays = getFrameRemainingDays(myProfile, frame.id);
             const isEquipped = myProfile.equippedFrame === frame.id;
             const pendingOrder = myOrders.find(
               (o) => o.frameId === frame.id && o.status === 'pending'
@@ -443,10 +574,14 @@ export default function FrameStoreQrisPanel({
             return (
               <div
                 key={frame.id}
-                className="bg-[#1e1f22] border border-white/[0.07] hover:border-white/[0.16] rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-3 transition-colors"
+                className={`bg-[#1e1f22] border rounded-2xl p-3.5 sm:p-4 flex flex-col justify-between gap-3 transition-colors ${
+                  frame.isVip
+                    ? 'border-pink-400/30 hover:border-pink-400/55 bg-gradient-to-b from-[#231926] to-[#1b1c22]'
+                    : 'border-white/[0.07] hover:border-white/[0.16]'
+                }`}
               >
                 <div className="flex flex-col items-center text-center gap-2.5">
-                  <div className="p-2.5 sm:p-3 rounded-2xl bg-[#111214] border border-white/[0.06]">
+                  <div className={`rounded-2xl bg-[#111214] border border-white/[0.06] relative ${frame.isVip ? 'pl-3 pr-6 py-3' : 'p-2.5 sm:p-3'}`}>
                     <LuxuryAvatarFrame
                       avatarUrl={myProfile.avatarUrl}
                       username={myProfile.username}
@@ -454,14 +589,24 @@ export default function FrameStoreQrisPanel({
                       size="md"
                       isDaoSovereign={myProfile.isDaoSovereign}
                     />
+                    {frame.isVip && (
+                      <span className="absolute -top-2 -right-2 px-1.5 py-0.5 rounded-full bg-gradient-to-r from-pink-500 to-amber-400 text-zinc-950 text-[9px] font-extrabold uppercase shadow">
+                        VIP
+                      </span>
+                    )}
                   </div>
                   <div className="space-y-0.5 min-w-0 w-full">
-                    <div className="text-[10px] font-medium text-[#80848e] truncate">
+                    <div className={`text-[10px] font-medium truncate ${frame.isVip ? 'text-pink-300' : 'text-[#80848e]'}`}>
                       {frame.rarityLabel}
                     </div>
                     <h4 className="text-xs sm:text-sm font-bold text-[#f2f3f5] truncate">
                       {frame.name}
                     </h4>
+                    {isUnlocked && remainingDays !== null && remainingDays > 0 && !isVerifiedAdmin && (
+                      <div className="text-[10px] font-semibold text-amber-300 tabular-nums">
+                        Aktif · Sisa {remainingDays} hari
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -488,9 +633,13 @@ export default function FrameStoreQrisPanel({
                     onClick={() => {
                       setActionError(null);
                       setLastCreatedOrder(null);
-                      setCheckoutFrameId(frame.id);
+                      setCheckoutItemId(frame.id);
                     }}
-                    className="w-full min-h-[40px] px-2.5 py-2 bg-[#2b2d31] hover:bg-[#5865f2] text-[#f2f3f5] text-[11px] sm:text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    className={`w-full min-h-[40px] px-2.5 py-2 text-[11px] sm:text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      frame.isVip
+                        ? 'bg-pink-600/25 hover:bg-pink-500 text-pink-100 border border-pink-400/35'
+                        : 'bg-[#2b2d31] hover:bg-[#5865f2] text-[#f2f3f5]'
+                    }`}
                   >
                     <QrCode className="size-3.5 shrink-0" />
                     <span className="truncate">

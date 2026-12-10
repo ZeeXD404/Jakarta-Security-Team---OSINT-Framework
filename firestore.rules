@@ -41,36 +41,63 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.token.email == 'lolzedever@gmail.com';
     }
 
+    function isOwnerAdmin() {
+      return isBootstrappedOwner();
+    }
+
     function isAdmin() {
       return isBootstrappedOwner();
     }
 
     function isNotBanned() {
       return isSignedIn() && (
-        isAdmin() ||
+        isOwnerAdmin() ||
         !exists(/databases/$(database)/documents/banned_users/$(request.auth.uid))
       );
     }
 
-    // Appointed Moderator (managed strictly by Admin; never sees Admin features)
+    // Appointed Administrator JakartaSecTeam (managed strictly by Owner Admin)
+    function isTeamAdmin() {
+      return isVerifiedUser() &&
+        !isOwnerAdmin() &&
+        isNotBanned() &&
+        exists(/databases/$(database)/documents/team_admins/$(request.auth.uid));
+    }
+
+    function isAnyAdmin() {
+      return isOwnerAdmin() || isTeamAdmin();
+    }
+
+    // Appointed Moderator (managed by Owner Admin or Administrator JakartaSecTeam)
     function isModerator() {
       return isVerifiedUser() &&
-        !isAdmin() &&
+        !isOwnerAdmin() &&
+        !isTeamAdmin() &&
         isNotBanned() &&
         exists(/databases/$(database)/documents/moderators/$(request.auth.uid));
     }
 
     function isStaff() {
-      return isAdmin() || isModerator();
+      return isOwnerAdmin() || isTeamAdmin() || isModerator();
     }
 
     function isNotMuted() {
-      return isAdmin() || (
+      return isOwnerAdmin() || (
         isSignedIn() && (
           !exists(/databases/$(database)/documents/muted_users/$(request.auth.uid)) ||
           get(/databases/$(database)/documents/muted_users/$(request.auth.uid)).data.mutedUntil <= request.time
         )
       );
+    }
+
+    function isPublicGroup(groupId) {
+      return exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.visibility == 'public';
+    }
+
+    function isGroupOwner(groupId) {
+      return exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid;
     }
 
     function isValidMediaUrl(url, maxLen) {
@@ -87,14 +114,23 @@ service cloud.firestore {
       return frameId is string &&
         frameId.size() >= 1 &&
         frameId.size() <= 64 &&
-        frameId.matches('^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$');
+        frameId.matches('^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$');
     }
 
     function isValidPaidFrame(frameId) {
       return frameId is string &&
         frameId.size() >= 4 &&
         frameId.size() <= 64 &&
-        frameId.matches('^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$');
+        frameId.matches('^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+|vip_bundle_30d)$');
+    }
+
+    function isFrameUnexpired(profileData, frameId) {
+      return !frameId.matches('^vip_chibi_.*') || (
+        ('frameExpirations' in profileData) &&
+        (frameId in profileData.frameExpirations) &&
+        profileData.frameExpirations[frameId] is int &&
+        profileData.frameExpirations[frameId] > request.time.toMillis()
+      );
     }
 
     // ==================== VALIDATION BLUEPRINTS ====================
@@ -112,6 +148,15 @@ service cloud.firestore {
       return data.keys().hasAll(['email', 'grantedAt']) &&
         data.keys().hasOnly(['email', 'grantedAt']) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidTeamAdmin(data) {
+      return data.keys().hasAll(['uid', 'username', 'grantedByUid', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'username', 'grantedByUid', 'grantedAt']) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.grantedByUid is string && data.grantedByUid.size() >= 1 && data.grantedByUid.size() <= 128 &&
         data.grantedAt is timestamp;
     }
 
@@ -150,18 +195,21 @@ service cloud.firestore {
           'speed', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'name', 'subtitle', 'style', 'icon',
+          'id', 'name', 'subtitle', 'style', 'icon', 'shape', 'glowLevel',
           'primaryColor', 'secondaryColor', 'bgColor', 'textColor',
           'speed', 'createdByUid', 'createdAt', 'updatedAt'
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 28 &&
         data.subtitle is string && data.subtitle.size() <= 64 &&
-        data.style in ['glitch', 'neon', 'explosion', 'holo', 'terminal', 'royal'] &&
+        data.style in ['glitch', 'neon', 'explosion', 'holo', 'terminal', 'royal', 'prism', 'matrix', 'aurora', 'cybergrid', 'flame'] &&
         data.icon in [
           'crown', 'shield', 'star', 'flame', 'bolt', 'trophy', 'code', 'bug',
-          'eye', 'gem', 'rocket', 'sword', 'heart', 'medal', 'skull', 'terminal'
+          'eye', 'gem', 'rocket', 'sword', 'heart', 'medal', 'skull', 'terminal',
+          'music', 'headphones', 'sparkles', 'dragon', 'lightning', 'lock', 'globe', 'cpu'
         ] &&
+        (!('shape' in data) || (data.shape in ['rounded', 'shield', 'cyber', 'ribbon', 'hex'])) &&
+        (!('glowLevel' in data) || (data.glowLevel in ['soft', 'medium', 'intense'])) &&
         isValidHexColor(data.primaryColor) &&
         isValidHexColor(data.secondaryColor) &&
         isValidHexColor(data.bgColor) &&
@@ -201,7 +249,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'username', 'displayName', 'bio', 'avatarUrl', 'bannerUrl',
-          'equippedFrame', 'unlockedFrames', 'equippedNameplate', 'activityType', 'activityTitle',
+          'equippedFrame', 'unlockedFrames', 'frameExpirations', 'equippedNameplate', 'activityType', 'activityTitle',
           'activitySubtitle', 'activityExtra', 'roles', 'exp', 'messageCount',
           'isDaoSovereign', 'lastExpAt', 'lastWatchRewardAt', 'lastWatchedEpisodeKey',
           'createdAt', 'updatedAt'
@@ -215,8 +263,9 @@ service cloud.firestore {
         isValidFrame(data.equippedFrame) &&
         data.unlockedFrames is list &&
         data.unlockedFrames.size() >= 1 &&
-        data.unlockedFrames.size() <= 100 &&
+        data.unlockedFrames.size() <= 120 &&
         data.unlockedFrames[0] is string &&
+        (!('frameExpirations' in data) || (data.frameExpirations is map && data.frameExpirations.size() <= 40)) &&
         (!('equippedNameplate' in data) || (data.equippedNameplate is string && data.equippedNameplate.size() <= 64)) &&
         (!('activityType' in data) || (data.activityType in ['none', 'listen', 'game'])) &&
         (!('activityTitle' in data) || (data.activityTitle is string && data.activityTitle.size() <= 64)) &&
@@ -297,7 +346,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'channelTopic', 'title', 'content', 'imageUrl', 'isPinned',
           'authorUid', 'authorName', 'authorFrame', 'authorLevel', 'authorIsDao',
-          'createdAt', 'updatedAt'
+          'authorRole', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
         data.channelTopic in ['pengumuman', 'event', 'update', 'aturan'] &&
@@ -310,8 +359,57 @@ service cloud.firestore {
         isValidFrame(data.authorFrame) &&
         data.authorLevel is int && data.authorLevel >= 1 && data.authorLevel <= 99999 &&
         data.authorIsDao is bool &&
+        (!('authorRole' in data) || (data.authorRole in ['owner', 'team_admin'])) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidMusicRoomState(data) {
+      return data.keys().hasAll([
+          'id', 'trackId', 'title', 'artist', 'album', 'artworkUrl', 'audioUrl',
+          'source', 'durationSec', 'isPlaying', 'positionSec',
+          'syncedLyrics', 'plainLyrics', 'djUid', 'djName', 'djRole', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'trackId', 'title', 'artist', 'album', 'artworkUrl', 'audioUrl',
+          'source', 'durationSec', 'isPlaying', 'positionSec',
+          'syncedLyrics', 'plainLyrics', 'djUid', 'djName', 'djRole', 'updatedAt'
+        ]) &&
+        data.id == 'state' &&
+        data.trackId is string && data.trackId.size() >= 1 && data.trackId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 120 &&
+        data.album is string && data.album.size() <= 120 &&
+        isValidMediaUrl(data.artworkUrl, 1024) &&
+        isValidMediaUrl(data.audioUrl, 2048) &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 32 &&
+        (data.durationSec is int || data.durationSec is float) &&
+        data.durationSec >= 0 && data.durationSec <= 7200 &&
+        data.isPlaying is bool &&
+        (data.positionSec is int || data.positionSec is float) &&
+        data.positionSec >= 0 && data.positionSec <= 7200 &&
+        data.syncedLyrics is string && data.syncedLyrics.size() <= 16000 &&
+        data.plainLyrics is string && data.plainLyrics.size() <= 16000 &&
+        data.djUid is string && data.djUid.size() >= 1 && data.djUid.size() <= 128 &&
+        data.djName is string && data.djName.size() >= 1 && data.djName.size() <= 32 &&
+        data.djRole in ['owner', 'team_admin', 'moderator'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMusicListener(data) {
+      return data.keys().hasAll([
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'roleTag', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'avatarUrl', 'equippedFrame', 'roleTag', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        isValidMediaUrl(data.avatarUrl, 28000) &&
+        isValidFrame(data.equippedFrame) &&
+        data.roleTag in ['owner', 'team_admin', 'moderator', 'member'] &&
+        data.joinedAt is timestamp &&
+        data.lastSeenAt is timestamp;
     }
 
     function isValidActiveSession(data) {
@@ -504,7 +602,12 @@ service cloud.firestore {
         data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 32 &&
         isValidPaidFrame(data.frameId) &&
         data.frameName is string && data.frameName.size() >= 1 && data.frameName.size() <= 64 &&
-        data.amountIdr is int && data.amountIdr == 15000 &&
+        data.amountIdr is int &&
+        (
+          (data.frameId.matches('^vip_chibi_[a-z0-9_]+$') && data.amountIdr == 20000) ||
+          (data.frameId == 'vip_bundle_30d' && data.amountIdr == 35000) ||
+          (!data.frameId.matches('^vip_.*') && data.amountIdr == 15000)
+        ) &&
         data.paymentCode is string && data.paymentCode.size() >= 4 && data.paymentCode.size() <= 24 &&
         data.payerAccountName is string && data.payerAccountName.size() >= 2 && data.payerAccountName.size() <= 64 &&
         data.txReference is string && data.txReference.size() <= 64 &&
@@ -637,27 +740,46 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
     }
 
-    // Appointed Moderators Registry (PII-free public badge lookup; managed strictly by Admin)
-    match /moderators/{userId} {
-      allow get: if isValidId(userId) && (isNotBanned() || isAdmin());
-      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
-      allow create, update: if isValidId(userId) && isAdmin() &&
+    // Appointed Administrator JakartaSecTeam Registry (managed strictly by Owner Admin)
+    match /team_admins/{userId} {
+      allow get: if isValidId(userId) && (isNotBanned() || isOwnerAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isOwnerAdmin());
+      allow create, update: if isValidId(userId) && isOwnerAdmin() &&
         userId != request.auth.uid &&
+        !exists(/databases/$(database)/documents/admins/$(userId)) &&
+        isValidTeamAdmin(incoming()) &&
+        incoming().uid == userId &&
+        incoming().grantedByUid == request.auth.uid &&
+        incoming().grantedAt == request.time;
+      allow delete: if isValidId(userId) && isOwnerAdmin();
+    }
+
+    // Appointed Moderators Registry (managed by Owner Admin or Administrator JakartaSecTeam)
+    match /moderators/{userId} {
+      allow get: if isValidId(userId) && (isNotBanned() || isOwnerAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isOwnerAdmin());
+      allow create, update: if isValidId(userId) && isAnyAdmin() &&
+        userId != request.auth.uid &&
+        !exists(/databases/$(database)/documents/admins/$(userId)) &&
+        !exists(/databases/$(database)/documents/team_admins/$(userId)) &&
         isValidModerator(incoming()) &&
         incoming().uid == userId &&
         incoming().grantedByUid == request.auth.uid &&
         incoming().grantedAt == request.time;
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isAnyAdmin() &&
+        !exists(/databases/$(database)/documents/admins/$(userId)) &&
+        !exists(/databases/$(database)/documents/team_admins/$(userId));
     }
 
-    // Muted Users Registry (Timed chat & voice mute; managed by Admin & Moderators)
+    // Muted Users Registry (Owner & Team Admin may mute members+mods; Moderators may mute regular members only)
     match /muted_users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isStaff());
       allow list: if isStaff();
       allow create, update: if isValidId(userId) && isStaff() &&
         userId != request.auth.uid &&
         !exists(/databases/$(database)/documents/admins/$(userId)) &&
-        (isAdmin() || !exists(/databases/$(database)/documents/moderators/$(userId))) &&
+        (isOwnerAdmin() || !exists(/databases/$(database)/documents/team_admins/$(userId))) &&
+        (isAnyAdmin() || !exists(/databases/$(database)/documents/moderators/$(userId))) &&
         isValidMutedUser(incoming()) &&
         incoming().uid == userId &&
         incoming().mutedByUid == request.auth.uid &&
@@ -665,8 +787,9 @@ service cloud.firestore {
         incoming().mutedUntil > request.time &&
         incoming().mutedUntil <= request.time + duration.value(366, 'd');
       allow delete: if isValidId(userId) && (
-        isAdmin() ||
-        (isModerator() && !exists(/databases/$(database)/documents/moderators/$(userId)))
+        isOwnerAdmin() ||
+        (isTeamAdmin() && !exists(/databases/$(database)/documents/admins/$(userId)) && !exists(/databases/$(database)/documents/team_admins/$(userId))) ||
+        (isModerator() && !exists(/databases/$(database)/documents/admins/$(userId)) && !exists(/databases/$(database)/documents/team_admins/$(userId)) && !exists(/databases/$(database)/documents/moderators/$(userId)))
       );
     }
 
@@ -800,9 +923,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Tier 1: Exclusive Admin manages user roles, EXP/levels, frames, and sovereign status
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'equippedFrame', 'equippedNameplate', 'roles', 'exp', 'messageCount', 'isDaoSovereign', 'updatedAt'])) ||
-          // Tier 2A: Profile cosmetic edits (cannot equip locked frames)
+          // Tier 1: Exclusive Owner Admin manages user roles, EXP/levels (up or down), frames, trial expirations, and sovereign status
+          (isOwnerAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['unlockedFrames', 'frameExpirations', 'equippedFrame', 'equippedNameplate', 'roles', 'exp', 'messageCount', 'isDaoSovereign', 'updatedAt'])) ||
+          // Tier 2A: Profile cosmetic edits (cannot equip locked or expired VIP frames)
           (
             isOwner(userId) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -810,7 +933,11 @@ service cloud.firestore {
               'equippedFrame', 'equippedNameplate', 'activityType', 'activityTitle',
               'activitySubtitle', 'activityExtra', 'roles', 'updatedAt'
             ]) &&
-            (incoming().equippedFrame == 'none' || incoming().equippedFrame in existing().unlockedFrames || isAdmin())
+            (
+              incoming().equippedFrame == 'none' ||
+              isOwnerAdmin() ||
+              (incoming().equippedFrame in existing().unlockedFrames && isFrameUnexpired(existing(), incoming().equippedFrame))
+            )
           ) ||
           // Tier 2B: Fixed +25 EXP increment per message with 2s anti-spam cooldown (blocked while muted)
           (
@@ -868,7 +995,7 @@ service cloud.firestore {
     // Group Chat & 5-Way WebRTC Call Rooms
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && isNotBanned();
-      allow list: if isNotBanned() || isAdmin();
+      allow list: if isNotBanned() && (isOwnerAdmin() || existing().visibility == 'public' || existing().ownerUid == request.auth.uid);
       allow create: if isValidId(groupId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
         isValidChatGroup(incoming()) &&
         incoming().id == groupId &&
@@ -886,7 +1013,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (existing().ownerUid == request.auth.uid || isAdmin()) &&
+            (existing().ownerUid == request.auth.uid || isOwnerAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'visibility', 'inviteCodeHash', 'updatedAt'])
           ) ||
           (
@@ -897,19 +1024,22 @@ service cloud.firestore {
             )
           ) ||
           (
-            (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin()) &&
+            (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['activeCallUids', 'activeCallHeartbeats', 'updatedAt']) &&
             incoming().activeCallUids.size() <= 5 &&
             incoming().activeCallHeartbeats.size() <= 5
           )
         );
-      allow delete: if isValidId(groupId) && isVerifiedUser() &&
-        (existing().ownerUid == request.auth.uid || isAdmin());
+      allow delete: if isValidId(groupId) && isVerifiedUser() && isNotBanned() && (
+        existing().ownerUid == request.auth.uid ||
+        isOwnerAdmin() ||
+        (existing().visibility == 'public' && (isTeamAdmin() || isModerator()))
+      );
 
       match /members/{memberId} {
         allow get: if isValidId(groupId) && isValidId(memberId) && isNotBanned();
         allow list: if isValidId(groupId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || isPublicGroup(groupId));
         allow create: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() && isNotBanned() && isOwner(memberId) &&
           isValidGroupMember(incoming()) &&
           incoming().uid == request.auth.uid &&
@@ -924,6 +1054,7 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/groups/$(groupId)) &&
               incoming().role == 'member' &&
               (
+                isOwnerAdmin() ||
                 get(/databases/$(database)/documents/groups/$(groupId)).data.visibility == 'public' ||
                 incoming().inviteCodeProof == get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCodeHash
               )
@@ -933,52 +1064,48 @@ service cloud.firestore {
         allow delete: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() &&
           (
             isOwner(memberId) ||
-            isAdmin() ||
-            (
-              exists(/databases/$(database)/documents/groups/$(groupId)) &&
-              get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
-            )
+            isOwnerAdmin() ||
+            isGroupOwner(groupId) ||
+            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId))
           );
       }
 
       match /messages/{messageId} {
         allow get: if isValidId(groupId) && isValidId(messageId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow list: if isValidId(groupId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow create: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() && isNotBanned() && isNotMuted() &&
           isValidGroupMessage(incoming()) &&
           incoming().id == messageId &&
           incoming().groupId == groupId &&
           incoming().senderUid == request.auth.uid &&
           incoming().createdAt == request.time &&
-          (incoming().isDaoSovereign == false || isAdmin()) &&
-          (incoming().senderLevel <= 100 || isAdmin()) &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
+          (incoming().senderLevel <= 100 || isOwnerAdmin()) &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow update: if false;
         allow delete: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() &&
           (
             existing().senderUid == request.auth.uid ||
-            isAdmin() ||
-            (
-              exists(/databases/$(database)/documents/groups/$(groupId)) &&
-              get(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
-            )
+            isOwnerAdmin() ||
+            isGroupOwner(groupId) ||
+            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId))
           );
       }
 
       match /call_participants/{participantId} {
         allow get: if isValidId(groupId) && isValidId(participantId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow list: if isValidId(groupId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isAdmin());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow create: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isNotMuted() && isOwner(participantId) &&
           isValidCallParticipant(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().joinedAt == request.time &&
           incoming().lastSeenAt == request.time &&
-          (incoming().isDaoSovereign == false || isAdmin()) &&
-          (incoming().level <= 100 || isAdmin()) &&
+          (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
+          (incoming().level <= 100 || isOwnerAdmin()) &&
           exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
           getAfter(/databases/$(database)/documents/groups/$(groupId)).data.activeCallUids.size() <= 5;
         allow update: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isOwner(participantId) &&
@@ -986,14 +1113,16 @@ service cloud.firestore {
           incoming().uid == existing().uid &&
           incoming().joinedAt == existing().joinedAt &&
           incoming().lastSeenAt == request.time &&
-          (incoming().isDaoSovereign == false || isAdmin()) &&
-          (incoming().level <= 100 || isAdmin()) &&
+          (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
+          (incoming().level <= 100 || isOwnerAdmin()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['audioEnabled', 'videoEnabled', 'lastSeenAt']);
         allow delete: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() &&
           (
             isOwner(participantId) ||
             exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
-            isAdmin()
+            isOwnerAdmin() ||
+            isGroupOwner(groupId) ||
+            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId))
           );
       }
 
@@ -1009,20 +1138,28 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
         allow update: if false;
         allow delete: if isValidId(groupId) && isValidId(signalId) && isVerifiedUser() &&
-          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid);
+          (
+            existing().toUid == request.auth.uid ||
+            existing().fromUid == request.auth.uid ||
+            isOwnerAdmin() ||
+            isGroupOwner(groupId) ||
+            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId))
+          );
       }
 
       match /watch_party/{docId} {
         allow get: if isValidId(groupId) && docId == 'state' && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isStaff());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || (isStaff() && isPublicGroup(groupId)));
         allow list: if isValidId(groupId) && isNotBanned() &&
-          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isStaff());
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || (isStaff() && isPublicGroup(groupId)));
         allow create: if isValidId(groupId) && docId == 'state' && isStaff() && isNotMuted() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || isPublicGroup(groupId)) &&
           isValidWatchPartyState(incoming()) &&
           incoming().hostUid == request.auth.uid &&
           incoming().updatedByUid == request.auth.uid &&
           incoming().updatedAt == request.time;
         allow update: if isValidId(groupId) && docId == 'state' && isStaff() && isNotMuted() &&
+          (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || isPublicGroup(groupId)) &&
           isValidWatchPartyState(incoming()) &&
           incoming().updatedByUid == request.auth.uid &&
           incoming().updatedAt == request.time &&
@@ -1030,21 +1167,26 @@ service cloud.firestore {
             incoming().hostUid == existing().hostUid ||
             isStaff()
           );
-        allow delete: if isValidId(groupId) && docId == 'state' && isStaff();
+        allow delete: if isValidId(groupId) && docId == 'state' && isVerifiedUser() && (
+          isOwnerAdmin() ||
+          isGroupOwner(groupId) ||
+          (isStaff() && isPublicGroup(groupId))
+        );
       }
     }
 
-    // Official JST Information Channel (strictly Admin/Owner writes; Members read-only)
+    // Official JST Information Channel (Owner Admin & Team Admin writes; Members read-only)
     match /channel_posts/{postId} {
-      allow get: if isValidId(postId) && (isNotBanned() || isAdmin());
-      allow list: if isSignedIn() && (isNotBanned() || isAdmin());
-      allow create: if isValidId(postId) && isAdmin() &&
+      allow get: if isValidId(postId) && (isNotBanned() || isOwnerAdmin());
+      allow list: if isSignedIn() && (isNotBanned() || isOwnerAdmin());
+      allow create: if isValidId(postId) && isAnyAdmin() &&
         isValidChannelPost(incoming()) &&
         incoming().id == postId &&
         incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(postId) && isAdmin() &&
+      allow update: if isValidId(postId) && isAnyAdmin() &&
+        (isOwnerAdmin() || existing().authorUid == request.auth.uid) &&
         isValidChannelPost(incoming()) &&
         incoming().id == existing().id &&
         incoming().authorUid == existing().authorUid &&
@@ -1053,23 +1195,50 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'channelTopic', 'title', 'content', 'imageUrl', 'isPinned', 'updatedAt'
         ]);
-      allow delete: if isValidId(postId) && isAdmin();
+      allow delete: if isValidId(postId) && isAnyAdmin() &&
+        (isOwnerAdmin() || existing().authorUid == request.auth.uid);
     }
 
-    // QRIS Frame Purchase Orders (Rp 15.000 — verified strictly by Admin)
+    // Synchronized Ruang Musik (All verified non-banned listen; Owner/TeamAdmin/Mod DJ controls)
+    match /music_room/{docId} {
+      allow get: if docId == 'state' && isSignedIn() && isNotBanned();
+      allow list: if isSignedIn() && isNotBanned();
+      allow create, update: if docId == 'state' && isStaff() && isNotMuted() &&
+        isValidMusicRoomState(incoming()) &&
+        incoming().id == 'state' &&
+        incoming().djUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwnerAdmin() && incoming().djRole == 'owner') ||
+          (isTeamAdmin() && incoming().djRole == 'team_admin') ||
+          (isModerator() && incoming().djRole == 'moderator')
+        );
+      allow delete: if docId == 'state' && isStaff();
+
+      match /listeners/{listenerId} {
+        allow get: if docId == 'state' && isValidId(listenerId) && isSignedIn() && isNotBanned();
+        allow list: if docId == 'state' && isSignedIn() && isNotBanned();
+        allow create, update: if docId == 'state' && isValidId(listenerId) && isVerifiedUser() && isNotBanned() && isOwner(listenerId) &&
+          isValidMusicListener(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().lastSeenAt == request.time;
+        allow delete: if docId == 'state' && isValidId(listenerId) && isSignedIn() && (isOwner(listenerId) || isStaff());
+      }
+    }
+
+    // QRIS Frame Purchase Orders (Rp 15.000 normal / Rp 20.000 VIP Chibi 50d / Rp 35.000 VIP Bundle 1 Bln — verified strictly by Owner Admin)
     match /frame_orders/{orderId} {
-      allow get: if isValidId(orderId) && isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
-      allow list: if isSignedIn() && (isAdmin() || existing().buyerUid == request.auth.uid);
+      allow get: if isValidId(orderId) && isSignedIn() && (isOwnerAdmin() || existing().buyerUid == request.auth.uid);
+      allow list: if isSignedIn() && (isOwnerAdmin() || existing().buyerUid == request.auth.uid);
       allow create: if isValidId(orderId) && isVerifiedUser() && isNotBanned() &&
         isValidFrameOrder(incoming()) &&
         incoming().id == orderId &&
         incoming().buyerUid == request.auth.uid &&
-        incoming().amountIdr == 15000 &&
         incoming().status == 'pending' &&
         incoming().adminNote == '' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(orderId) && isAdmin() &&
+      allow update: if isValidId(orderId) && isOwnerAdmin() &&
         isValidFrameOrder(incoming()) &&
         incoming().id == existing().id &&
         incoming().buyerUid == existing().buyerUid &&
@@ -1083,10 +1252,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // JST Online Marketplace Listings (Admin & Moderators may reject listings)
+    // JST Online Marketplace Listings (Owner Admin, Team Admin & Moderators may reject listings)
     match /marketplace_items/{itemId} {
-      allow get: if isValidId(itemId) && (isNotBanned() || isAdmin());
-      allow list: if isNotBanned() || isAdmin();
+      allow get: if isValidId(itemId) && (isNotBanned() || isOwnerAdmin());
+      allow list: if isNotBanned() || isOwnerAdmin();
       allow create: if isValidId(itemId) && isVerifiedUser() && isNotBanned() &&
         isValidMarketplaceItem(incoming()) &&
         incoming().id == itemId &&
@@ -1096,8 +1265,8 @@ service cloud.firestore {
         !('rejectedByUid' in incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (incoming().sellerIsDao == false || isAdmin()) &&
-        (incoming().sellerLevel <= 100 || isAdmin());
+        (incoming().sellerIsDao == false || isOwnerAdmin()) &&
+        (incoming().sellerLevel <= 100 || isOwnerAdmin());
       allow update: if isValidId(itemId) && isVerifiedUser() && isNotBanned() &&
         isValidMarketplaceItem(incoming()) &&
         incoming().id == existing().id &&
@@ -1105,10 +1274,11 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isOwnerAdmin() ||
           (
-            isModerator() &&
+            (isTeamAdmin() || isModerator()) &&
             !exists(/databases/$(database)/documents/admins/$(existing().sellerUid)) &&
+            (!isModerator() || !exists(/databases/$(database)/documents/team_admins/$(existing().sellerUid))) &&
             incoming().status == 'rejected' &&
             incoming().rejectedByUid == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectedReason', 'rejectedByUid', 'updatedAt'])
@@ -1124,7 +1294,7 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(itemId) && isVerifiedUser() &&
-        (existing().sellerUid == request.auth.uid || isAdmin());
+        (existing().sellerUid == request.auth.uid || isOwnerAdmin());
     }
 
     // JST Marketplace Buyer Orders

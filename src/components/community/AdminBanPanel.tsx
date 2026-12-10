@@ -6,6 +6,7 @@ import {
   Clock,
   Crown,
   Edit3,
+  Gift,
   Plus,
   RefreshCw,
   Search,
@@ -13,6 +14,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   Trash2,
   UserCheck,
   Users,
@@ -25,7 +27,9 @@ import {
   ModeratorRecord,
   MutedUserRecord,
   PublicProfile,
+  TeamAdminRecord,
   addModerator,
+  addTeamAdmin,
   adminUpdateUserRolesAndExp,
   assignBadgeToUser,
   banUserAccount,
@@ -35,7 +39,9 @@ import {
   formatRemainingMute,
   isMuteActive,
   muteUserAccount,
+  ownerGiftFrameToUser,
   removeModerator,
+  removeTeamAdmin,
   revokeBadgeFromUser,
   saveAchievementBadge,
   unbanUserAccount,
@@ -43,16 +49,31 @@ import {
 } from '../../services/communityService';
 import {
   AchievementBadgeRecord,
+  BADGE_GLOW_OPTIONS,
   BADGE_ICON_OPTIONS,
   BADGE_PRESET_TEMPLATES,
+  BADGE_SHAPE_OPTIONS,
   BADGE_SPEED_OPTIONS,
   BADGE_STYLE_OPTIONS,
   BadgeAnimationSpeed,
   BadgeAnimationStyle,
+  BadgeGlowLevel,
   BadgeIconKey,
-  SYSTEM_MODERATOR_BADGE
+  BadgeShape,
+  SYSTEM_MODERATOR_BADGE,
+  SYSTEM_TEAM_ADMIN_BADGE,
+  SYSTEM_VIP_BADGE
 } from '../../shared/achievementBadges';
-import { calculateCultivationProgress, getTotalExpForLevel } from '../../shared/cultivationSystem';
+import {
+  PAID_FRAME_IDS,
+  PaidFrameId,
+  VIP_TRIAL_DAYS,
+  calculateCultivationProgress,
+  getFrameCatalogItem,
+  getSelectableRealmMilestones,
+  getTotalExpForLevel,
+  isVipChibiFrameId
+} from '../../shared/cultivationSystem';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 import AchievementBadgeSvg from './AchievementBadgeSvg';
 import { encodeRoleTag } from './DiscordNameplateCard';
@@ -60,12 +81,14 @@ import { encodeRoleTag } from './DiscordNameplateCard';
 const EXP_LV10 = getTotalExpForLevel(10);
 const EXP_LV50 = getTotalExpForLevel(50);
 const EXP_LV100 = getTotalExpForLevel(100);
+const REALM_MILESTONES = getSelectableRealmMilestones();
 
-type AdminTab = 'users' | 'moderators' | 'badges' | 'mutes';
+type AdminTab = 'users' | 'team_admins' | 'moderators' | 'badges' | 'mutes';
 
 interface AdminBanPanelProps {
   myProfile: PublicProfile;
   bannedUsers: BannedUserRecord[];
+  teamAdmins?: TeamAdminRecord[];
   moderators: ModeratorRecord[];
   mutedUsers: MutedUserRecord[];
   allBadges: AchievementBadgeRecord[];
@@ -76,11 +99,12 @@ interface AdminBanPanelProps {
 
 /**
  * EXCLUSIVE ADMIN COMMAND CENTER — Strictly lolzedever@gmail.com ONLY.
- * Renders null immediately for any non-admin user (including Moderators).
+ * Renders null immediately for any non-admin user (including Admin JST & Moderators).
  */
 export default function AdminBanPanel({
   myProfile,
   bannedUsers,
+  teamAdmins = [],
   moderators,
   mutedUsers,
   allBadges,
@@ -101,13 +125,21 @@ export default function AdminBanPanel({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Edit Role & EXP modal
+  // Edit Role, Level, Realm & Gift Frame modal
   const [editingMember, setEditingMember] = useState<PublicProfile | null>(null);
   const [editRoles, setEditRoles] = useState<string[]>([]);
   const [newRoleColor, setNewRoleColor] = useState('#5865f2');
   const [newRoleName, setNewRoleName] = useState('');
   const [editExp, setEditExp] = useState<number>(0);
   const [roleBusy, setRoleBusy] = useState(false);
+  const [giftFrameId, setGiftFrameId] = useState<PaidFrameId>('vip_chibi_kitsune');
+  const [giftEquipNow, setGiftEquipNow] = useState(true);
+  const [giftBusy, setGiftBusy] = useState(false);
+
+  // Team Admin tab manual UID & search
+  const [taUidInput, setTaUidInput] = useState('');
+  const [taNameInput, setTaNameInput] = useState('');
+  const [taSearch, setTaSearch] = useState('');
 
   // Moderator tab manual UID
   const [modUidInput, setModUidInput] = useState('');
@@ -121,12 +153,14 @@ export default function AdminBanPanel({
   const [muteUnit, setMuteUnit] = useState<'m' | 'h' | 'd'>('m');
   const [muteReason, setMuteReason] = useState('');
 
-  // Badge Studio state (fatcorn753/github-profile-badge inspired)
+  // Badge Studio state
   const [editingBadgeId, setEditingBadgeId] = useState<string | null>(null);
   const [badgeName, setBadgeName] = useState('BUG HUNTER');
   const [badgeSubtitle, setBadgeSubtitle] = useState('Penemu Celah Kritis JST');
   const [badgeStyle, setBadgeStyle] = useState<BadgeAnimationStyle>('glitch');
   const [badgeIcon, setBadgeIcon] = useState<BadgeIconKey>('bug');
+  const [badgeShape, setBadgeShape] = useState<BadgeShape>('rounded');
+  const [badgeGlowLevel, setBadgeGlowLevel] = useState<BadgeGlowLevel>('medium');
   const [badgePrimary, setBadgePrimary] = useState('#00f0ff');
   const [badgeSecondary, setBadgeSecondary] = useState('#ff2a6d');
   const [badgeBg, setBadgeBg] = useState('#0d1117');
@@ -165,6 +199,7 @@ export default function AdminBanPanel({
   }, [isVerifiedAdmin, activeTab]);
 
   const bannedUidSet = useMemo(() => new Set(bannedUsers.map((b) => b.uid)), [bannedUsers]);
+  const teamAdminUidSet = useMemo(() => new Set(teamAdmins.map((t) => t.uid)), [teamAdmins]);
   const modUidSet = useMemo(() => new Set(moderators.map((m) => m.uid)), [moderators]);
   const activeMutes = useMemo(
     () => mutedUsers.filter((m) => isMuteActive(m, nowMs)),
@@ -175,6 +210,11 @@ export default function AdminBanPanel({
     for (const m of activeMutes) map[m.uid] = m;
     return map;
   }, [activeMutes]);
+
+  const assignableBadges = useMemo(() => {
+    const list = [SYSTEM_VIP_BADGE, ...allBadges];
+    return list;
+  }, [allBadges]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -248,6 +288,61 @@ export default function AdminBanPanel({
     }
   };
 
+  // --- Owner Frame Gift Handler ---
+  const handleGiftFrame = async () => {
+    if (!editingMember) return;
+    setGiftBusy(true);
+    try {
+      const isVip = isVipChibiFrameId(giftFrameId);
+      await ownerGiftFrameToUser({
+        targetUid: editingMember.uid,
+        frameId: giftFrameId,
+        trialDays: isVip ? VIP_TRIAL_DAYS : undefined,
+        equipNow: giftEquipNow
+      });
+      const cat = getFrameCatalogItem(giftFrameId);
+      notifyOk(
+        `Bingkai "${cat?.name || giftFrameId}" berhasil dihadiahkan ke "${editingMember.displayName || editingMember.username}" (${isVip ? `Trial ${VIP_TRIAL_DAYS} hari` : 'Permanen'}).`
+      );
+      setMembers(await fetchLeaderboardProfiles(50));
+    } catch (err) {
+      notifyErr(err, 'Gagal mengirim hadiah bingkai.');
+    } finally {
+      setGiftBusy(false);
+    }
+  };
+
+  // --- Team Admin (Administrator JakartaSecTeam) Handlers ---
+  const handlePromoteTeamAdmin = async (uid: string, name: string) => {
+    setBusyId(uid);
+    try {
+      await addTeamAdmin({
+        targetUid: uid,
+        targetUsername: name || 'Admin JST',
+        ownerUid: myProfile.uid
+      });
+      notifyOk(`"${name}" resmi diangkat sebagai Administrator JakartaSecTeam.`);
+      setTaUidInput('');
+      setTaNameInput('');
+    } catch (err) {
+      notifyErr(err, 'Gagal mengangkat Administrator JakartaSecTeam.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDemoteTeamAdmin = async (uid: string, name: string) => {
+    setBusyId(uid);
+    try {
+      await removeTeamAdmin(uid);
+      notifyOk(`Jabatan Administrator JakartaSecTeam untuk "${name}" resmi dicabut.`);
+    } catch (err) {
+      notifyErr(err, 'Gagal mencabut jabatan Administrator JakartaSecTeam.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   // --- Moderator Handlers ---
   const handlePromoteMod = async (uid: string, name: string) => {
     setBusyId(uid);
@@ -286,6 +381,8 @@ export default function AdminBanPanel({
     setBadgeSubtitle(preset.subtitle);
     setBadgeStyle(preset.style);
     setBadgeIcon(preset.icon);
+    setBadgeShape(preset.shape || 'rounded');
+    setBadgeGlowLevel(preset.glowLevel || 'medium');
     setBadgePrimary(preset.primaryColor);
     setBadgeSecondary(preset.secondaryColor);
     setBadgeBg(preset.bgColor);
@@ -299,6 +396,8 @@ export default function AdminBanPanel({
     setBadgeSubtitle(b.subtitle);
     setBadgeStyle(b.style);
     setBadgeIcon(b.icon);
+    setBadgeShape(b.shape || 'rounded');
+    setBadgeGlowLevel(b.glowLevel || 'medium');
     setBadgePrimary(b.primaryColor);
     setBadgeSecondary(b.secondaryColor);
     setBadgeBg(b.bgColor);
@@ -316,6 +415,8 @@ export default function AdminBanPanel({
         subtitle: badgeSubtitle,
         style: badgeStyle,
         icon: badgeIcon,
+        shape: badgeShape,
+        glowLevel: badgeGlowLevel,
         primaryColor: badgePrimary,
         secondaryColor: badgeSecondary,
         bgColor: badgeBg,
@@ -420,6 +521,8 @@ export default function AdminBanPanel({
     subtitle: badgeSubtitle,
     style: badgeStyle,
     icon: badgeIcon,
+    shape: badgeShape,
+    glowLevel: badgeGlowLevel,
     primaryColor: badgePrimary,
     secondaryColor: badgeSecondary,
     bgColor: badgeBg,
@@ -440,10 +543,10 @@ export default function AdminBanPanel({
           </div>
           <div>
             <h3 className="text-base sm:text-lg font-bold text-[#f2f3f5]">
-              Pusat Kendali Admin — DAO SURGAWI
+              Pusat Kendali Owner Admin — DAO SURGAWI
             </h3>
             <p className="text-xs text-[#949ba4]">
-              Hanya terlihat dan dapat diakses oleh akun pemilik utama. Tidak terlihat oleh moderator maupun member.
+              Kendali penuh Owner: angkat/cabut Admin JST &amp; Moderator, naik/turunkan ranah level, gift bingkai &amp; lencana, dan blokir akun.
             </p>
           </div>
         </div>
@@ -451,7 +554,8 @@ export default function AdminBanPanel({
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
           {(
             [
-              { key: 'users', label: `Pengguna & Ban (${bannedUsers.length})`, icon: ShieldAlert },
+              { key: 'users', label: `Pengguna & Level (${bannedUsers.length})`, icon: ShieldAlert },
+              { key: 'team_admins', label: `Admin JST (${teamAdmins.length})`, icon: ShieldCheck },
               { key: 'moderators', label: `Moderator (${moderators.length})`, icon: Shield },
               { key: 'badges', label: `Studio Lencana (${allBadges.length})`, icon: Award },
               { key: 'mutes', label: `Mute (${activeMutes.length})`, icon: VolumeX }
@@ -610,7 +714,8 @@ export default function AdminBanPanel({
               {filteredMembers.map((member) => {
                 const p = calculateCultivationProgress(member.exp, member.isDaoSovereign);
                 const isBanned = bannedUidSet.has(member.uid);
-                const isMod = modUidSet.has(member.uid) && !member.isDaoSovereign;
+                const isTeamAdmin = teamAdminUidSet.has(member.uid) && !member.isDaoSovereign;
+                const isMod = !isTeamAdmin && modUidSet.has(member.uid) && !member.isDaoSovereign;
                 const isSelfOrAdmin = member.uid === myProfile.uid || member.isDaoSovereign;
                 const badgeCount = (userBadgesMap[member.uid] || []).length;
 
@@ -637,6 +742,9 @@ export default function AdminBanPanel({
                           {member.isDaoSovereign && (
                             <Crown className="size-3.5 text-[#f0b232] shrink-0" />
                           )}
+                          {isTeamAdmin && (
+                            <AchievementBadgeSvg badge={SYSTEM_TEAM_ADMIN_BADGE} variant="compact" />
+                          )}
                           {isMod && (
                             <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
                           )}
@@ -645,7 +753,7 @@ export default function AdminBanPanel({
                           )}
                         </div>
                         <div className="text-[11px] text-[#80848e] truncate">
-                          Lv. {p.level} · {badgeCount} lencana · {member.uid.slice(0, 12)}…
+                          Lv. {p.level} · {p.realmName} · {badgeCount} lencana
                         </div>
                       </div>
                     </button>
@@ -660,7 +768,7 @@ export default function AdminBanPanel({
                         }}
                         className="min-h-[34px] px-2.5 bg-[#2b2d31] hover:bg-[#35373c] text-[#f2f3f5] font-semibold rounded-lg cursor-pointer"
                       >
-                        Role &amp; EXP
+                        Ranah &amp; Gift
                       </button>
 
                       {!isSelfOrAdmin && (
@@ -699,7 +807,172 @@ export default function AdminBanPanel({
         </div>
       )}
 
-      {/* ==================== TAB 2: MODERATOR ==================== */}
+      {/* ==================== TAB 2: ADMINISTRATOR JAKARTASECTEAM ==================== */}
+      {activeTab === 'team_admins' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-5 space-y-4">
+            <div className="bg-[#1e1f22] border border-sky-500/30 rounded-xl p-4 space-y-3">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-sky-400">
+                Lencana Otomatis Administrator JakartaSecTeam
+              </div>
+              <AchievementBadgeSvg badge={SYSTEM_TEAM_ADMIN_BADGE} variant="plaque" />
+              <p className="text-[11px] text-[#949ba4] leading-relaxed">
+                Admin JST <strong>hanya</strong> dapat mem-mute member &amp; moderator, mengangkat/mengganti moderator, menolak dagangan Marketplace, memposting di Channel Informasi, memutar musik di Ruang Musik, dan menghapus grup publik. Mereka <strong>tidak bisa</strong> mencabut Owner, mengakses grup privat, mengubah EXP/ranah, atau membuka Brankas IP &amp; Gmail.
+              </p>
+            </div>
+
+            <div className="bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-3">
+              <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider border-b border-white/[0.06] pb-2">
+                Admin JST Aktif ({teamAdmins.length})
+              </h4>
+              {teamAdmins.length === 0 ? (
+                <p className="text-xs text-[#80848e] py-3">Belum ada Administrator JakartaSecTeam.</p>
+              ) : (
+                <div className="space-y-2 max-h-64 overflow-y-auto oc-scrollbar">
+                  {teamAdmins.map((ta) => (
+                    <div
+                      key={ta.uid}
+                      className="p-3 bg-[#111214] border border-white/[0.06] rounded-xl flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#f2f3f5] truncate flex items-center gap-1.5">
+                          <span>{ta.username}</span>
+                          <AchievementBadgeSvg badge={SYSTEM_TEAM_ADMIN_BADGE} variant="compact" />
+                        </div>
+                        <div className="text-[10px] text-[#80848e] font-mono truncate mt-0.5">
+                          {ta.uid}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busyId === ta.uid}
+                        onClick={() => void handleDemoteTeamAdmin(ta.uid, ta.username)}
+                        className="min-h-[36px] px-2.5 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        <ShieldOff className="size-3.5" />
+                        <span>Cabut</span>
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!taUidInput.trim()) return;
+                void handlePromoteTeamAdmin(taUidInput.trim(), taNameInput.trim() || 'Admin JST');
+              }}
+              className="bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-2.5"
+            >
+              <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider">
+                Angkat Manual via UID
+              </h4>
+              <input
+                type="text"
+                required
+                value={taUidInput}
+                onChange={(e) => setTaUidInput(e.target.value)}
+                placeholder="UID Firebase pengguna"
+                className={inputCls}
+              />
+              <input
+                type="text"
+                maxLength={32}
+                value={taNameInput}
+                onChange={(e) => setTaNameInput(e.target.value)}
+                placeholder="Nama tampilan (opsional)"
+                className={inputCls}
+              />
+              <button
+                type="submit"
+                disabled={busyId !== null}
+                className="w-full min-h-[40px] bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck className="size-4" />
+                <span>Angkat Admin JST</span>
+              </button>
+            </form>
+          </div>
+
+          <div className="lg:col-span-7 bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/[0.06] pb-3">
+              <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider">
+                Pilih Member / Moderator untuk Dijadikan Admin JST
+              </h4>
+              <div className="relative w-full sm:w-52">
+                <Search className="size-3.5 text-[#80848e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={taSearch}
+                  onChange={(e) => setTaSearch(e.target.value)}
+                  placeholder="Cari pengguna..."
+                  className="w-full min-h-[36px] pl-8 pr-3 py-1 bg-[#111214] border border-white/[0.08] focus:border-[#5865f2] rounded-lg text-xs text-[#f2f3f5] placeholder:text-[#80848e] outline-none"
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5 max-h-[480px] overflow-y-auto oc-scrollbar pr-1">
+              {members
+                .filter((m) => m.uid !== myProfile.uid && !m.isDaoSovereign)
+                .filter((m) => {
+                  const q = taSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    m.username.toLowerCase().includes(q) ||
+                    (m.displayName || '').toLowerCase().includes(q) ||
+                    m.uid.toLowerCase().includes(q)
+                  );
+                })
+                .map((m) => {
+                  const isTa = teamAdminUidSet.has(m.uid);
+                  return (
+                    <div
+                      key={m.uid}
+                      className="p-2.5 bg-[#111214] border border-white/[0.05] rounded-xl flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <LuxuryAvatarFrame
+                          avatarUrl={m.avatarUrl}
+                          username={m.username}
+                          frameId={m.equippedFrame}
+                          size="xs"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[#f2f3f5] truncate">
+                            {m.displayName || m.username}
+                          </div>
+                          <div className="text-[11px] text-[#80848e] truncate">@{m.username}</div>
+                        </div>
+                      </div>
+                      {isTa ? (
+                        <button
+                          type="button"
+                          disabled={busyId === m.uid}
+                          onClick={() => void handleDemoteTeamAdmin(m.uid, m.displayName || m.username)}
+                          className="min-h-[36px] px-3 bg-[#da373c]/15 hover:bg-[#da373c]/25 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          Cabut Admin JST
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyId === m.uid}
+                          onClick={() => void handlePromoteTeamAdmin(m.uid, m.displayName || m.username)}
+                          className="min-h-[36px] px-3 bg-sky-600 hover:bg-sky-500 text-white font-semibold rounded-lg cursor-pointer shrink-0 disabled:opacity-50"
+                        >
+                          Jadikan Admin JST
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: MODERATOR ==================== */}
       {activeTab === 'moderators' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           <div className="lg:col-span-5 space-y-4">
@@ -806,7 +1079,7 @@ export default function AdminBanPanel({
             </div>
             <div className="space-y-1.5 max-h-[480px] overflow-y-auto oc-scrollbar pr-1">
               {members
-                .filter((m) => m.uid !== myProfile.uid && !m.isDaoSovereign)
+                .filter((m) => m.uid !== myProfile.uid && !m.isDaoSovereign && !teamAdminUidSet.has(m.uid))
                 .filter((m) => {
                   const q = modSearch.trim().toLowerCase();
                   if (!q) return true;
@@ -955,7 +1228,9 @@ export default function AdminBanPanel({
 
             {/* Animation Style */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-[#b5bac1]">Gaya Animasi</label>
+              <label className="block text-xs font-semibold text-[#b5bac1]">
+                Gaya Animasi ({BADGE_STYLE_OPTIONS.length})
+              </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {BADGE_STYLE_OPTIONS.map((opt) => (
                   <button
@@ -975,10 +1250,56 @@ export default function AdminBanPanel({
               </div>
             </div>
 
+            {/* Badge Shape & Glow Intensity */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#b5bac1]">
+                  Bentuk Bingkai Lencana ({BADGE_SHAPE_OPTIONS.length})
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {BADGE_SHAPE_OPTIONS.map((sh) => (
+                    <button
+                      key={sh.key}
+                      type="button"
+                      onClick={() => setBadgeShape(sh.key)}
+                      className={`min-h-[34px] px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        badgeShape === sh.key
+                          ? 'bg-[#5865f2] border-[#5865f2] text-white'
+                          : 'bg-[#111214] border-white/[0.07] text-[#b5bac1] hover:text-white'
+                      }`}
+                    >
+                      {sh.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-[#b5bac1]">Intensitas Cahaya (Glow)</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {BADGE_GLOW_OPTIONS.map((gl) => (
+                    <button
+                      key={gl.key}
+                      type="button"
+                      onClick={() => setBadgeGlowLevel(gl.key)}
+                      className={`min-h-[34px] px-2 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                        badgeGlowLevel === gl.key
+                          ? 'bg-[#5865f2] border-[#5865f2] text-white'
+                          : 'bg-[#111214] border-white/[0.07] text-[#b5bac1] hover:text-white'
+                      }`}
+                    >
+                      {gl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
             {/* Icon Grid */}
             <div className="space-y-1.5">
-              <label className="block text-xs font-semibold text-[#b5bac1]">Ikon Vektor (16)</label>
-              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+              <label className="block text-xs font-semibold text-[#b5bac1]">
+                Ikon Vektor ({BADGE_ICON_OPTIONS.length})
+              </label>
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
                 {BADGE_ICON_OPTIONS.map((opt) => (
                   <button
                     key={opt.key}
@@ -1064,80 +1385,80 @@ export default function AdminBanPanel({
             </button>
           </form>
 
-          {/* Saved Badges Catalog */}
+          {/* Saved Badges Catalog + Built-in VIP Badge */}
           <div className="lg:col-span-5 bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-3">
             <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider border-b border-white/[0.06] pb-2">
-              Koleksi Lencana Anda ({allBadges.length})
+              Koleksi Lencana &amp; VIP ({assignableBadges.length})
             </h4>
 
-            {allBadges.length === 0 ? (
-              <p className="text-xs text-[#80848e] py-6 text-center leading-relaxed">
-                Belum ada lencana kustom. Buat lencana pertama Anda di panel samping lalu berikan ke member mana pun.
-              </p>
-            ) : (
-              <div className="space-y-3 max-h-[600px] overflow-y-auto oc-scrollbar pr-1">
-                {allBadges.map((b) => {
-                  const holderCount = Object.values(userBadgesMap).filter((ids) =>
-                    ids.includes(b.id)
-                  ).length;
+            <div className="space-y-3 max-h-[600px] overflow-y-auto oc-scrollbar pr-1">
+              {assignableBadges.map((b) => {
+                const isBuiltInVip = b.id === SYSTEM_VIP_BADGE.id;
+                const holderCount = Object.values(userBadgesMap).filter((ids) =>
+                  ids.includes(b.id)
+                ).length;
 
-                  return (
-                    <div
-                      key={b.id}
-                      className="p-3 bg-[#111214] border border-white/[0.06] rounded-xl space-y-2.5"
-                    >
-                      <AchievementBadgeSvg badge={b} variant="plaque" />
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-[#949ba4] tabular-nums">
-                          Dimiliki {holderCount} pengguna
-                        </span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAssigningBadge(b);
-                              setAssignSearch('');
-                            }}
-                            className="min-h-[32px] px-2.5 bg-[#5865f2] hover:bg-[#4752c4] text-white font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
-                          >
-                            <Users className="size-3" />
-                            <span>Berikan / Tarik</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => loadBadgeForEdit(b)}
-                            title="Edit lencana"
-                            className="min-h-[32px] min-w-[32px] bg-[#2b2d31] hover:bg-[#35373c] text-[#dbdee1] rounded-lg flex items-center justify-center cursor-pointer"
-                          >
-                            <Edit3 className="size-3.5" />
-                          </button>
-                          {confirmDeleteBadgeId === b.id ? (
+                return (
+                  <div
+                    key={b.id}
+                    className="p-3 bg-[#111214] border border-white/[0.06] rounded-xl space-y-2.5"
+                  >
+                    <AchievementBadgeSvg badge={b} variant="plaque" />
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="text-[#949ba4] tabular-nums">
+                        {isBuiltInVip ? 'Lencana Resmi VIP · ' : ''}
+                        Dimiliki {holderCount} pengguna
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssigningBadge(b);
+                            setAssignSearch('');
+                          }}
+                          className="min-h-[32px] px-2.5 bg-[#5865f2] hover:bg-[#4752c4] text-white font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                        >
+                          <Users className="size-3" />
+                          <span>Berikan / Tarik</span>
+                        </button>
+                        {!isBuiltInVip && (
+                          <>
                             <button
                               type="button"
-                              disabled={busyId === b.id}
-                              onClick={() => void handleDeleteBadge(b.id, b.name)}
-                              onBlur={() => setConfirmDeleteBadgeId(null)}
-                              className="min-h-[32px] px-2 bg-[#da373c] text-white font-bold rounded-lg cursor-pointer"
+                              onClick={() => loadBadgeForEdit(b)}
+                              title="Edit lencana"
+                              className="min-h-[32px] min-w-[32px] bg-[#2b2d31] hover:bg-[#35373c] text-[#dbdee1] rounded-lg flex items-center justify-center cursor-pointer"
                             >
-                              Hapus?
+                              <Edit3 className="size-3.5" />
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteBadge(b.id, b.name)}
-                              title="Hapus lencana"
-                              className="min-h-[32px] min-w-[32px] bg-[#da373c]/15 hover:bg-[#da373c]/30 text-[#ff8b8e] rounded-lg flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </button>
-                          )}
-                        </div>
+                            {confirmDeleteBadgeId === b.id ? (
+                              <button
+                                type="button"
+                                disabled={busyId === b.id}
+                                onClick={() => void handleDeleteBadge(b.id, b.name)}
+                                onBlur={() => setConfirmDeleteBadgeId(null)}
+                                className="min-h-[32px] px-2 bg-[#da373c] text-white font-bold rounded-lg cursor-pointer"
+                              >
+                                Hapus?
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteBadge(b.id, b.name)}
+                                title="Hapus lencana"
+                                className="min-h-[32px] min-w-[32px] bg-[#da373c]/15 hover:bg-[#da373c]/30 text-[#ff8b8e] rounded-lg flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="size-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1262,20 +1583,20 @@ export default function AdminBanPanel({
         </div>
       )}
 
-      {/* Modal: Edit Role & EXP (NO promoting anyone else to DAO Sovereign!) */}
+      {/* Modal: Edit Role, Raise/Lower Realm & Gift Frame */}
       {editingMember && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           onClick={() => setEditingMember(null)}
         >
           <div
-            className="bg-[#1e1f22] border border-white/[0.1] rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl"
+            className="bg-[#1e1f22] border border-white/[0.1] rounded-2xl w-full max-w-lg p-5 space-y-4 shadow-2xl my-auto max-h-[92vh] overflow-y-auto oc-scrollbar"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/[0.07] pb-3">
               <div>
                 <h3 className="text-sm font-bold text-[#f2f3f5]">
-                  Atur Role &amp; Level: {editingMember.displayName || editingMember.username}
+                  Atur Ranah Level &amp; Gift Bingkai: {editingMember.displayName || editingMember.username}
                 </h3>
                 <p className="text-[11px] text-[#80848e] font-mono">{editingMember.uid}</p>
               </div>
@@ -1356,10 +1677,13 @@ export default function AdminBanPanel({
                 </div>
               </div>
 
-              <div className="space-y-2 border-t border-white/[0.06] pt-3">
-                <label className="block font-bold text-[#dbdee1]">Kultivasi EXP &amp; Level</label>
-                <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-2.5 border-t border-white/[0.06] pt-3">
+                <label className="block font-bold text-[#dbdee1]">
+                  Naik / Turunkan Level &amp; Ranah Kultivasi
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
                   {[
+                    { label: 'Lv. 1 (Reset)', val: 0 },
                     { label: 'Lv. 10', val: EXP_LV10 },
                     { label: 'Lv. 50', val: EXP_LV50 },
                     { label: 'Lv. 100', val: EXP_LV100 }
@@ -1368,14 +1692,40 @@ export default function AdminBanPanel({
                       key={preset.label}
                       type="button"
                       onClick={() => setEditExp(preset.val)}
-                      className="min-h-[36px] p-2 bg-[#111214] border border-white/[0.08] hover:border-[#5865f2] rounded-lg font-semibold text-[#dbdee1] cursor-pointer"
+                      className="min-h-[34px] px-1.5 py-1 bg-[#111214] border border-white/[0.08] hover:border-[#5865f2] rounded-lg font-semibold text-[#dbdee1] text-[11px] cursor-pointer"
                     >
                       {preset.label}
                     </button>
                   ))}
                 </div>
+
+                {/* Quick Realm Selector */}
+                <div className="space-y-1">
+                  <div className="text-[11px] text-[#949ba4]">Pilih Ranah Langsung (1 Klik):</div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto oc-scrollbar p-1 bg-[#111214] border border-white/[0.06] rounded-xl">
+                    {REALM_MILESTONES.map((rm) => {
+                      const currentPreview = calculateCultivationProgress(editExp, editingMember.isDaoSovereign);
+                      const isCurrent = currentPreview.realmName === rm.realmName;
+                      return (
+                        <button
+                          key={rm.realmName}
+                          type="button"
+                          onClick={() => setEditExp(rm.expForMinLevel)}
+                          className={`px-2 py-1 rounded-md text-[10px] font-semibold border cursor-pointer transition-colors ${
+                            isCurrent
+                              ? 'bg-[#5865f2] border-[#5865f2] text-white'
+                              : 'bg-[#1e1f22] border-white/[0.07] text-[#b5bac1] hover:text-white'
+                          }`}
+                        >
+                          {rm.realmName} (Lv.{rm.minLevel})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="text-[11px] text-[#949ba4]">
-                  Hasil:{' '}
+                  Hasil Terapkan:{' '}
                   <strong className="text-white">
                     {(() => {
                       const prev = calculateCultivationProgress(editExp, editingMember.isDaoSovereign);
@@ -1402,17 +1752,58 @@ export default function AdminBanPanel({
                   onClick={() => setEditingMember(null)}
                   className="min-h-[38px] px-4 bg-[#2b2d31] hover:bg-[#35373c] text-[#dbdee1] font-semibold rounded-lg cursor-pointer"
                 >
-                  Batal
+                  Tutup
                 </button>
                 <button
                   type="submit"
                   disabled={roleBusy}
                   className="min-h-[38px] px-5 bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-50 text-white font-bold rounded-lg cursor-pointer"
                 >
-                  {roleBusy ? 'Menyimpan...' : 'Simpan'}
+                  {roleBusy ? 'Menyimpan...' : 'Simpan Role & Level'}
                 </button>
               </div>
             </form>
+
+            {/* Gift Bingkai ke Pengguna Ini */}
+            <div className="border-t border-amber-500/25 pt-3.5 space-y-2.5 text-xs">
+              <div className="flex items-center gap-1.5 font-bold text-[#f0b232]">
+                <Gift className="size-4" />
+                <span>Gift Bingkai Profil (Khusus Owner)</span>
+              </div>
+              <select
+                value={giftFrameId}
+                onChange={(e) => setGiftFrameId(e.target.value as PaidFrameId)}
+                className={inputCls}
+              >
+                {PAID_FRAME_IDS.map((fid) => {
+                  const item = getFrameCatalogItem(fid);
+                  const isVip = isVipChibiFrameId(fid);
+                  return (
+                    <option key={fid} value={fid}>
+                      {isVip ? `[VIP Chibi ${VIP_TRIAL_DAYS} Hari]` : '[Permanen]'} {item.name}
+                    </option>
+                  );
+                })}
+              </select>
+              <label className="flex items-center gap-2 text-[11px] text-[#b5bac1] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={giftEquipNow}
+                  onChange={(e) => setGiftEquipNow(e.target.checked)}
+                  className="rounded border-white/20 bg-[#111214]"
+                />
+                <span>Langsung pasangkan bingkai ke profil penerima</span>
+              </label>
+              <button
+                type="button"
+                disabled={giftBusy}
+                onClick={() => void handleGiftFrame()}
+                className="w-full min-h-[38px] px-4 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="size-4" />
+                <span>{giftBusy ? 'Mengirim Hadiah...' : 'Gift Bingkai Sekarang'}</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

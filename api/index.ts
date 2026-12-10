@@ -129,6 +129,11 @@ import type {
   PgpKeyRecord,
   TelegramForensicsResult
 } from "../src/types";
+import {
+  type MusicLyricsPayload,
+  type MusicTrackItem,
+  parseLrcLyrics
+} from "../src/shared/musicRoom";
 
 let serverCityV4Reader: MmdbReader | null | undefined;
 let serverCityV6Reader: MmdbReader | null | undefined;
@@ -4757,6 +4762,402 @@ function extractPublicClientIpFromRequest(req: express.Request): { ip: string; s
   }
   return { ip: "", source: "private" };
 }
+
+const musicSearchCache = new Map<string, { expiresAt: number; data: MusicTrackItem[] }>();
+const musicLyricsCache = new Map<string, { expiresAt: number; data: MusicLyricsPayload }>();
+
+function sanitizeMusicQuery(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.trim().replace(/\s+/g, " ").slice(0, 120);
+}
+
+function stripTrackDecorators(title: string): string {
+  return title
+    .replace(/\([^)]*(official|lyric|video|audio|live|feat\.|ft\.|remix|version)[^)]*\)/gi, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\s+-\s+(single|ep|live|remastered).*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseYouTubeDurationText(str: string): number {
+  const parts = String(str || "")
+    .trim()
+    .split(/[:.]/)
+    .map((p) => Number(p))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function cleanYouTubeMusicMeta(rawTitle: string, channelName: string): { title: string; artist: string } {
+  const cleanChannel = channelName
+    .replace(/\s*-\s*Topic$/i, "")
+    .replace(/\s*Official$/i, "")
+    .trim();
+  const stripped = rawTitle
+    .replace(/\s*[\(\[]([^)\]]*(official|lyric|lirik|audio|music|video|mv|hd|4k|visualizer|full|track|live|cover|explicit|remaster)[^)\]]*)[\)\]]/gi, "")
+    .replace(/\s*\|\s*.*$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const dashIdx = stripped.indexOf(" - ");
+  if (dashIdx > 0 && dashIdx < 55) {
+    const left = stripped.slice(0, dashIdx).trim();
+    const right = stripped.slice(dashIdx + 3).trim();
+    const chanLower = cleanChannel.toLowerCase();
+    const leftLower = left.toLowerCase();
+    const rightLower = right.toLowerCase();
+    // If channel name matches right side (e.g. "Satu Bulan - Bernadya" on Bernadya channel), treat right as artist
+    if (
+      chanLower.length >= 3 &&
+      (rightLower === chanLower || rightLower.includes(chanLower) || chanLower.includes(rightLower)) &&
+      !(leftLower === chanLower || leftLower.includes(chanLower))
+    ) {
+      return {
+        artist: right.slice(0, 110) || cleanChannel || "Artis",
+        title: left.slice(0, 150) || stripped.slice(0, 150)
+      };
+    }
+    return {
+      artist: left.slice(0, 110) || cleanChannel || "Artis",
+      title: right.slice(0, 150) || stripped.slice(0, 150)
+    };
+  }
+  return {
+    artist: cleanChannel.slice(0, 110) || "Musik",
+    title: (stripped || rawTitle).slice(0, 150)
+  };
+}
+
+async function isYouTubeEmbeddable(videoId: string): Promise<boolean> {
+  try {
+    const resp = await axios.get("https://www.youtube.com/oembed", {
+      params: { format: "json", url: `https://www.youtube.com/watch?v=${videoId}` },
+      timeout: 3500,
+      validateStatus: () => true
+    });
+    return resp.status === 200;
+  } catch {
+    return true;
+  }
+}
+
+async function queryYouTubeFullMusic(query: string, limit = 14): Promise<MusicTrackItem[]> {
+  try {
+    const resp = await axios.get("https://www.youtube.com/results", {
+      params: { search_query: query },
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": "en-US,en;q=0.9"
+      },
+      timeout: 7500,
+      validateStatus: () => true
+    });
+    if (resp.status !== 200 || typeof resp.data !== "string") return [];
+    const match = resp.data.match(/var ytInitialData = (\{.*?\});<\/script>/);
+    if (!match) return [];
+    const initialData = JSON.parse(match[1]);
+    const sections =
+      initialData?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+
+    const candidates: Array<MusicTrackItem & { score: number; videoId: string }> = [];
+    const seenIds = new Set<string>();
+
+    for (const sec of sections) {
+      const items = sec?.itemSectionRenderer?.contents || [];
+      for (const item of items) {
+        const vr = item?.videoRenderer;
+        const videoId = String(vr?.videoId || "").trim();
+        if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId) || seenIds.has(videoId)) continue;
+        const durationSec = parseYouTubeDurationText(String(vr?.lengthText?.simpleText || ""));
+        // Skip shorts (<65s) and giant 2-hour compilations (>20m) so every entry is a real full song
+        if (durationSec < 65 || durationSec > 1200) continue;
+
+        const rawTitle = Array.isArray(vr?.title?.runs)
+          ? vr.title.runs.map((r: any) => String(r?.text || "")).join("")
+          : String(vr?.title?.simpleText || "");
+        if (!rawTitle.trim()) continue;
+        const channelName = String(vr?.ownerText?.runs?.[0]?.text || "Music");
+        const { title, artist } = cleanYouTubeMusicMeta(rawTitle, channelName);
+
+        seenIds.add(videoId);
+        const lower = `${rawTitle} ${channelName}`.toLowerCase();
+        const qLower = query.toLowerCase();
+        const qTokens = qLower.split(/\s+/).filter((w) => w.length >= 2);
+        const isTopic = /\s*-\s*topic$/i.test(channelName);
+        let score = 0;
+        let tokenHits = 0;
+        for (const tok of qTokens) {
+          if (lower.includes(tok)) {
+            score += 5;
+            tokenHits += 1;
+          }
+        }
+        // Studio masters (- Topic & Official Audio) align 1:1 with LRCLIB LRC timestamps when relevant to query
+        if (isTopic && tokenHits >= Math.max(1, qTokens.length - 1)) score += 6;
+        else if (isTopic) score += 2;
+        if (lower.includes("official audio")) score += 5;
+        if (lower.includes("audio")) score += 2;
+        if (lower.includes("official")) score += 2;
+        if (lower.includes("lyric") || lower.includes("lirik")) score += 2;
+        for (const bad of ["cover", "remix", "bootleg", "nightcore", "reverb", "koplo", "karaoke", "sped up", "slowed", "mashup", "instrumental", "tiktok", "live", "playlist", "full album", "mix"]) {
+          if (lower.includes(bad) && !qLower.includes(bad)) score -= 6;
+        }
+
+        candidates.push({
+          id: `yt_${videoId}`,
+          videoId,
+          score,
+          source: "youtube",
+          title,
+          artist,
+          album: channelName.replace(/\s*-\s*Topic$/i, " · Audio").slice(0, 110),
+          durationSec,
+          artworkUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          audioUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          isFullTrack: true
+        });
+      }
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const pool = candidates.slice(0, Math.min(candidates.length, limit + 4));
+    const embedFlags = await Promise.all(pool.map((c) => isYouTubeEmbeddable(c.videoId)));
+    const verified: MusicTrackItem[] = [];
+    for (let i = 0; i < pool.length && verified.length < limit; i += 1) {
+      if (!embedFlags[i]) continue;
+      const { score: _s, videoId: _v, ...track } = pool[i];
+      verified.push(track);
+    }
+    return verified;
+  } catch {
+    return [];
+  }
+}
+
+async function queryAudiusMusic(query: string, limit = 6): Promise<MusicTrackItem[]> {
+  try {
+    const resp = await axios.get("https://api.audius.co/v1/tracks/search", {
+      params: { query, app_name: "JSTApp", limit },
+      timeout: 7000,
+      validateStatus: () => true
+    });
+    if (resp.status !== 200 || !Array.isArray(resp.data?.data)) return [];
+    const tracks: MusicTrackItem[] = [];
+    for (const r of resp.data.data) {
+      const trackId = String(r?.id || "").trim();
+      if (!trackId || r?.is_streamable === false) continue;
+      const dur = Math.round(Number(r.duration || 180));
+      if (dur < 60) continue;
+      const artworkCandidate = r?.artwork?.["480x480"] || r?.artwork?.["150x150"] || "";
+      const artworkUrl = sanitizeExternalMediaUrl(String(artworkCandidate || "")) || "";
+      tracks.push({
+        id: `audius_${trackId}`,
+        source: "audius",
+        title: String(r.title || "Tanpa Judul").slice(0, 150),
+        artist: String(r.user?.name || r.user?.handle || "Audius Artist").slice(0, 110),
+        album: String(r.genre || r.mood || "Audius Full Stream").slice(0, 110),
+        durationSec: Math.max(60, Math.min(3600, dur)),
+        artworkUrl,
+        audioUrl: `https://api.audius.co/v1/tracks/${encodeURIComponent(trackId)}/stream?app_name=JSTApp`,
+        isFullTrack: true
+      });
+    }
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+app.get("/api/music/search", async (req, res) => {
+  const rawQuery = sanitizeMusicQuery(req.query?.q);
+  const queryText = rawQuery || "Bernadya Tulus Mahalini Hindia Indonesia";
+  const cacheKey = `full_v4_${queryText.toLowerCase()}`;
+  const cached = musicSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json({ tracks: cached.data });
+  }
+
+  try {
+    const searchCalls = rawQuery
+      ? [
+          queryYouTubeFullMusic(queryText, 14),
+          queryAudiusMusic(queryText, 4)
+        ]
+      : [
+          queryYouTubeFullMusic("Bernadya Satu Bulan", 5),
+          queryYouTubeFullMusic("Tulus Mahalini Hindia Indonesia Pop", 7),
+          queryAudiusMusic("Indonesian Pop Indie", 3)
+        ];
+
+    const settled = await Promise.allSettled(searchCalls);
+    const combined: MusicTrackItem[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const item of settled) {
+      if (item.status !== "fulfilled") continue;
+      for (const track of item.value) {
+        if (!track.isFullTrack || track.durationSec < 60) continue;
+        const dedupeKey = `${track.id}::${track.title.toLowerCase()}`;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+        combined.push(track);
+      }
+    }
+
+    musicSearchCache.set(cacheKey, {
+      expiresAt: Date.now() + 5 * 60 * 1000,
+      data: combined
+    });
+
+    res.json({ tracks: combined });
+  } catch (err: any) {
+    res.status(502).json({ error: err?.message || "MUSIC_SEARCH_FAILED", tracks: [] });
+  }
+});
+
+function pickBestLrclibCandidate(
+  entries: any[],
+  titleHint: string,
+  artistHint: string,
+  durationSec: number
+): any | null {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  const tLow = titleHint.toLowerCase();
+  const aLow = artistHint.toLowerCase();
+  let best: any = null;
+  let bestScore = -Infinity;
+
+  for (const entry of entries) {
+    const hasSynced = typeof entry?.syncedLyrics === "string" && entry.syncedLyrics.trim().length > 0;
+    const hasPlain = typeof entry?.plainLyrics === "string" && entry.plainLyrics.trim().length > 0;
+    if (!hasSynced && !hasPlain) continue;
+
+    let score = hasSynced ? 1000 : 100;
+    const eTitle = String(entry?.trackName || "").toLowerCase();
+    const eArtist = String(entry?.artistName || "").toLowerCase();
+    if (eTitle && tLow && (eTitle === tLow || eTitle.includes(tLow) || tLow.includes(eTitle))) score += 40;
+    if (eArtist && aLow && (eArtist === aLow || eArtist.includes(aLow) || aLow.includes(eArtist))) score += 40;
+
+    const eDur = Number(entry?.duration || 0);
+    if (durationSec >= 30 && eDur >= 30) {
+      const diff = Math.abs(eDur - durationSec);
+      score -= diff * 6;
+      if (diff <= 2) score += 80;
+      else if (diff <= 5) score += 35;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = entry;
+    }
+  }
+  return best;
+}
+
+app.get("/api/music/lyrics", async (req, res) => {
+  const titleRaw = sanitizeMusicQuery(req.query?.title);
+  const artistRaw = sanitizeMusicQuery(req.query?.artist);
+  const durationRaw = Number(req.query?.duration || 0);
+
+  if (!titleRaw) {
+    return res.status(400).json({ error: "Judul lagu diperlukan." });
+  }
+
+  const cleanTitle = stripTrackDecorators(titleRaw) || titleRaw;
+  const cleanArtist = stripTrackDecorators(artistRaw) || artistRaw;
+  const durBucket = durationRaw >= 30 ? Math.round(durationRaw / 3) * 3 : 0;
+  const cacheKey = `lyr_v3_${cleanTitle.toLowerCase()}::${cleanArtist.toLowerCase()}::${durBucket}`;
+  const cached = musicLyricsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return res.json(cached.data);
+  }
+
+  try {
+    let bestHit: any = null;
+
+    const tryGet = async (t: string, a: string) => {
+      if (!t || !a) return null;
+      const resp = await axios.get("https://lrclib.net/api/get", {
+        params: {
+          track_name: t,
+          artist_name: a,
+          ...(durationRaw >= 30 && durationRaw <= 3600 ? { duration: Math.round(durationRaw) } : {})
+        },
+        timeout: 5500,
+        validateStatus: () => true
+      });
+      if (resp.status === 200 && resp.data?.syncedLyrics) {
+        return resp.data;
+      }
+      return null;
+    };
+
+    if (cleanArtist) {
+      bestHit = await tryGet(cleanTitle, cleanArtist);
+      // Fallback if YouTube title had "Song - Artist" swapped
+      if (!bestHit) {
+        bestHit = await tryGet(cleanArtist, cleanTitle);
+      }
+    }
+
+    if (!bestHit || !bestHit.syncedLyrics) {
+      const searchQ = cleanArtist ? `${cleanTitle} ${cleanArtist}` : cleanTitle;
+      const searchResp = await axios.get("https://lrclib.net/api/search", {
+        params: { q: searchQ },
+        timeout: 6500,
+        validateStatus: () => true
+      });
+      if (searchResp.status === 200 && Array.isArray(searchResp.data) && searchResp.data.length > 0) {
+        const picked = pickBestLrclibCandidate(searchResp.data, cleanTitle, cleanArtist, durationRaw);
+        if (picked && (!bestHit || picked.syncedLyrics)) {
+          bestHit = picked;
+        }
+      }
+    }
+
+    // Secondary fallback: if channel/uploader name poisoned artist search, query by track title only and match by duration
+    if ((!bestHit || !bestHit.syncedLyrics) && cleanArtist) {
+      const titleOnlyResp = await axios.get("https://lrclib.net/api/search", {
+        params: { q: cleanTitle },
+        timeout: 6000,
+        validateStatus: () => true
+      });
+      if (titleOnlyResp.status === 200 && Array.isArray(titleOnlyResp.data) && titleOnlyResp.data.length > 0) {
+        const picked = pickBestLrclibCandidate(titleOnlyResp.data, cleanTitle, "", durationRaw);
+        if (picked && (!bestHit || picked.syncedLyrics)) {
+          bestHit = picked;
+        }
+      }
+    }
+
+    const syncedLyrics = typeof bestHit?.syncedLyrics === "string" ? bestHit.syncedLyrics.slice(0, 15500) : "";
+    const plainLyrics = typeof bestHit?.plainLyrics === "string" ? bestHit.plainLyrics.slice(0, 15500) : "";
+    const payload: MusicLyricsPayload = {
+      title: String(bestHit?.trackName || cleanTitle),
+      artist: String(bestHit?.artistName || cleanArtist),
+      syncedLyrics,
+      plainLyrics,
+      parsedLines: parseLrcLyrics(syncedLyrics)
+    };
+
+    musicLyricsCache.set(cacheKey, {
+      expiresAt: Date.now() + 30 * 60 * 1000,
+      data: payload
+    });
+
+    res.json(payload);
+  } catch {
+    res.json({
+      title: cleanTitle,
+      artist: cleanArtist,
+      syncedLyrics: "",
+      plainLyrics: "",
+      parsedLines: []
+    } satisfies MusicLyricsPayload);
+  }
+});
 
 app.get("/api/security/my-ip", (req, res) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");

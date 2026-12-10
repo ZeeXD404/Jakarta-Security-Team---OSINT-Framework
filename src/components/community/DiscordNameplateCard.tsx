@@ -5,6 +5,7 @@ import {
   AchievementBadgeRecord,
   SYSTEM_MODERATOR_BADGE,
   SYSTEM_OWNER_BADGE,
+  SYSTEM_TEAM_ADMIN_BADGE,
   resolveOwnCordProfileTheme
 } from '../../shared/achievementBadges';
 import { PublicProfile, sanitizeSafeMediaUrl } from '../../services/communityService';
@@ -53,6 +54,7 @@ function formatMemberSince(ms: number): string {
 
 interface DiscordNameplateCardProps {
   profile: PublicProfile;
+  isTeamAdmin?: boolean;
   isModerator?: boolean;
   isMuted?: boolean;
   awardedBadges?: AchievementBadgeRecord[];
@@ -78,6 +80,7 @@ interface DiscordNameplateCardProps {
  */
 export default function DiscordNameplateCard({
   profile,
+  isTeamAdmin = false,
   isModerator = false,
   isMuted = false,
   awardedBadges = [],
@@ -122,6 +125,8 @@ export default function DiscordNameplateCard({
   const allDisplayBadges: AchievementBadgeRecord[] = [];
   if (profile.isDaoSovereign) {
     allDisplayBadges.push(SYSTEM_OWNER_BADGE);
+  } else if (isTeamAdmin) {
+    allDisplayBadges.push(SYSTEM_TEAM_ADMIN_BADGE);
   } else if (isModerator) {
     allDisplayBadges.push(SYSTEM_MODERATOR_BADGE);
   }
@@ -165,7 +170,13 @@ export default function DiscordNameplateCard({
         </div>
 
         <div className="pb-1.5 flex items-center gap-2 text-[11px] font-semibold">
-          {isModerator && !profile.isDaoSovereign && (
+          {isTeamAdmin && !profile.isDaoSovereign && (
+            <span className="inline-flex items-center gap-1 text-sky-400">
+              <Shield className="size-3.5" />
+              Admin JST
+            </span>
+          )}
+          {isModerator && !isTeamAdmin && !profile.isDaoSovereign && (
             <span className="inline-flex items-center gap-1 text-[#23a55a]">
               <Shield className="size-3.5" />
               Moderator

@@ -51,9 +51,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "unlockedFrames": { "type": "array" },
+        "frameExpirations": { "type": "object" },
         "equippedNameplate": { "type": "string", "minLength": 0, "maxLength": 64 },
         "activityType": { "type": "string", "enum": ["none", "listen", "game"] },
         "activityTitle": { "type": "string", "minLength": 0, "maxLength": 64 },
@@ -97,7 +98,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "senderLevel": { "type": "integer" },
         "senderRealm": { "type": "string", "minLength": 1, "maxLength": 48 },
@@ -184,7 +185,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "senderLevel": { "type": "integer" },
         "senderRealm": { "type": "string", "minLength": 1, "maxLength": 48 },
@@ -227,7 +228,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "level": { "type": "integer" },
         "isDaoSovereign": { "type": "boolean" },
@@ -274,7 +275,7 @@
           "type": "string",
           "minLength": 4,
           "maxLength": 64,
-          "pattern": "^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+|vip_bundle_30d)$"
         },
         "frameName": { "type": "string", "minLength": 1, "maxLength": 64 },
         "amountIdr": { "type": "integer" },
@@ -314,7 +315,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "sellerLevel": { "type": "integer" },
         "sellerIsDao": { "type": "boolean" },
@@ -353,9 +354,21 @@
         "updatedAt"
       ]
     },
+    "TeamAdmin": {
+      "title": "TeamAdmin",
+      "description": "Appointed Administrator JakartaSecTeam registry managed strictly by Owner Admin (scoped to mute member/mod, manage moderators, reject marketplace, post channel, delete public groups).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "grantedByUid", "grantedAt"]
+    },
     "Moderator": {
       "title": "Moderator",
-      "description": "PII-free registry of moderators appointed exclusively by lolzedever@gmail.com (grants automatic Moderator badge, timed mute, and marketplace reject powers).",
+      "description": "PII-free registry of moderators appointed by Owner Admin or Administrator JakartaSecTeam.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -383,14 +396,16 @@
     },
     "AchievementBadge": {
       "title": "AchievementBadge",
-      "description": "Admin-created animated SVG profile achievement badge inspired by github-profile-badge.",
+      "description": "Admin-created animated SVG profile achievement badge.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 28 },
         "subtitle": { "type": "string", "minLength": 0, "maxLength": 64 },
-        "style": { "type": "string", "enum": ["glitch", "neon", "explosion", "holo", "terminal", "royal"] },
+        "style": { "type": "string", "enum": ["glitch", "neon", "explosion", "holo", "terminal", "royal", "prism", "matrix", "aurora", "cybergrid", "flame"] },
         "icon": { "type": "string" },
+        "shape": { "type": "string", "enum": ["rounded", "shield", "cyber", "ribbon", "hex"] },
+        "glowLevel": { "type": "string", "enum": ["soft", "medium", "intense"] },
         "primaryColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
         "secondaryColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
         "bgColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
@@ -517,7 +532,7 @@
     },
     "ChannelPost": {
       "title": "ChannelPost",
-      "description": "Official announcement/information post published exclusively by Owner/Admin for read-only viewing by members.",
+      "description": "Official announcement/information post published by Owner Admin or Administrator JakartaSecTeam for read-only viewing by members.",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -534,6 +549,7 @@
         "authorFrame": { "type": "string" },
         "authorLevel": { "type": "integer" },
         "authorIsDao": { "type": "boolean" },
+        "authorRole": { "type": "string", "enum": ["owner", "team_admin"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -552,6 +568,64 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "MusicRoomState": {
+      "title": "MusicRoomState",
+      "description": "Live synchronized Ruang Musik playback & lyrics state controlled by Owner Admin, Team Admin, or Moderator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["state"] },
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "album": { "type": "string" },
+        "artworkUrl": { "type": "string" },
+        "audioUrl": { "type": "string" },
+        "source": { "type": "string" },
+        "durationSec": { "type": "number" },
+        "isPlaying": { "type": "boolean" },
+        "positionSec": { "type": "number" },
+        "syncedLyrics": { "type": "string" },
+        "plainLyrics": { "type": "string" },
+        "djUid": { "type": "string" },
+        "djName": { "type": "string" },
+        "djRole": { "type": "string", "enum": ["owner", "team_admin", "moderator"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "artworkUrl",
+        "audioUrl",
+        "source",
+        "durationSec",
+        "isPlaying",
+        "positionSec",
+        "syncedLyrics",
+        "plainLyrics",
+        "djUid",
+        "djName",
+        "djRole",
+        "updatedAt"
+      ]
+    },
+    "MusicRoomListener": {
+      "title": "MusicRoomListener",
+      "description": "Active member listening inside Ruang Musik.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "equippedFrame": { "type": "string" },
+        "roleTag": { "type": "string", "enum": ["owner", "team_admin", "moderator", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "lastSeenAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "avatarUrl", "equippedFrame", "roleTag", "joinedAt", "lastSeenAt"]
     },
     "ActiveSession": {
       "title": "ActiveSession",
@@ -638,7 +712,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+)$"
+          "pattern": "^(none|dao_supreme|celestial_crimson|imperial_dragon|void_nebula|phoenix_inferno|immortal_jade|dc_[0-9]+_[a-z0-9_]+|vip_chibi_[a-z0-9_]+)$"
         },
         "level": { "type": "integer" },
         "realmName": { "type": "string", "minLength": 1, "maxLength": 48 },
@@ -676,9 +750,13 @@
       "schema": { "$ref": "#/entities/AdminSentinel" },
       "description": "Exclusive owner admin sentinel (lolzedever@gmail.com only)."
     },
+    "/team_admins/{userId}": {
+      "schema": { "$ref": "#/entities/TeamAdmin" },
+      "description": "Administrator JakartaSecTeam registry managed strictly by Owner Admin."
+    },
     "/moderators/{userId}": {
       "schema": { "$ref": "#/entities/Moderator" },
-      "description": "Appointed moderator registry (automatic Moderator badge, timed mute, marketplace rejection)."
+      "description": "Appointed moderator registry (automatic Moderator badge, timed mute, marketplace rejection, public group delete)."
     },
     "/muted_users/{userId}": {
       "schema": { "$ref": "#/entities/MutedUser" },
@@ -767,6 +845,14 @@
     "/media_threads/{mediaKey}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/MediaComment" },
       "description": "Viewer comments while watching Anime, Donghua, Movie, or Drakor with enforced 24-hour expiration."
+    },
+    "/music_room/{docId}": {
+      "schema": { "$ref": "#/entities/MusicRoomState" },
+      "description": "Synchronized live music room state document ('state')."
+    },
+    "/music_room/{roomId}/listeners/{listenerId}": {
+      "schema": { "$ref": "#/entities/MusicRoomListener" },
+      "description": "Active listeners currently inside Ruang Musik."
     }
   }
 }

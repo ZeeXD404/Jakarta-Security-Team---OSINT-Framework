@@ -1,5 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { AnimatedFrameId, getFrameCatalogItem } from '../../shared/cultivationSystem';
+import {
+  AnimatedFrameId,
+  VIP_CHIBI_FRAME_DEFS,
+  getFrameCatalogItem
+} from '../../shared/cultivationSystem';
 import { cn } from '../../lib/utils';
 
 type FrameSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
@@ -24,6 +28,8 @@ const SIZE_MAP: Record<FrameSize, { outer: number; avatar: number; text: string 
   xl: { outer: 136, avatar: 104, text: 'text-2xl' }
 };
 
+type VipChibiDef = (typeof VIP_CHIBI_FRAME_DEFS)[number];
+
 function sanitizeAvatarSrc(raw?: string): string {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -34,6 +40,83 @@ function sanitizeAvatarSrc(raw?: string): string {
     return trimmed;
   }
   return '';
+}
+
+const CHIBI_MARGIN_BY_SIZE: Record<FrameSize, string> = {
+  xs: 'mr-2',
+  sm: 'mr-3',
+  md: 'mr-4',
+  lg: 'mr-5',
+  xl: 'mr-6'
+};
+
+function VipChibiFrameOverlay({ meta }: { meta: VipChibiDef }) {
+  const [frameErr, setFrameErr] = useState(false);
+  const [chibiErr, setChibiErr] = useState(false);
+
+  useEffect(() => {
+    setFrameErr(false);
+    setChibiErr(false);
+  }, [meta.id]);
+
+  return (
+    <>
+      {/* DTACat Discord Profile-Effect Ambient Luminous Halo */}
+      <div
+        aria-hidden="true"
+        className={cn(
+          'absolute -inset-1.5 rounded-full pointer-events-none z-0',
+          meta.effect === 'pulse' ? 'jst-aura-breathe' : 'jst-aura-breathe'
+        )}
+        style={{
+          background: `radial-gradient(circle, ${meta.primaryHex}44 45%, ${meta.secondaryHex}22 68%, transparent 80%)`,
+          boxShadow: `0 0 18px ${meta.primaryHex}55`
+        }}
+      />
+
+      {/* DTACat / Discord Collectible Animated APNG Frame */}
+      {!frameErr ? (
+        <img
+          key={meta.frameAssetUrl}
+          src={meta.frameAssetUrl}
+          alt={meta.name}
+          referrerPolicy="no-referrer"
+          loading="eager"
+          decoding="async"
+          onError={() => setFrameErr(true)}
+          className="jst-dc-decoration-overlay"
+        />
+      ) : (
+        <div
+          aria-hidden="true"
+          className="absolute inset-[7%] rounded-full jst-spin-medium pointer-events-none z-10"
+          style={{
+            background: `conic-gradient(from 0deg, ${meta.primaryHex}, ${meta.secondaryHex}, #ffffff, ${meta.primaryHex})`,
+            WebkitMask:
+              'radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px))',
+            mask: 'radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3px))'
+          }}
+        />
+      )}
+
+      {/* Real Animated Anime Chibi Companion (codex-anime-pets / codex-chibi-girl-pets) */}
+      {!chibiErr && (
+        <img
+          key={meta.chibiAssetUrl}
+          src={meta.chibiAssetUrl}
+          alt={meta.characterName}
+          referrerPolicy="no-referrer"
+          loading="eager"
+          decoding="async"
+          onError={() => setChibiErr(true)}
+          className="jst-vip-chibi-sprite jst-chibi-companion"
+          style={{
+            filter: `drop-shadow(0 2px 5px rgba(0,0,0,0.85)) drop-shadow(0 0 6px ${meta.primaryHex}77)`
+          }}
+        />
+      )}
+    </>
+  );
 }
 
 export default function LuxuryAvatarFrame({
@@ -60,6 +143,10 @@ export default function LuxuryAvatarFrame({
   }, [frameId, catalogItem?.assetUrl]);
 
   const renderAnimatedOverlay = () => {
+    if (catalogItem?.chibiMeta) {
+      return <VipChibiFrameOverlay meta={catalogItem.chibiMeta} />;
+    }
+
     if (catalogItem?.assetUrl && !decoFailed) {
       return (
         <img
@@ -153,7 +240,7 @@ export default function LuxuryAvatarFrame({
 
   return (
     <div
-      className={cn('jst-dc-avatar-wrap', className)}
+      className={cn('jst-dc-avatar-wrap', catalogItem?.chibiMeta ? CHIBI_MARGIN_BY_SIZE[size] : '', className)}
       style={{ width: dims.outer, height: dims.outer }}
     >
       {/* Core Avatar Circle */}
@@ -186,7 +273,7 @@ export default function LuxuryAvatarFrame({
         )}
       </div>
 
-      {/* SillyTavern APNG Decoration / Frame Overlay */}
+      {/* SillyTavern APNG / VIP Chibi Anime Companion / Sovereign Frame Overlay */}
       {renderAnimatedOverlay()}
     </div>
   );

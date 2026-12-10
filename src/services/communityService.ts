@@ -20,7 +20,7 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import { db, handleFirestoreError, OperationType } from './firebaseClient';
+import { db, auth, handleFirestoreError, OperationType } from './firebaseClient';
 import {
   AnimatedFrameId,
   EXP_PER_ANIME_EPISODE,
@@ -32,20 +32,41 @@ import {
   PAID_FRAME_IDS,
   PaidFrameId,
   PROFILE_FRAMES_CATALOG,
+  VIP_BUNDLE_ITEM_ID,
+  VIP_BUNDLE_PRICE_IDR,
+  VIP_BUNDLE_TRIAL_DAYS,
+  VIP_CHIBI_FRAME_IDS,
+  VIP_FRAME_PRICE_IDR,
+  VIP_TRIAL_DAYS,
   calculateCultivationProgress,
-  isValidFrameId
+  isValidFrameId,
+  isVipChibiFrameId
 } from '../shared/cultivationSystem';
 import type { AnimeMediaKind, VideoResolutionLabel } from '../shared/anichinTypes';
 import {
   AchievementBadgeRecord,
   BadgeAnimationSpeed,
   BadgeAnimationStyle,
+  BadgeGlowLevel,
   BadgeIconKey,
+  BadgeShape,
+  SYSTEM_VIP_BADGE,
+  isValidBadgeGlowLevel,
   isValidBadgeIcon,
+  isValidBadgeShape,
   isValidBadgeSpeed,
   isValidBadgeStyle,
   sanitizeHexColor
 } from '../shared/achievementBadges';
+import {
+  MusicLyricsPayload,
+  MusicRoomListenerRecord,
+  MusicRoomStateRecord,
+  MusicTrackItem,
+  parseLrcLyrics
+} from '../shared/musicRoom';
+
+export type { MusicRoomListenerRecord, MusicRoomStateRecord };
 
 export type ActivityType = 'none' | 'listen' | 'game';
 
@@ -58,6 +79,7 @@ export interface PublicProfile {
   bannerUrl: string;
   equippedFrame: AnimatedFrameId;
   unlockedFrames: AnimatedFrameId[];
+  frameExpirations?: Record<string, number>;
   equippedNameplate: string;
   activityType: ActivityType;
   activityTitle: string;
@@ -70,6 +92,13 @@ export interface PublicProfile {
   lastExpAtMs: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface TeamAdminRecord {
+  uid: string;
+  username: string;
+  grantedByUid: string;
+  grantedAtMs: number;
 }
 
 export interface BannedUserRecord {
@@ -251,11 +280,13 @@ export interface CallSignalRecord {
   payload: string;
 }
 
+export type FrameOrderItemId = PaidFrameId | typeof VIP_BUNDLE_ITEM_ID;
+
 export interface FrameOrderRecord {
   id: string;
   buyerUid: string;
   buyerName: string;
-  frameId: PaidFrameId;
+  frameId: FrameOrderItemId;
   frameName: string;
   amountIdr: number;
   paymentCode: string;
@@ -282,6 +313,7 @@ export interface ChannelPostRecord {
   authorFrame: AnimatedFrameId;
   authorLevel: number;
   authorIsDao: boolean;
+  authorRole?: 'owner' | 'team_admin';
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -465,12 +497,58 @@ export async function compressImageFileToDataUrl(
   }
 }
 
+export function isFrameUnlockedForProfile(
+  profile: Pick<PublicProfile, 'unlockedFrames' | 'frameExpirations' | 'isDaoSovereign'> | null | undefined,
+  frameId: AnimatedFrameId | string,
+  nowMs = Date.now(),
+  isVerifiedOwner = false
+): boolean {
+  if (!frameId || frameId === 'none') return true;
+  if (isVerifiedOwner && profile?.isDaoSovereign) return true;
+  if (!profile) return false;
+  if (!profile.unlockedFrames.includes(frameId as AnimatedFrameId)) return false;
+  if (isVipChibiFrameId(frameId)) {
+    const expMs = profile.frameExpirations?.[frameId];
+    return typeof expMs === 'number' && Number.isFinite(expMs) && expMs > nowMs;
+  }
+  return true;
+}
+
+export function getFrameRemainingDays(
+  profile: Pick<PublicProfile, 'frameExpirations'> | null | undefined,
+  frameId: string,
+  nowMs = Date.now()
+): number | null {
+  if (!isVipChibiFrameId(frameId)) return null;
+  const expMs = profile?.frameExpirations?.[frameId];
+  if (typeof expMs !== 'number' || !Number.isFinite(expMs)) return 0;
+  if (expMs <= nowMs) return 0;
+  return Math.max(1, Math.ceil((expMs - nowMs) / 86_400_000));
+}
+
 function mapProfileDoc(uid: string, d: Record<string, any>): PublicProfile {
   const unlockedRaw: unknown[] = Array.isArray(d.unlockedFrames) ? d.unlockedFrames : ['none'];
   const unlockedFrames = unlockedRaw.filter(isValidFrameId);
   if (!unlockedFrames.includes('none')) unlockedFrames.unshift('none');
 
-  const equippedFrame = isValidFrameId(d.equippedFrame) ? d.equippedFrame : 'none';
+  const rawExpirations =
+    d.frameExpirations && typeof d.frameExpirations === 'object' ? d.frameExpirations : {};
+  const frameExpirations: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawExpirations)) {
+    if (isValidFrameId(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      frameExpirations[k] = Math.floor(v);
+    }
+  }
+
+  let equippedFrame: AnimatedFrameId = isValidFrameId(d.equippedFrame) ? d.equippedFrame : 'none';
+  if (
+    !Boolean(d.isDaoSovereign) &&
+    isVipChibiFrameId(equippedFrame) &&
+    !(frameExpirations[equippedFrame] > Date.now())
+  ) {
+    equippedFrame = 'none';
+  }
+
   const activityType: ActivityType =
     d.activityType === 'listen' || d.activityType === 'game' ? d.activityType : 'none';
   const roles = Array.isArray(d.roles)
@@ -486,6 +564,7 @@ function mapProfileDoc(uid: string, d: Record<string, any>): PublicProfile {
     bannerUrl: String(d.bannerUrl || ''),
     equippedFrame,
     unlockedFrames,
+    frameExpirations,
     equippedNameplate: String(d.equippedNameplate || (d.isDaoSovereign ? 'oc_amber' : 'oc_blurple')),
     activityType,
     activityTitle: String(d.activityTitle || ''),
@@ -743,13 +822,19 @@ export async function updateMyCosmeticProfile(
     throw new Error('URL banner profil tidak valid atau ukurannya melebihi batas kompresi.');
   }
 
-  const targetFrame = isValidFrameId(patch.equippedFrame) ? patch.equippedFrame : 'none';
+  let targetFrame = isValidFrameId(patch.equippedFrame) ? patch.equippedFrame : 'none';
   if (
     targetFrame !== 'none' &&
-    !current.unlockedFrames.includes(targetFrame) &&
-    !isVerifiedAdmin
+    !isFrameUnlockedForProfile(current, targetFrame, Date.now(), isVerifiedAdmin)
   ) {
-    throw new Error('Bingkai belum terbuka. Silakan lakukan aktivasi QRIS Rp 15.000 terlebih dahulu.');
+    if (targetFrame === current.equippedFrame && isVipChibiFrameId(targetFrame)) {
+      // Auto-fallback to 'none' if previously equipped VIP trial just expired
+      targetFrame = 'none';
+    } else if (isVipChibiFrameId(targetFrame)) {
+      throw new Error('Masa aktif Bingkai VIP Chibi ini belum dibuka atau sudah kedaluwarsa (Trial 50 Hari).');
+    } else {
+      throw new Error('Bingkai belum terbuka. Silakan lakukan aktivasi QRIS terlebih dahulu.');
+    }
   }
 
   const cleanActivityType: ActivityType =
@@ -1158,6 +1243,21 @@ export async function fetchAccessibleGroups(uid: string): Promise<ChatGroupRecor
   }
 }
 
+export async function fetchAllGroupsOwnerAdmin(isVerifiedOwnerAdmin: boolean): Promise<ChatGroupRecord[]> {
+  if (!isVerifiedOwnerAdmin) {
+    throw new Error('Hanya Owner Administrator yang dapat melihat seluruh grup privat & publik.');
+  }
+  try {
+    const q = query(collection(db, 'groups'), limit(60));
+    const snaps = await getDocs(q);
+    return snaps.docs
+      .map((s) => mapGroupDoc(s.id, s.data() || {}))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'groups');
+  }
+}
+
 export async function createChatGroup(params: {
   profile: PublicProfile;
   name: string;
@@ -1226,6 +1326,7 @@ export async function joinGroupRoom(params: {
   groupId: string;
   profile: PublicProfile;
   inviteCode?: string;
+  isOwnerAdmin?: boolean;
 }): Promise<ChatGroupRecord> {
   const cleanGroupId = params.groupId.trim();
   if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleanGroupId)) {
@@ -1252,7 +1353,7 @@ export async function joinGroupRoom(params: {
       }
 
       let proof = '';
-      if (grp.visibility === 'private') {
+      if (grp.visibility === 'private' && !params.isOwnerAdmin) {
         proof = preHashedProof;
         if (!proof || proof !== grp.inviteCodeHash) {
           throw new Error('Kode undangan grup privat salah.');
@@ -1280,6 +1381,77 @@ export async function joinGroupRoom(params: {
       throw err;
     }
     handleFirestoreError(err, OperationType.WRITE, `groups/${cleanGroupId}/members`);
+  }
+}
+
+async function deleteSubcollectionDocsSafe(groupId: string, subcol: string): Promise<void> {
+  try {
+    for (let round = 0; round < 6; round += 1) {
+      const snap = await getDocs(query(collection(db, 'groups', groupId, subcol), limit(250)));
+      if (snap.empty) break;
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+      if (snap.size < 250) break;
+    }
+  } catch {
+    // Non-fatal: e.g. staff deleting a public group they never joined
+  }
+}
+
+export async function deleteChatGroup(params: {
+  groupId: string;
+  actorUid: string;
+  isOwnerAdmin: boolean;
+  isTeamAdmin?: boolean;
+  isModerator?: boolean;
+}): Promise<void> {
+  const cleanGroupId = params.groupId.trim();
+  if (!DOC_ID_REGEX.test(cleanGroupId)) {
+    throw new Error('ID Grup tidak valid.');
+  }
+
+  try {
+    const grpRef = doc(db, 'groups', cleanGroupId);
+    const grpSnap = await getDoc(grpRef);
+    if (!grpSnap.exists()) {
+      forgetJoinedGroupId(params.actorUid, cleanGroupId);
+      return;
+    }
+    const grp = mapGroupDoc(cleanGroupId, grpSnap.data() || {});
+    const isCreator = grp.ownerUid === params.actorUid;
+    const isStaffPublic =
+      grp.visibility === 'public' && Boolean(params.isTeamAdmin || params.isModerator);
+
+    if (!params.isOwnerAdmin && !isCreator && !isStaffPublic) {
+      throw new Error(
+        grp.visibility === 'private'
+          ? 'Hanya Owner Administrator atau pembuat grup yang dapat menghapus grup privat.'
+          : 'Anda tidak memiliki izin menghapus grup ini.'
+      );
+    }
+
+    // Delete subcollection documents BEFORE deleting parent group doc so rules referencing groups/{groupId} stay valid
+    await Promise.all([
+      deleteSubcollectionDocsSafe(cleanGroupId, 'messages'),
+      deleteSubcollectionDocsSafe(cleanGroupId, 'call_participants'),
+      deleteSubcollectionDocsSafe(cleanGroupId, 'watch_party')
+    ]);
+    await deleteSubcollectionDocsSafe(cleanGroupId, 'members');
+
+    await deleteDoc(grpRef);
+    forgetJoinedGroupId(params.actorUid, cleanGroupId);
+  } catch (err: any) {
+    if (
+      err instanceof Error &&
+      !err.message.includes('permission') &&
+      !err.message.includes('Missing')
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.DELETE, `groups/${cleanGroupId}`);
   }
 }
 
@@ -1641,16 +1813,31 @@ export async function consumeWebRtcSignal(groupId: string, signalId: string): Pr
   }
 }
 
-// ==================== QRIS FRAME PURCHASES (Rp 15.000) ====================
+// ==================== QRIS FRAME PURCHASES (Rp 15.000 / VIP Rp 20.000 / Bundle Rp 35.000) ====================
+
+function resolveFrameOrderItemId(raw: unknown): FrameOrderItemId {
+  if (raw === VIP_BUNDLE_ITEM_ID) return VIP_BUNDLE_ITEM_ID;
+  if (typeof raw === 'string' && PAID_FRAME_IDS.includes(raw as PaidFrameId)) {
+    return raw as PaidFrameId;
+  }
+  return PAID_FRAME_IDS[0];
+}
 
 function mapFrameOrderDoc(id: string, d: Record<string, any>): FrameOrderRecord {
+  const frameId = resolveFrameOrderItemId(d.frameId);
+  const defaultAmount =
+    frameId === VIP_BUNDLE_ITEM_ID
+      ? VIP_BUNDLE_PRICE_IDR
+      : isVipChibiFrameId(frameId)
+        ? VIP_FRAME_PRICE_IDR
+        : FRAME_PRICE_IDR;
   return {
     id: String(d.id || id),
     buyerUid: String(d.buyerUid || ''),
     buyerName: String(d.buyerName || 'Operator'),
-    frameId: (PAID_FRAME_IDS.includes(d.frameId) ? d.frameId : PAID_FRAME_IDS[0]) as PaidFrameId,
+    frameId,
     frameName: String(d.frameName || 'Bingkai Animasi'),
-    amountIdr: typeof d.amountIdr === 'number' ? d.amountIdr : FRAME_PRICE_IDR,
+    amountIdr: typeof d.amountIdr === 'number' ? d.amountIdr : defaultAmount,
     paymentCode: String(d.paymentCode || ''),
     payerAccountName: String(d.payerAccountName || ''),
     txReference: String(d.txReference || ''),
@@ -1663,12 +1850,13 @@ function mapFrameOrderDoc(id: string, d: Record<string, any>): FrameOrderRecord 
 
 export async function createQrisFrameOrder(params: {
   profile: PublicProfile;
-  frameId: PaidFrameId;
+  frameId: FrameOrderItemId;
   payerAccountName: string;
   txReference: string;
 }): Promise<FrameOrderRecord> {
-  const frame = PROFILE_FRAMES_CATALOG.find((f) => f.id === params.frameId);
-  if (!frame || frame.exclusiveOwner) {
+  const isBundle = params.frameId === VIP_BUNDLE_ITEM_ID;
+  const frame = isBundle ? undefined : PROFILE_FRAMES_CATALOG.find((f) => f.id === params.frameId);
+  if (!isBundle && (!frame || frame.exclusiveOwner)) {
     throw new Error('Pilihan bingkai tidak valid.');
   }
   const cleanPayer = params.payerAccountName.trim().slice(0, 64);
@@ -1679,13 +1867,22 @@ export async function createQrisFrameOrder(params: {
   const orderId = generateDocId('ord');
   const paymentCode = `JST-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 
+  const itemName = isBundle
+    ? 'Paket VIP 1 Bulan (Acak + Badge VIP)'
+    : frame!.name.slice(0, 64);
+  const amountIdr = isBundle
+    ? VIP_BUNDLE_PRICE_IDR
+    : isVipChibiFrameId(params.frameId)
+      ? VIP_FRAME_PRICE_IDR
+      : FRAME_PRICE_IDR;
+
   const payload = {
     id: orderId,
     buyerUid: params.profile.uid,
     buyerName: params.profile.username.slice(0, 32),
     frameId: params.frameId,
-    frameName: frame.name.slice(0, 64),
-    amountIdr: FRAME_PRICE_IDR,
+    frameName: itemName,
+    amountIdr,
     paymentCode,
     payerAccountName: cleanPayer,
     txReference: cleanRef,
@@ -1750,27 +1947,116 @@ export async function reviewQrisFrameOrder(params: {
   order: FrameOrderRecord;
   approve: boolean;
   adminNote?: string;
-}): Promise<void> {
+  adminUid?: string;
+}): Promise<{ grantedFrameId?: string; grantedBadgeId?: string }> {
   const { order, approve, adminNote } = params;
   const trimmedNote = (adminNote || '').trim();
   const cleanNote = (trimmedNote || (approve ? 'Pembayaran QRIS terverifikasi' : 'Bukti belum sesuai')).slice(0, 160);
+  const actorUid = (params.adminUid || auth.currentUser?.uid || '').trim();
 
   try {
     const batch = writeBatch(db);
+    let grantedFrameId: string | undefined;
+    let grantedBadgeId: string | undefined;
+
     batch.update(doc(db, 'frame_orders', order.id), {
       status: approve ? 'approved' : 'rejected',
       adminNote: cleanNote,
       updatedAt: serverTimestamp()
     });
+
     if (approve) {
-      batch.update(doc(db, 'profiles', order.buyerUid), {
-        unlockedFrames: arrayUnion(order.frameId),
-        updatedAt: serverTimestamp()
-      });
+      const profileRef = doc(db, 'profiles', order.buyerUid);
+      if (order.frameId === VIP_BUNDLE_ITEM_ID) {
+        const randomVipId =
+          VIP_CHIBI_FRAME_IDS[Math.floor(Math.random() * VIP_CHIBI_FRAME_IDS.length)] ||
+          VIP_CHIBI_FRAME_IDS[0];
+        const expiresAtMs = Math.floor(Date.now() + VIP_BUNDLE_TRIAL_DAYS * 86_400_000);
+        batch.update(profileRef, {
+          unlockedFrames: arrayUnion(randomVipId),
+          [`frameExpirations.${randomVipId}`]: expiresAtMs,
+          updatedAt: serverTimestamp()
+        });
+        grantedFrameId = randomVipId;
+
+        if (actorUid) {
+          const userBadgesRef = doc(db, 'user_badges', order.buyerUid);
+          const badgeSnap = await getDoc(userBadgesRef);
+          const existingIds =
+            badgeSnap.exists() && Array.isArray(badgeSnap.data()?.badgeIds)
+              ? (badgeSnap.data()!.badgeIds as unknown[]).filter((x): x is string => typeof x === 'string')
+              : [];
+          const nextBadgeIds = existingIds.includes(SYSTEM_VIP_BADGE.id)
+            ? existingIds
+            : [...existingIds.slice(0, 23), SYSTEM_VIP_BADGE.id];
+          batch.set(userBadgesRef, {
+            uid: order.buyerUid,
+            badgeIds: nextBadgeIds,
+            updatedByUid: actorUid,
+            updatedAt: serverTimestamp()
+          });
+          grantedBadgeId = SYSTEM_VIP_BADGE.id;
+        }
+      } else if (isVipChibiFrameId(order.frameId)) {
+        const expiresAtMs = Math.floor(Date.now() + VIP_TRIAL_DAYS * 86_400_000);
+        batch.update(profileRef, {
+          unlockedFrames: arrayUnion(order.frameId),
+          [`frameExpirations.${order.frameId}`]: expiresAtMs,
+          updatedAt: serverTimestamp()
+        });
+        grantedFrameId = order.frameId;
+      } else {
+        batch.update(profileRef, {
+          unlockedFrames: arrayUnion(order.frameId),
+          updatedAt: serverTimestamp()
+        });
+        grantedFrameId = order.frameId;
+      }
     }
+
     await batch.commit();
+    return { grantedFrameId, grantedBadgeId };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `frame_orders/${order.id}`);
+  }
+}
+
+export async function ownerGiftFrameToUser(params: {
+  targetUid: string;
+  frameId: PaidFrameId;
+  trialDays?: number;
+  equipNow?: boolean;
+}): Promise<{ expiresAtMs?: number }> {
+  const cleanUid = params.targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanUid)) {
+    throw new Error('UID penerima tidak valid.');
+  }
+  if (!PAID_FRAME_IDS.includes(params.frameId)) {
+    throw new Error('Bingkai hadiah tidak valid.');
+  }
+
+  const isVip = isVipChibiFrameId(params.frameId);
+  const cleanDays = isVip
+    ? Math.max(1, Math.min(365, Math.floor(params.trialDays ?? VIP_TRIAL_DAYS)))
+    : undefined;
+  const expiresAtMs = cleanDays ? Math.floor(Date.now() + cleanDays * 86_400_000) : undefined;
+
+  const updatePayload: Record<string, any> = {
+    unlockedFrames: arrayUnion(params.frameId),
+    updatedAt: serverTimestamp()
+  };
+  if (expiresAtMs) {
+    updatePayload[`frameExpirations.${params.frameId}`] = expiresAtMs;
+  }
+  if (params.equipNow) {
+    updatePayload.equippedFrame = params.frameId;
+  }
+
+  try {
+    await updateDoc(doc(db, 'profiles', cleanUid), updatePayload);
+    return { expiresAtMs };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${cleanUid}`);
   }
 }
 
@@ -2121,7 +2407,73 @@ export async function adminUpdateUserRolesAndExp(
   }
 }
 
-// ==================== MODERATOR MANAGEMENT (ADMIN-ONLY) ====================
+// ==================== ADMINISTRATOR JAKARTASECTEAM (OWNER-ONLY GRANT/REVOKE) ====================
+
+function mapTeamAdminDoc(uid: string, d: Record<string, any>): TeamAdminRecord {
+  return {
+    uid: String(d.uid || uid),
+    username: String(d.username || 'Admin JST'),
+    grantedByUid: String(d.grantedByUid || ''),
+    grantedAtMs: tsToMs(d.grantedAt)
+  };
+}
+
+export function subscribeTeamAdmins(
+  onList: (admins: TeamAdminRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'team_admins'), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapTeamAdminDoc(d.id, d.data() || {}))
+        .sort((a, b) => b.grantedAtMs - a.grantedAtMs);
+      onList(list);
+    },
+    () => {
+      onList([]);
+    }
+  );
+}
+
+export async function addTeamAdmin(params: {
+  targetUid: string;
+  targetUsername: string;
+  ownerUid: string;
+}): Promise<void> {
+  const cleanTargetUid = params.targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID pengguna tidak valid.');
+  }
+  if (cleanTargetUid === params.ownerUid) {
+    throw new Error('Owner Administrator sudah memiliki kewenangan penuh.');
+  }
+  const cleanUsername = params.targetUsername.trim().slice(0, 32) || 'Admin JST';
+  try {
+    await setDoc(doc(db, 'team_admins', cleanTargetUid), {
+      uid: cleanTargetUid,
+      username: cleanUsername,
+      grantedByUid: params.ownerUid,
+      grantedAt: serverTimestamp()
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `team_admins/${cleanTargetUid}`);
+  }
+}
+
+export async function removeTeamAdmin(targetUid: string): Promise<void> {
+  const cleanTargetUid = targetUid.trim();
+  if (!DOC_ID_REGEX.test(cleanTargetUid)) {
+    throw new Error('Format UID tidak valid.');
+  }
+  try {
+    await deleteDoc(doc(db, 'team_admins', cleanTargetUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `team_admins/${cleanTargetUid}`);
+  }
+}
+
+// ==================== MODERATOR MANAGEMENT (OWNER ADMIN & ADMIN JST) ====================
 
 function mapModeratorDoc(uid: string, d: Record<string, any>): ModeratorRecord {
   return {
@@ -2145,7 +2497,6 @@ export function subscribeModerators(
       onList(list);
     },
     () => {
-      // Graceful fallback if updated firestore.rules are not yet published
       onList([]);
     }
   );
@@ -2161,7 +2512,7 @@ export async function addModerator(params: {
     throw new Error('Format UID pengguna tidak valid.');
   }
   if (cleanTargetUid === params.adminUid) {
-    throw new Error('Akun Admin utama sudah memiliki seluruh kewenangan.');
+    throw new Error('Akun Administrator sudah memiliki kewenangan yang lebih tinggi.');
   }
   const cleanUsername = params.targetUsername.trim().slice(0, 32) || 'Moderator JST';
   try {
@@ -2323,6 +2674,8 @@ function mapAchievementBadgeDoc(id: string, d: Record<string, any>): Achievement
     subtitle: String(d.subtitle || '').slice(0, 64),
     style: isValidBadgeStyle(d.style) ? d.style : 'neon',
     icon: isValidBadgeIcon(d.icon) ? d.icon : 'star',
+    shape: isValidBadgeShape(d.shape) ? d.shape : 'rounded',
+    glowLevel: isValidBadgeGlowLevel(d.glowLevel) ? d.glowLevel : 'medium',
     primaryColor: sanitizeHexColor(d.primaryColor, '#5865f2'),
     secondaryColor: sanitizeHexColor(d.secondaryColor, '#a855f7'),
     bgColor: sanitizeHexColor(d.bgColor, '#0f1016'),
@@ -2358,6 +2711,8 @@ export async function saveAchievementBadge(params: {
   subtitle: string;
   style: BadgeAnimationStyle;
   icon: BadgeIconKey;
+  shape?: BadgeShape;
+  glowLevel?: BadgeGlowLevel;
   primaryColor: string;
   secondaryColor: string;
   bgColor: string;
@@ -2372,6 +2727,8 @@ export async function saveAchievementBadge(params: {
   const cleanSubtitle = params.subtitle.replace(/\s+/g, ' ').trim().slice(0, 64);
   const safeStyle: BadgeAnimationStyle = isValidBadgeStyle(params.style) ? params.style : 'neon';
   const safeIcon: BadgeIconKey = isValidBadgeIcon(params.icon) ? params.icon : 'star';
+  const safeShape: BadgeShape = isValidBadgeShape(params.shape) ? params.shape : 'rounded';
+  const safeGlow: BadgeGlowLevel = isValidBadgeGlowLevel(params.glowLevel) ? params.glowLevel : 'medium';
   const safeSpeed: BadgeAnimationSpeed = isValidBadgeSpeed(params.speed) ? params.speed : 'normal';
   const primaryColor = sanitizeHexColor(params.primaryColor, '#5865f2');
   const secondaryColor = sanitizeHexColor(params.secondaryColor, '#a855f7');
@@ -2388,6 +2745,8 @@ export async function saveAchievementBadge(params: {
         subtitle: cleanSubtitle,
         style: safeStyle,
         icon: safeIcon,
+        shape: safeShape,
+        glowLevel: safeGlow,
         primaryColor,
         secondaryColor,
         bgColor,
@@ -2402,6 +2761,8 @@ export async function saveAchievementBadge(params: {
         subtitle: cleanSubtitle,
         style: safeStyle,
         icon: safeIcon,
+        shape: safeShape,
+        glowLevel: safeGlow,
         primaryColor,
         secondaryColor,
         bgColor,
@@ -2824,6 +3185,10 @@ function mapChannelPostDoc(id: string, d: Record<string, unknown>): ChannelPostR
   const channelTopic: ChannelTopic = CHANNEL_TOPICS.includes(rawTopic as ChannelTopic)
     ? (rawTopic as ChannelTopic)
     : 'pengumuman';
+  const authorRole: 'owner' | 'team_admin' =
+    d.authorRole === 'team_admin' || (!d.authorIsDao && d.authorRole !== 'owner')
+      ? 'team_admin'
+      : 'owner';
   return {
     id: String(d.id || id),
     channelTopic,
@@ -2836,8 +3201,9 @@ function mapChannelPostDoc(id: string, d: Record<string, unknown>): ChannelPostR
     authorFrame: isValidFrameId(String(d.authorFrame || ''))
       ? (String(d.authorFrame) as AnimatedFrameId)
       : 'none',
-    authorLevel: typeof d.authorLevel === 'number' && Number.isFinite(d.authorLevel) ? d.authorLevel : 99999,
+    authorLevel: typeof d.authorLevel === 'number' && Number.isFinite(d.authorLevel) ? d.authorLevel : 1,
     authorIsDao: Boolean(d.authorIsDao),
+    authorRole,
     createdAtMs: tsToMs(d.createdAt),
     updatedAtMs: tsToMs(d.updatedAt)
   };
@@ -2880,6 +3246,7 @@ export function subscribeChannelPosts(
 export async function publishChannelPost(params: {
   author: PublicProfile;
   isVerifiedAdmin: boolean;
+  isVerifiedOwnerAdmin?: boolean;
   channelTopic: ChannelTopic;
   title: string;
   content: string;
@@ -2887,7 +3254,7 @@ export async function publishChannelPost(params: {
   isPinned?: boolean;
 }): Promise<ChannelPostRecord> {
   if (!params.isVerifiedAdmin) {
-    throw new Error('Hanya Administrator atau Owner yang dapat memposting di Channel Informasi.');
+    throw new Error('Hanya Owner atau Administrator JakartaSecTeam yang dapat memposting di Channel Informasi.');
   }
   const cleanTitle = params.title.trim().slice(0, 100);
   if (cleanTitle.length < 3) {
@@ -2906,9 +3273,13 @@ export async function publishChannelPost(params: {
     throw new Error('Gambar harus berupa URL HTTPS valid atau berkas terkompresi (<= 140KB).');
   }
 
+  const isOwner = Boolean(params.isVerifiedOwnerAdmin ?? params.author.isDaoSovereign);
+  const authorRole: 'owner' | 'team_admin' = isOwner ? 'owner' : 'team_admin';
   const postId = generateDocId('chp');
-  const authorName = (params.author.displayName || params.author.username || 'Owner').trim().slice(0, 32) || 'Owner';
-  const progress = calculateCultivationProgress(params.author.exp, true);
+  const authorName =
+    (params.author.displayName || params.author.username || 'Administrator').trim().slice(0, 32) ||
+    'Administrator';
+  const progress = calculateCultivationProgress(params.author.exp, isOwner);
   const payload = {
     id: postId,
     channelTopic: safeTopic,
@@ -2920,7 +3291,8 @@ export async function publishChannelPost(params: {
     authorName,
     authorFrame: params.author.equippedFrame,
     authorLevel: progress.level,
-    authorIsDao: true,
+    authorIsDao: isOwner,
+    authorRole,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp()
   };
@@ -2938,7 +3310,8 @@ export async function publishChannelPost(params: {
       authorName,
       authorFrame: params.author.equippedFrame,
       authorLevel: progress.level,
-      authorIsDao: true,
+      authorIsDao: isOwner,
+      authorRole,
       createdAtMs: Date.now(),
       updatedAtMs: Date.now()
     };
@@ -2953,7 +3326,7 @@ export async function togglePinChannelPost(params: {
   isVerifiedAdmin: boolean;
 }): Promise<void> {
   if (!params.isVerifiedAdmin) {
-    throw new Error('Hanya Administrator atau Owner yang dapat menyematkan informasi.');
+    throw new Error('Hanya Owner atau Administrator JakartaSecTeam yang dapat menyematkan informasi.');
   }
   if (!DOC_ID_REGEX.test(params.postId)) {
     throw new Error('ID postingan channel tidak valid.');
@@ -2973,7 +3346,7 @@ export async function deleteChannelPost(params: {
   isVerifiedAdmin: boolean;
 }): Promise<void> {
   if (!params.isVerifiedAdmin) {
-    throw new Error('Hanya Administrator atau Owner yang dapat menghapus informasi.');
+    throw new Error('Hanya Owner atau Administrator JakartaSecTeam yang dapat menghapus informasi.');
   }
   if (!DOC_ID_REGEX.test(params.postId)) {
     throw new Error('ID postingan channel tidak valid.');
@@ -3680,6 +4053,505 @@ export async function deleteMediaComment(mediaKey: string, commentId: string): P
     await deleteDoc(doc(db, 'media_threads', mediaKey, 'comments', commentId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `media_threads/${mediaKey}/comments/${commentId}`);
+  }
+}
+
+// ==================== SYNCHRONIZED RUANG MUSIK (STAFF DJ + LIVE LRC LYRICS) ====================
+
+async function nativeHttpJsonGet(url: string, timeoutMs = 8000): Promise<any> {
+  if (Capacitor.isNativePlatform()) {
+    const resp = await CapacitorHttp.get({
+      url,
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      headers: { Accept: 'application/json' }
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    if (typeof resp.data === 'string') {
+      return JSON.parse(resp.data);
+    }
+    return resp.data;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseClientYtDuration(str: string): number {
+  const parts = String(str || '')
+    .trim()
+    .split(/[:.]/)
+    .map((p) => Number(p))
+    .filter((n) => Number.isFinite(n) && n >= 0);
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return 0;
+}
+
+function cleanClientYtMeta(rawTitle: string, channelName: string): { title: string; artist: string } {
+  const cleanChannel = channelName
+    .replace(/\s*-\s*Topic$/i, '')
+    .replace(/\s*Official$/i, '')
+    .trim();
+  const stripped = rawTitle
+    .replace(/\s*[\(\[]([^)\]]*(official|lyric|lirik|audio|music|video|mv|hd|4k|visualizer|full|track|live|cover|explicit|remaster)[^)\]]*)[\)\]]/gi, '')
+    .replace(/\s*\|\s*.*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const dashIdx = stripped.indexOf(' - ');
+  if (dashIdx > 0 && dashIdx < 55) {
+    const left = stripped.slice(0, dashIdx).trim();
+    const right = stripped.slice(dashIdx + 3).trim();
+    const chanLower = cleanChannel.toLowerCase();
+    const leftLower = left.toLowerCase();
+    const rightLower = right.toLowerCase();
+    if (
+      chanLower.length >= 3 &&
+      (rightLower === chanLower || rightLower.includes(chanLower) || chanLower.includes(rightLower)) &&
+      !(leftLower === chanLower || leftLower.includes(chanLower))
+    ) {
+      return {
+        artist: right.slice(0, 100) || cleanChannel || 'Artis',
+        title: left.slice(0, 140) || stripped.slice(0, 140)
+      };
+    }
+    return {
+      artist: left.slice(0, 100) || cleanChannel || 'Artis',
+      title: right.slice(0, 140) || stripped.slice(0, 140)
+    };
+  }
+  return {
+    artist: cleanChannel.slice(0, 100) || 'Musik',
+    title: (stripped || rawTitle).slice(0, 140)
+  };
+}
+
+async function nativeSearchYouTubeDirect(cleanQ: string): Promise<MusicTrackItem[]> {
+  if (!Capacitor.isNativePlatform()) return [];
+  try {
+    const resp = await CapacitorHttp.get({
+      url: `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQ)}`,
+      connectTimeout: 8000,
+      readTimeout: 8000,
+      headers: {
+        'Accept-Language': 'en-US,en;q=0.9',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36'
+      }
+    });
+    if (resp.status !== 200 || typeof resp.data !== 'string') return [];
+    const match = resp.data.match(/var ytInitialData = (\{.*?\});<\/script>/);
+    if (!match) return [];
+    const json = JSON.parse(match[1]);
+    const sections =
+      json?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const itemsList: Array<MusicTrackItem & { score: number }> = [];
+    const seen = new Set<string>();
+    for (const sec of sections) {
+      for (const item of sec?.itemSectionRenderer?.contents || []) {
+        const vr = item?.videoRenderer;
+        const videoId = String(vr?.videoId || '').trim();
+        if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) continue;
+        const durationSec = parseClientYtDuration(String(vr?.lengthText?.simpleText || ''));
+        if (durationSec < 65 || durationSec > 1200) continue;
+        const rawTitle = Array.isArray(vr?.title?.runs)
+          ? vr.title.runs.map((r: any) => String(r?.text || '')).join('')
+          : '';
+        if (!rawTitle.trim()) continue;
+        const channelName = String(vr?.ownerText?.runs?.[0]?.text || 'Music');
+        const { title, artist } = cleanClientYtMeta(rawTitle, channelName);
+        seen.add(videoId);
+        const lower = `${rawTitle} ${channelName}`.toLowerCase();
+        const qLower = cleanQ.toLowerCase();
+        const qTokens = qLower.split(/\s+/).filter((w) => w.length >= 2);
+        const isTopic = /\s*-\s*topic$/i.test(channelName);
+        let score = 0;
+        let tokenHits = 0;
+        for (const tok of qTokens) {
+          if (lower.includes(tok)) {
+            score += 5;
+            tokenHits += 1;
+          }
+        }
+        if (isTopic && tokenHits >= Math.max(1, qTokens.length - 1)) score += 6;
+        else if (isTopic) score += 2;
+        if (lower.includes('official audio')) score += 5;
+        if (lower.includes('audio')) score += 2;
+        if (lower.includes('official')) score += 2;
+        if (lower.includes('lyric') || lower.includes('lirik')) score += 2;
+        for (const bad of ['cover', 'remix', 'bootleg', 'nightcore', 'reverb', 'koplo', 'karaoke', 'sped up', 'slowed', 'mashup', 'instrumental', 'tiktok', 'live', 'playlist', 'full album', 'mix']) {
+          if (lower.includes(bad) && !qLower.includes(bad)) score -= 6;
+        }
+        itemsList.push({
+          id: `yt_${videoId}`,
+          score,
+          source: 'youtube',
+          title,
+          artist,
+          album: channelName.replace(/\s*-\s*Topic$/i, ' · Audio').slice(0, 100),
+          durationSec,
+          artworkUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          audioUrl: `https://www.youtube.com/watch?v=${videoId}`,
+          isFullTrack: true
+        });
+      }
+    }
+    itemsList.sort((a, b) => b.score - a.score);
+    return itemsList.slice(0, 14).map(({ score: _s, ...track }) => track);
+  } catch {
+    return [];
+  }
+}
+
+export async function searchMusicTracks(queryText: string): Promise<MusicTrackItem[]> {
+  const cleanQ = queryText.trim().slice(0, 120) || 'Bernadya Satu Bulan';
+
+  if (!Capacitor.isNativePlatform()) {
+    try {
+      const data = await nativeHttpJsonGet(
+        `/api/music/search?q=${encodeURIComponent(cleanQ)}`,
+        9500
+      );
+      if (data && Array.isArray(data.tracks) && data.tracks.length > 0) {
+        return data.tracks as MusicTrackItem[];
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const results: MusicTrackItem[] = [];
+  const [ytDirectRes, audiusRes] = await Promise.allSettled([
+    nativeSearchYouTubeDirect(cleanQ),
+    nativeHttpJsonGet(
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(cleanQ)}&app_name=JST_COMMUNITY`,
+      7500
+    )
+  ]);
+
+  if (ytDirectRes.status === 'fulfilled' && Array.isArray(ytDirectRes.value)) {
+    results.push(...ytDirectRes.value);
+  }
+
+  if (audiusRes.status === 'fulfilled' && Array.isArray(audiusRes.value?.data)) {
+    for (const t of audiusRes.value.data.slice(0, 8)) {
+      if (!t?.id || !t?.title || t?.is_streamable === false) continue;
+      const dur = typeof t.duration === 'number' ? Math.round(t.duration) : 180;
+      if (dur < 60) continue;
+      results.push({
+        id: `audius_${t.id}`,
+        source: 'audius',
+        title: String(t.title).slice(0, 140),
+        artist: String(t.user?.name || 'Indie Artist').slice(0, 100),
+        album: 'Audius Full Stream',
+        durationSec: Math.max(60, dur),
+        artworkUrl: sanitizeWatchPartyHttpsUrl(t.artwork?.['480x480'] || t.artwork?.['150x150'] || '', 1024),
+        audioUrl: `https://api.audius.co/v1/tracks/${encodeURIComponent(String(t.id))}/stream?app_name=JST_COMMUNITY`,
+        isFullTrack: true
+      });
+    }
+  }
+
+  return results;
+}
+
+export async function fetchMusicLyrics(
+  title: string,
+  artist: string,
+  durationSec = 0
+): Promise<MusicLyricsPayload> {
+  const cleanTitle = title.trim().slice(0, 120);
+  const cleanArtist = artist.trim().slice(0, 100);
+  if (!cleanTitle) {
+    return { title: '', artist: cleanArtist, syncedLyrics: '', plainLyrics: '', parsedLines: [] };
+  }
+
+  if (!Capacitor.isNativePlatform()) {
+    try {
+      const qs = new URLSearchParams({
+        title: cleanTitle,
+        artist: cleanArtist,
+        ...(durationSec > 0 ? { duration: String(Math.round(durationSec)) } : {})
+      });
+      const data = await nativeHttpJsonGet(`/api/music/lyrics?${qs.toString()}`, 7000);
+      if (data && (data.syncedLyrics || data.plainLyrics)) {
+        const synced = String(data.syncedLyrics || '');
+        return {
+          title: cleanTitle,
+          artist: cleanArtist,
+          syncedLyrics: synced,
+          plainLyrics: String(data.plainLyrics || ''),
+          parsedLines: parseLrcLyrics(synced)
+        };
+      }
+    } catch {
+      // fall through to direct lrclib
+    }
+  }
+
+  try {
+    const cleanT = cleanTitle.replace(/\s*\([^)]*\)\s*/g, ' ').trim();
+    const firstArtist = cleanArtist.split(/[,&]|feat\./i)[0]?.trim() || cleanArtist;
+    const durParam = durationSec >= 30 && durationSec <= 3600 ? `&duration=${Math.round(durationSec)}` : '';
+    const tryNativeExact = async (t: string, a: string) => {
+      if (!t || !a) return null;
+      try {
+        const res = await nativeHttpJsonGet(
+          `https://lrclib.net/api/get?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}${durParam}`,
+          6000
+        );
+        if (res && res.syncedLyrics) return res;
+      } catch {
+        // ignore exact miss
+      }
+      return null;
+    };
+
+    const exact =
+      (await tryNativeExact(cleanT, firstArtist)) ||
+      (await tryNativeExact(firstArtist, cleanT));
+    if (exact && (exact.syncedLyrics || exact.plainLyrics)) {
+      const synced = String(exact.syncedLyrics || '').slice(0, 15500);
+      return {
+        title: cleanTitle,
+        artist: cleanArtist,
+        syncedLyrics: synced,
+        plainLyrics: String(exact.plainLyrics || '').slice(0, 15500),
+        parsedLines: parseLrcLyrics(synced)
+      };
+    }
+
+    const pickClientBest = (list: any[], aHint: string) => {
+      let best: any = null;
+      let bestScore = -Infinity;
+      const tLow = cleanT.toLowerCase();
+      const aLow = aHint.toLowerCase();
+      for (const entry of list) {
+        const hasSynced = typeof entry?.syncedLyrics === 'string' && entry.syncedLyrics.trim().length > 0;
+        const hasPlain = typeof entry?.plainLyrics === 'string' && entry.plainLyrics.trim().length > 0;
+        if (!hasSynced && !hasPlain) continue;
+        let score = hasSynced ? 1000 : 100;
+        const eTitle = String(entry?.trackName || '').toLowerCase();
+        const eArtist = String(entry?.artistName || '').toLowerCase();
+        if (eTitle && tLow && (eTitle === tLow || eTitle.includes(tLow) || tLow.includes(eTitle))) score += 40;
+        if (eArtist && aLow && (eArtist === aLow || eArtist.includes(aLow) || aLow.includes(eArtist))) score += 40;
+        const eDur = Number(entry?.duration || 0);
+        if (durationSec >= 30 && eDur >= 30) {
+          const diff = Math.abs(eDur - durationSec);
+          score -= diff * 6;
+          if (diff <= 2) score += 80;
+          else if (diff <= 5) score += 35;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = entry;
+        }
+      }
+      return best;
+    };
+
+    const searchData = await nativeHttpJsonGet(
+      `https://lrclib.net/api/search?q=${encodeURIComponent(`${cleanT} ${firstArtist}`)}`,
+      6000
+    );
+    let best = Array.isArray(searchData) ? pickClientBest(searchData, firstArtist) : null;
+    if ((!best || !best.syncedLyrics) && firstArtist) {
+      const titleOnlyData = await nativeHttpJsonGet(
+        `https://lrclib.net/api/search?q=${encodeURIComponent(cleanT)}`,
+        6000
+      );
+      if (Array.isArray(titleOnlyData)) {
+        const fallbackHit = pickClientBest(titleOnlyData, '');
+        if (fallbackHit && (!best || fallbackHit.syncedLyrics)) {
+          best = fallbackHit;
+        }
+      }
+    }
+    if (best) {
+      const synced = String(best?.syncedLyrics || '').slice(0, 15500);
+      return {
+        title: cleanTitle,
+        artist: cleanArtist,
+        syncedLyrics: synced,
+        plainLyrics: String(best?.plainLyrics || '').slice(0, 15500),
+        parsedLines: parseLrcLyrics(synced)
+      };
+    }
+  } catch {
+    // ignore lyrics lookup errors gracefully
+  }
+
+  return {
+    title: cleanTitle,
+    artist: cleanArtist,
+    syncedLyrics: '',
+    plainLyrics: '',
+    parsedLines: []
+  };
+}
+
+export function subscribeMusicRoomState(
+  onState: (state: MusicRoomStateRecord | null) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'music_room', 'state'),
+    (snap) => {
+      if (!snap.exists()) {
+        onState(null);
+        return;
+      }
+      const d = snap.data() || {};
+      const djRole =
+        d.djRole === 'owner' || d.djRole === 'team_admin' || d.djRole === 'moderator'
+          ? d.djRole
+          : 'moderator';
+      onState({
+        id: 'state',
+        trackId: String(d.trackId || ''),
+        title: String(d.title || 'Musik JST'),
+        artist: String(d.artist || 'Artis'),
+        album: String(d.album || ''),
+        artworkUrl: sanitizeWatchPartyHttpsUrl(d.artworkUrl, 1024),
+        audioUrl: sanitizeWatchPartyHttpsUrl(d.audioUrl, 2048),
+        source: String(d.source || 'itunes'),
+        durationSec:
+          typeof d.durationSec === 'number' && Number.isFinite(d.durationSec) ? Math.max(0, d.durationSec) : 0,
+        isPlaying: Boolean(d.isPlaying),
+        positionSec:
+          typeof d.positionSec === 'number' && Number.isFinite(d.positionSec) ? Math.max(0, d.positionSec) : 0,
+        syncedLyrics: String(d.syncedLyrics || ''),
+        plainLyrics: String(d.plainLyrics || ''),
+        djUid: String(d.djUid || ''),
+        djName: String(d.djName || 'DJ Staff'),
+        djRole,
+        updatedAtMs: tsToMs(d.updatedAt)
+      });
+    },
+    () => {
+      onState(null);
+    }
+  );
+}
+
+export async function updateMusicRoomState(params: {
+  actor: PublicProfile;
+  djRole: 'owner' | 'team_admin' | 'moderator';
+  track: MusicTrackItem;
+  isPlaying: boolean;
+  positionSec: number;
+  syncedLyrics?: string;
+  plainLyrics?: string;
+}): Promise<void> {
+  const cleanAudioUrl = sanitizeWatchPartyHttpsUrl(params.track.audioUrl, 2048);
+  if (!cleanAudioUrl) {
+    throw new Error('URL audio lagu tidak valid atau tidak mendukung HTTPS.');
+  }
+  const djName = (params.actor.displayName || params.actor.username || 'DJ Staff').trim().slice(0, 32) || 'DJ Staff';
+  const payload = {
+    id: 'state',
+    trackId: String(params.track.id || 'track').slice(0, 128),
+    title: (params.track.title.trim() || 'Lagu JST').slice(0, 160),
+    artist: (params.track.artist.trim() || 'Artis').slice(0, 120),
+    album: (params.track.album || '').trim().slice(0, 120),
+    artworkUrl: sanitizeWatchPartyHttpsUrl(params.track.artworkUrl, 1024),
+    audioUrl: cleanAudioUrl,
+    source: (params.track.source || 'itunes').slice(0, 32),
+    durationSec: Math.max(0, Math.min(7200, Number.isFinite(params.track.durationSec) ? Math.round(params.track.durationSec) : 0)),
+    isPlaying: Boolean(params.isPlaying),
+    positionSec: Math.max(0, Math.min(7200, Number.isFinite(params.positionSec) ? Number(params.positionSec.toFixed(2)) : 0)),
+    syncedLyrics: (params.syncedLyrics || '').slice(0, 15900),
+    plainLyrics: (params.plainLyrics || '').slice(0, 15900),
+    djUid: params.actor.uid,
+    djName,
+    djRole: params.djRole,
+    updatedAt: serverTimestamp()
+  };
+  try {
+    await setDoc(doc(db, 'music_room', 'state'), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'music_room/state');
+  }
+}
+
+export async function clearMusicRoomState(): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'music_room', 'state'));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'music_room/state');
+  }
+}
+
+export function subscribeMusicRoomListeners(
+  onListeners: (listeners: MusicRoomListenerRecord[]) => void
+): () => void {
+  const q = query(collection(db, 'music_room', 'state', 'listeners'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const cutoff = Date.now() - 120_000;
+      const list: MusicRoomListenerRecord[] = [];
+      for (const d of snap.docs) {
+        const data = d.data() || {};
+        const lastSeenAtMs = tsToMs(data.lastSeenAt);
+        if (lastSeenAtMs < cutoff) continue;
+        const roleTag =
+          data.roleTag === 'owner' || data.roleTag === 'team_admin' || data.roleTag === 'moderator'
+            ? data.roleTag
+            : 'member';
+        list.push({
+          uid: String(data.uid || d.id),
+          username: String(data.username || 'Pendengar'),
+          avatarUrl: sanitizeSafeMediaUrl(data.avatarUrl, 28000),
+          equippedFrame: isValidFrameId(data.equippedFrame) ? data.equippedFrame : 'none',
+          roleTag,
+          joinedAtMs: tsToMs(data.joinedAt),
+          lastSeenAtMs
+        });
+      }
+      onListeners(list.sort((a, b) => a.joinedAtMs - b.joinedAtMs));
+    },
+    () => {
+      onListeners([]);
+    }
+  );
+}
+
+export async function upsertMusicRoomListener(params: {
+  profile: PublicProfile;
+  roleTag: 'owner' | 'team_admin' | 'moderator' | 'member';
+}): Promise<void> {
+  if (!DOC_ID_REGEX.test(params.profile.uid)) return;
+  const ref = doc(db, 'music_room', 'state', 'listeners', params.profile.uid);
+  try {
+    const snap = await getDoc(ref);
+    const joinedAt = snap.exists() && snap.data()?.joinedAt ? snap.data()!.joinedAt : serverTimestamp();
+    await setDoc(ref, {
+      uid: params.profile.uid,
+      username: (params.profile.displayName || params.profile.username || 'Member').trim().slice(0, 32) || 'Member',
+      avatarUrl: sanitizeSafeMediaUrl(params.profile.avatarUrl, 28000),
+      equippedFrame: params.profile.equippedFrame,
+      roleTag: params.roleTag,
+      joinedAt,
+      lastSeenAt: serverTimestamp()
+    });
+  } catch {
+    // non-fatal listener presence miss
+  }
+}
+
+export async function removeMusicRoomListener(uid: string): Promise<void> {
+  if (!DOC_ID_REGEX.test(uid)) return;
+  try {
+    await deleteDoc(doc(db, 'music_room', 'state', 'listeners', uid));
+  } catch {
+    // non-fatal cleanup miss
   }
 }
 

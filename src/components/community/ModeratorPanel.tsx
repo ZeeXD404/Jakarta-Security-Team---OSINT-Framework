@@ -1,19 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Clock,
+  Globe,
   Package,
   Search,
   Shield,
   Store,
+  Trash2,
   Volume2,
   VolumeX,
   X,
   XCircle
 } from 'lucide-react';
 import {
+  ChatGroupRecord,
   MarketplaceItemRecord,
   MutedUserRecord,
   PublicProfile,
+  deleteChatGroup,
   fetchLeaderboardProfiles,
   formatFriendlyError,
   formatRemainingMute,
@@ -34,7 +38,10 @@ interface ModeratorPanelProps {
   isVerifiedAdmin: boolean;
   isVerifiedModerator: boolean;
   moderatorUids: Set<string>;
+  teamAdminUids?: Set<string>;
   mutedUsers: MutedUserRecord[];
+  groups?: ChatGroupRecord[];
+  onGroupDeleted?: (groupId: string) => void;
   onInspectProfile?: (profile: PublicProfile) => void;
 }
 
@@ -61,10 +68,13 @@ export default function ModeratorPanel({
   isVerifiedAdmin,
   isVerifiedModerator,
   moderatorUids,
+  teamAdminUids,
   mutedUsers,
+  groups = [],
+  onGroupDeleted,
   onInspectProfile
 }: ModeratorPanelProps) {
-  const [tab, setTab] = useState<'mute' | 'market'>('mute');
+  const [tab, setTab] = useState<'mute' | 'market' | 'groups'>('mute');
   const [members, setMembers] = useState<PublicProfile[]>([]);
   const [memberSearch, setMemberSearch] = useState('');
   const [marketItems, setMarketItems] = useState<MarketplaceItemRecord[]>([]);
@@ -79,6 +89,7 @@ export default function ModeratorPanel({
 
   const [rejectTarget, setRejectTarget] = useState<MarketplaceItemRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [confirmDeleteGroupId, setConfirmDeleteGroupId] = useState<string | null>(null);
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -129,7 +140,7 @@ export default function ModeratorPanel({
     const q = marketSearch.trim().toLowerCase();
     return marketItems.filter((item) => {
       if (item.status !== 'available') return false;
-      if (!isVerifiedAdmin && item.sellerIsDao) return false;
+      if (!isVerifiedAdmin && (item.sellerIsDao || Boolean(teamAdminUids?.has(item.sellerUid)))) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -137,7 +148,12 @@ export default function ModeratorPanel({
         item.category.toLowerCase().includes(q)
       );
     });
-  }, [marketItems, marketSearch, isVerifiedAdmin]);
+  }, [marketItems, marketSearch, isVerifiedAdmin, teamAdminUids]);
+
+  const publicGroups = useMemo(
+    () => groups.filter((g) => g.visibility === 'public'),
+    [groups]
+  );
 
   const rejectedListings = useMemo(
     () => marketItems.filter((item) => item.status === 'rejected').slice(0, 15),
@@ -218,6 +234,31 @@ export default function ModeratorPanel({
     }
   };
 
+  const handleDeletePublicGroup = async (grp: ChatGroupRecord) => {
+    if (grp.visibility !== 'public') {
+      setErrorMsg('Moderator hanya dapat menghapus grup publik.');
+      return;
+    }
+    setErrorMsg(null);
+    setFeedback(null);
+    setBusyId(grp.id);
+    try {
+      await deleteChatGroup({
+        groupId: grp.id,
+        actorUid: myProfile.uid,
+        isOwnerAdmin: isVerifiedAdmin,
+        isModerator: isVerifiedModerator
+      });
+      onGroupDeleted?.(grp.id);
+      setConfirmDeleteGroupId(null);
+      setFeedback(`Grup publik "${grp.name}" berhasil dihapus.`);
+    } catch (err: any) {
+      setErrorMsg(formatFriendlyError(err, 'Gagal menghapus grup publik.'));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <div className="space-y-5 text-[#f2f3f5]">
       <div className="border-b border-white/[0.07] pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -228,11 +269,11 @@ export default function ModeratorPanel({
             <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
           </div>
           <p className="text-xs text-[#949ba4]">
-            Kelola mute berbatas waktu untuk member dan tinjau dagangan Marketplace yang melanggar aturan.
+            Kelola mute berbatas waktu untuk member, tinjau dagangan Marketplace, serta hapus grup publik yang melanggar aturan.
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setTab('mute')}
@@ -256,6 +297,18 @@ export default function ModeratorPanel({
           >
             <Store className="size-3.5" />
             <span>Moderasi Pasar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('groups')}
+            className={`min-h-[40px] px-3.5 py-2 text-xs font-semibold rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors ${
+              tab === 'groups'
+                ? 'bg-[#23a55a] text-white'
+                : 'bg-[#1e1f22] border border-white/[0.07] text-[#b5bac1] hover:text-white'
+            }`}
+          >
+            <Globe className="size-3.5" />
+            <span>Grup Publik ({publicGroups.length})</span>
           </button>
         </div>
       </div>
@@ -287,7 +340,8 @@ export default function ModeratorPanel({
               <div className="space-y-2 max-h-[420px] overflow-y-auto oc-scrollbar pr-1">
                 {activeMutes.map((m) => {
                   const targetIsMod = moderatorUids.has(m.uid);
-                  const canUnmute = isVerifiedAdmin || !targetIsMod;
+                  const targetIsTeamAdm = Boolean(teamAdminUids?.has(m.uid));
+                  const canUnmute = isVerifiedAdmin || (!targetIsMod && !targetIsTeamAdm);
                   return (
                     <div
                       key={m.uid}
@@ -339,10 +393,12 @@ export default function ModeratorPanel({
             <div className="space-y-1.5 max-h-[420px] overflow-y-auto oc-scrollbar pr-1">
               {filteredMembers.map((member) => {
                 const p = calculateCultivationProgress(member.exp, member.isDaoSovereign);
-                const isTargetMod = moderatorUids.has(member.uid) && !member.isDaoSovereign;
+                const isTargetTeamAdm = Boolean(teamAdminUids?.has(member.uid)) && !member.isDaoSovereign;
+                const isTargetMod = moderatorUids.has(member.uid) && !member.isDaoSovereign && !isTargetTeamAdm;
                 const isProtected =
                   member.uid === myProfile.uid ||
                   member.isDaoSovereign ||
+                  isTargetTeamAdm ||
                   (!isVerifiedAdmin && isTargetMod);
                 const activeMute = activeMuteByUid[member.uid];
 
@@ -508,6 +564,68 @@ export default function ModeratorPanel({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'groups' && (
+        <div className="bg-[#1e1f22] border border-white/[0.07] rounded-xl p-4 space-y-3">
+          <div className="border-b border-white/[0.06] pb-3">
+            <h4 className="text-xs font-bold text-[#f2f3f5] uppercase tracking-wider flex items-center gap-1.5">
+              <Globe className="size-4 text-[#23a55a]" />
+              <span>Daftar Grup Publik Chatroom ({publicGroups.length})</span>
+            </h4>
+            <p className="text-[11px] text-[#949ba4] mt-1">
+              Moderator dapat menghapus grup publik yang tidak sesuai ketentuan komunitas. Grup privat hanya terlihat dan dikelola oleh Owner Administrator.
+            </p>
+          </div>
+
+          {publicGroups.length === 0 ? (
+            <p className="text-xs text-[#80848e] py-8 text-center">Belum ada grup publik aktif.</p>
+          ) : (
+            <div className="space-y-2 max-h-[420px] overflow-y-auto oc-scrollbar pr-1">
+              {publicGroups.map((grp) => (
+                <div
+                  key={grp.id}
+                  className="p-3 bg-[#111214] border border-white/[0.06] rounded-xl flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#f2f3f5] truncate">{grp.name}</div>
+                    <div className="text-[11px] text-[#80848e] truncate">
+                      {grp.description || 'Tidak ada deskripsi'} · {grp.memberCount} anggota
+                    </div>
+                  </div>
+                  {confirmDeleteGroupId === grp.id ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyId === grp.id}
+                        onClick={() => void handleDeletePublicGroup(grp)}
+                        className="min-h-[34px] px-3 bg-[#da373c] hover:bg-[#be2d32] text-white font-bold rounded-lg cursor-pointer"
+                      >
+                        Konfirmasi Hapus
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteGroupId(null)}
+                        className="min-h-[34px] px-2.5 bg-[#2b2d31] text-[#dbdee1] rounded-lg cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteGroupId(grp.id)}
+                      className="min-h-[34px] px-3 bg-[#da373c]/15 hover:bg-[#da373c]/30 border border-[#da373c]/35 text-[#ff8b8e] font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>Hapus Grup</span>
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>

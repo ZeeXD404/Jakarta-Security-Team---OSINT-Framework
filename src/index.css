@@ -315,11 +315,60 @@
   0%, 49% { opacity: 1; }
   50%, 100% { opacity: 0; }
 }
+@keyframes oc-badge-matrix {
+  0% { transform: translateY(-28px); opacity: 0.25; }
+  50% { opacity: 0.85; }
+  100% { transform: translateY(34px); opacity: 0.2; }
+}
+@keyframes oc-badge-aurora {
+  0%, 100% { transform: translateX(-8px) skewX(-6deg); opacity: 0.45; }
+  50% { transform: translateX(12px) skewX(6deg); opacity: 0.85; }
+}
+@keyframes oc-badge-prism {
+  0% { filter: hue-rotate(0deg); }
+  100% { filter: hue-rotate(360deg); }
+}
+@keyframes oc-badge-radar {
+  0% { stroke-dashoffset: 40; }
+  100% { stroke-dashoffset: 0; }
+}
+@keyframes jst-chibi-float {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-3px) rotate(1.5deg); }
+}
+@keyframes jst-vip-twinkle {
+  0%, 100% { opacity: 0.45; transform: scale(0.82); }
+  50% { opacity: 1; transform: scale(1.18); }
+}
+
+.jst-chibi-companion {
+  animation: jst-chibi-float 2.9s ease-in-out infinite;
+  transform-origin: bottom center;
+  will-change: transform;
+}
+
+.jst-vip-chibi-sprite {
+  position: absolute;
+  right: -28%;
+  bottom: -6%;
+  height: 76%;
+  width: auto;
+  max-width: none;
+  object-fit: contain;
+  pointer-events: none;
+  z-index: 20;
+  image-rendering: auto;
+}
+
+.jst-vip-spark {
+  animation: jst-vip-twinkle 2.1s ease-in-out infinite;
+  will-change: transform, opacity;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .oc-badge-anim {
+  .oc-badge-anim,
+  .jst-chibi-companion,
+  .jst-vip-spark {
     animation: none !important;
   }
 }
-
-

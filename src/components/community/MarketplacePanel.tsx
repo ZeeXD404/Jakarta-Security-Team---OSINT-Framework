@@ -35,14 +35,16 @@ import {
   updateMarketplaceItemStatus,
   updateMarketplaceOrderStatus
 } from '../../services/communityService';
-import { SYSTEM_MODERATOR_BADGE } from '../../shared/achievementBadges';
+import { SYSTEM_MODERATOR_BADGE, SYSTEM_TEAM_ADMIN_BADGE } from '../../shared/achievementBadges';
 import LuxuryAvatarFrame from './LuxuryAvatarFrame';
 import AchievementBadgeSvg from './AchievementBadgeSvg';
 
 interface MarketplacePanelProps {
   myProfile: PublicProfile;
   isVerifiedAdmin?: boolean;
+  isVerifiedTeamAdmin?: boolean;
   isVerifiedModerator?: boolean;
+  teamAdminUids?: Set<string>;
   moderatorUids?: Set<string>;
   onInspectSeller?: (uid: string) => void;
 }
@@ -69,11 +71,13 @@ function formatDateTime(ms: number): string {
 export default function MarketplacePanel({
   myProfile,
   isVerifiedAdmin = false,
+  isVerifiedTeamAdmin = false,
   isVerifiedModerator = false,
+  teamAdminUids,
   moderatorUids,
   onInspectSeller
 }: MarketplacePanelProps) {
-  const isStaff = isVerifiedAdmin || isVerifiedModerator;
+  const isStaff = isVerifiedAdmin || isVerifiedTeamAdmin || isVerifiedModerator;
 
   const [subTab, setSubTab] = useState<MarketSubTab>('browse');
   const [items, setItems] = useState<MarketplaceItemRecord[]>([]);
@@ -327,11 +331,13 @@ export default function MarketplacePanel({
   const renderItemCard = (item: MarketplaceItemRecord) => {
     const safeImg = sanitizeSafeMediaUrl(item.imageUrl, 125000);
     const isMine = item.sellerUid === myProfile.uid;
+    const isSellerTeamAdmin = Boolean(teamAdminUids?.has(item.sellerUid)) && !item.sellerIsDao;
+    const isSellerMod = !isSellerTeamAdmin && Boolean(moderatorUids?.has(item.sellerUid)) && !item.sellerIsDao;
     const canDelete = isMine || isVerifiedAdmin;
     const canReject =
       item.status !== 'rejected' &&
-      (isVerifiedAdmin || (isVerifiedModerator && !item.sellerIsDao));
-    const isSellerMod = Boolean(moderatorUids?.has(item.sellerUid)) && !item.sellerIsDao;
+      (isVerifiedAdmin ||
+        ((isVerifiedTeamAdmin || isVerifiedModerator) && !item.sellerIsDao && !isSellerTeamAdmin));
     const isBusy = busyActionId === item.id;
 
     return (
@@ -417,6 +423,9 @@ export default function MarketplacePanel({
                   <div className="text-xs font-semibold text-[#f2f3f5] truncate flex items-center gap-1">
                     <span className="truncate">{item.sellerName}</span>
                     {item.sellerIsDao && <Crown className="size-3 text-[#f0b232] shrink-0" />}
+                    {isSellerTeamAdmin && (
+                      <AchievementBadgeSvg badge={SYSTEM_TEAM_ADMIN_BADGE} variant="compact" />
+                    )}
                     {isSellerMod && (
                       <AchievementBadgeSvg badge={SYSTEM_MODERATOR_BADGE} variant="compact" />
                     )}

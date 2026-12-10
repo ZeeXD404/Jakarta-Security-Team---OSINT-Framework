@@ -23,9 +23,24 @@ if [ -z "$ICON_SRC" ]; then
   exit 1
 fi
 
+# Source favicon.ico is 716x716 with the circular JST Garuda emblem centered at (358, 348)
+# measuring ~262x261px. Cropping tight centered views ensures full-bleed APK & adaptive icons
+# where the JST emblem occupies the entire Android adaptive safe zone without looking tiny.
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+LEGACY_SRC="$TMP_DIR/legacy_fullbleed.png"
+ADAPTIVE_SRC="$TMP_DIR/adaptive_fg.png"
+
+# Tight crop (310x310 around crest center -> crest fills ~85% of square icon)
+convert "$ICON_SRC" -crop 310x310+203+193 +repage PNG32:"$LEGACY_SRC"
+
+# Adaptive foreground crop (412x412 around crest center -> crest fills ~64% of 108dp canvas, matching Android's 66% safe zone edge-to-edge)
+convert "$ICON_SRC" -crop 412x412+152+142 +repage PNG32:"$ADAPTIVE_SRC"
+
 mkdir -p public
-convert "$ICON_SRC" -resize 192x192 PNG32:"public/icon-192.png"
-convert "$ICON_SRC" -resize 512x512 PNG32:"public/icon-512.png"
+convert "$LEGACY_SRC" -resize 192x192 PNG32:"public/icon-192.png"
+convert "$LEGACY_SRC" -resize 512x512 PNG32:"public/icon-512.png"
 
 declare -A LAUNCHER_SIZES=(
   ["mdpi"]=48
@@ -47,13 +62,10 @@ for density in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
   dir="$RES_DIR/mipmap-$density"
   lsize="${LAUNCHER_SIZES[$density]}"
   fsize="${FOREGROUND_SIZES[$density]}"
-  fg_inner=$(( fsize * 66 / 100 ))
   mkdir -p "$dir"
-  convert "$ICON_SRC" -resize "${lsize}x${lsize}" PNG32:"$dir/ic_launcher.png"
-  convert "$ICON_SRC" -resize "${lsize}x${lsize}" PNG32:"$dir/ic_launcher_round.png"
-  convert -size "${fsize}x${fsize}" xc:none \
-    \( "$ICON_SRC" -resize "${fg_inner}x${fg_inner}" \) \
-    -gravity center -composite PNG32:"$dir/ic_launcher_foreground.png"
+  convert "$LEGACY_SRC" -resize "${lsize}x${lsize}" PNG32:"$dir/ic_launcher.png"
+  convert "$LEGACY_SRC" -resize "${lsize}x${lsize}" PNG32:"$dir/ic_launcher_round.png"
+  convert "$ADAPTIVE_SRC" -resize "${fsize}x${fsize}" PNG32:"$dir/ic_launcher_foreground.png"
 done
 
 make_splash() {
@@ -61,10 +73,10 @@ make_splash() {
   local w="$2"
   local h="$3"
   local min_dim=$(( w < h ? w : h ))
-  local logo_sz=$(( min_dim * 40 / 100 ))
+  local logo_sz=$(( min_dim * 44 / 100 ))
   mkdir -p "$(dirname "$out")"
-  convert -size "${w}x${h}" "xc:#0a0a0a" \
-    \( "$ICON_SRC" -resize "${logo_sz}x${logo_sz}" \) \
+  convert -size "${w}x${h}" "xc:#050505" \
+    \( "$LEGACY_SRC" -resize "${logo_sz}x${logo_sz}" \) \
     -gravity center -composite PNG32:"$out"
 }
 

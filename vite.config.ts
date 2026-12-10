@@ -19,7 +19,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         workbox: {
           navigateFallbackDenylist: [/^\/api\//],
-          globIgnores: ['**/*.mmdb', '**/assets/db/**', '**/assets/ocr/**', '**/assets/pdf/**', '**/assets/dc-decorations/**', '**/assets/discord-nameplates/**'],
+          globIgnores: ['**/*.mmdb', '**/assets/db/**', '**/assets/ocr/**', '**/assets/pdf/**', '**/assets/dc-decorations/**', '**/assets/discord-nameplates/**', '**/assets/vip-chibi/**'],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024
         },
         manifest: {

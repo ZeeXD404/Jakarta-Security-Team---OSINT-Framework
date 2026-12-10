@@ -2,7 +2,9 @@ import React, { useId } from 'react';
 import {
   AchievementBadgeRecord,
   BADGE_SPEED_OPTIONS,
+  BadgeGlowLevel,
   BadgeIconKey,
+  BadgeShape,
   sanitizeHexColor
 } from '../../shared/achievementBadges';
 
@@ -13,6 +15,8 @@ interface AchievementBadgeSvgProps {
     | 'subtitle'
     | 'style'
     | 'icon'
+    | 'shape'
+    | 'glowLevel'
     | 'primaryColor'
     | 'secondaryColor'
     | 'bgColor'
@@ -184,14 +188,96 @@ function renderVectorIcon(icon: BadgeIconKey, stroke: string) {
           <path d="M7.5 10l3 2.5-3 2.5m5 0h4" />
         </g>
       );
+    case 'music':
+      return (
+        <g stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <path d="M9 17.5V6l10-2v11.5" />
+          <circle cx="6.5" cy="17.5" r="2.5" />
+          <circle cx="16.5" cy="15.5" r="2.5" />
+        </g>
+      );
+    case 'headphones':
+      return (
+        <g stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <path d="M4 14v-2a8 8 0 0 1 16 0v2" />
+          <rect x="3.5" y="13.5" width="3.5" height="6" rx="1.4" />
+          <rect x="17" y="13.5" width="3.5" height="6" rx="1.4" />
+        </g>
+      );
+    case 'sparkles':
+      return (
+        <g stroke={stroke} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3z" />
+          <path d="M18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
+        </g>
+      );
+    case 'dragon':
+      return (
+        <path
+          d="M5 17c1-5 5-9 10-10l4 2-3 3 3 3-4 2c-3 1-6 2-10 0zm4-9l-2-4m6 3l1-4"
+          stroke={stroke}
+          strokeWidth="1.9"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      );
+    case 'lightning':
+      return (
+        <path
+          d="M13 2L4 14h6l-1 8 11-13h-6.5L13 2z"
+          stroke={stroke}
+          strokeWidth="1.9"
+          strokeLinejoin="round"
+          fill="none"
+        />
+      );
+    case 'lock':
+      return (
+        <g stroke={stroke} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <rect x="5" y="10.5" width="14" height="10" rx="2" />
+          <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3M12 14.5v2.2" />
+        </g>
+      );
+    case 'globe':
+      return (
+        <g stroke={stroke} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <circle cx="12" cy="12" r="8.5" />
+          <ellipse cx="12" cy="12" rx="4" ry="8.5" />
+          <path d="M3.8 12h16.4" />
+        </g>
+      );
+    case 'cpu':
+      return (
+        <g stroke={stroke} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" fill="none">
+          <rect x="7" y="7" width="10" height="10" rx="1.5" />
+          <rect x="10" y="10" width="4" height="4" />
+          <path d="M9.5 4v3M14.5 4v3M9.5 17v3M14.5 17v3M4 9.5h3M4 14.5h3M17 9.5h3M17 14.5h3" />
+        </g>
+      );
     default:
       return <circle cx="12" cy="12" r="6" stroke={stroke} strokeWidth="2" fill="none" />;
   }
 }
 
+function getShapePath(shape: BadgeShape): string {
+  switch (shape) {
+    case 'cyber':
+      return 'M 14 1.5 L 318.5 1.5 L 318.5 53 L 306 66.5 L 1.5 66.5 L 1.5 14 Z';
+    case 'shield':
+      return 'M 12 1.5 L 308 1.5 L 318.5 14 L 318.5 48 L 302 66.5 L 18 66.5 L 1.5 48 L 1.5 14 Z';
+    case 'ribbon':
+      return 'M 1.5 1.5 L 318.5 1.5 L 308 34 L 318.5 66.5 L 1.5 66.5 L 12 34 Z';
+    case 'hex':
+      return 'M 20 1.5 L 300 1.5 L 318.5 34 L 300 66.5 L 20 66.5 L 1.5 34 Z';
+    case 'rounded':
+    default:
+      return 'M 12.5 1.5 L 307.5 1.5 A 11 11 0 0 1 318.5 12.5 L 318.5 55.5 A 11 11 0 0 1 307.5 66.5 L 12.5 66.5 A 11 11 0 0 1 1.5 55.5 L 1.5 12.5 A 11 11 0 0 1 12.5 1.5 Z';
+  }
+}
+
 /**
- * Pure React animated SVG Achievement Badge inspired by fatcorn753/github-profile-badge.
- * Uses zero dangerouslySetInnerHTML, sanitized hex colors, and React useId() scoped SVG defs.
+ * Pure React animated SVG Achievement Badge with expanded styles, shapes, glow levels, & 24 vector icons.
  */
 export default function AchievementBadgeSvg({
   badge,
@@ -205,6 +291,8 @@ export default function AchievementBadgeSvg({
   const textCol = sanitizeHexColor(badge.textColor, '#ffffff');
   const title = (badge.name || 'BADGE').slice(0, 28);
   const subtitle = (badge.subtitle || '').slice(0, 64);
+  const shape: BadgeShape = badge.shape || 'rounded';
+  const glowLevel: BadgeGlowLevel = badge.glowLevel || 'medium';
 
   const speedFactor =
     BADGE_SPEED_OPTIONS.find((s) => s.key === badge.speed)?.factor ?? 1;
@@ -214,26 +302,33 @@ export default function AchievementBadgeSvg({
   const durHolo = `${(3.4 * speedFactor).toFixed(2)}s`;
   const durBurst = `${(2.2 * speedFactor).toFixed(2)}s`;
   const durCursor = `${(1.1 * speedFactor).toFixed(2)}s`;
+  const durPrism = `${(6.5 * speedFactor).toFixed(2)}s`;
 
   if (variant === 'compact') {
     const labelText = title.slice(0, 16);
+    const compactRoundedClass =
+      shape === 'cyber'
+        ? 'rounded-none border-l-2'
+        : shape === 'hex'
+        ? 'rounded-full'
+        : 'rounded-[5px]';
     return (
       <span
         title={subtitle ? `${title} — ${subtitle}` : title}
-        className={`inline-flex items-center gap-1 px-1.5 py-[2px] rounded-[5px] text-[10px] font-bold tracking-wide leading-none select-none align-middle relative overflow-hidden shrink-0 ${className}`}
+        className={`inline-flex items-center gap-1 px-1.5 py-[2px] ${compactRoundedClass} text-[10px] font-bold tracking-wide leading-none select-none align-middle relative overflow-hidden shrink-0 ${className}`}
         style={{
           backgroundColor: bg,
           color: textCol,
           border: `1px solid ${primary}88`,
           boxShadow:
-            badge.style === 'neon'
-              ? `0 0 8px ${primary}45`
+            glowLevel === 'intense' || badge.style === 'neon' || badge.style === 'prism'
+              ? `0 0 9px ${primary}55`
               : badge.style === 'royal'
-                ? `inset 0 0 0 1px ${secondary}35`
+                ? `inset 0 0 0 1px ${secondary}45`
                 : undefined
         }}
       >
-        {badge.style === 'holo' && (
+        {(badge.style === 'holo' || badge.style === 'prism') && (
           <span
             aria-hidden="true"
             className="oc-badge-anim pointer-events-none absolute inset-y-0 w-6 opacity-35"
@@ -252,7 +347,7 @@ export default function AchievementBadgeSvg({
         </svg>
         <span
           className={`relative z-10 whitespace-nowrap ${
-            badge.style === 'terminal' ? 'font-mono text-[9.5px]' : ''
+            badge.style === 'terminal' || badge.style === 'matrix' ? 'font-mono text-[9.5px]' : ''
           }`}
         >
           {labelText}
@@ -266,6 +361,8 @@ export default function AchievementBadgeSvg({
   const holoId = `oc_h_${uid}`;
   const glowId = `oc_gl_${uid}`;
   const gridId = `oc_gr_${uid}`;
+  const shapePath = getShapePath(shape);
+  const glowDeviation = glowLevel === 'intense' ? '3.4' : glowLevel === 'soft' ? '1.4' : '2.4';
 
   return (
     <div
@@ -293,10 +390,10 @@ export default function AchievementBadgeSvg({
             <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
           </linearGradient>
           <clipPath id={clipId}>
-            <rect x="1.5" y="1.5" width="317" height="65" rx="11" />
+            <path d={shapePath} />
           </clipPath>
           <filter id={glowId} x="-15%" y="-25%" width="130%" height="150%">
-            <feGaussianBlur stdDeviation="2.6" result="blur" />
+            <feGaussianBlur stdDeviation={glowDeviation} result="blur" />
             <feMerge>
               <feMergeNode in="blur" />
               <feMergeNode in="SourceGraphic" />
@@ -307,24 +404,24 @@ export default function AchievementBadgeSvg({
               d="M 14 0 L 0 0 0 14"
               fill="none"
               stroke={primary}
-              strokeOpacity="0.1"
+              strokeOpacity="0.11"
               strokeWidth="0.7"
             />
           </pattern>
         </defs>
 
-        {/* Outer Glow Aura for Neon / Explosion */}
-        {(badge.style === 'neon' || badge.style === 'explosion') && (
-          <rect
-            x="2"
-            y="2"
-            width="316"
-            height="64"
-            rx="11"
+        {/* Outer Glow Aura */}
+        {(glowLevel === 'intense' ||
+          badge.style === 'neon' ||
+          badge.style === 'explosion' ||
+          badge.style === 'prism' ||
+          badge.style === 'flame') && (
+          <path
+            d={shapePath}
             fill="none"
             stroke={`url(#${gradId})`}
-            strokeWidth="2.5"
-            opacity="0.35"
+            strokeWidth={glowLevel === 'intense' ? '3' : '2.2'}
+            opacity={glowLevel === 'intense' ? '0.45' : '0.32'}
             filter={`url(#${glowId})`}
           />
         )}
@@ -334,7 +431,20 @@ export default function AchievementBadgeSvg({
           <rect x="0" y="0" width="320" height="68" fill={bg} />
 
           {/* Ambient gradient wash */}
-          <rect x="0" y="0" width="320" height="68" fill={`url(#${gradId})`} opacity="0.11" />
+          <rect
+            x="0"
+            y="0"
+            width="320"
+            height="68"
+            fill={`url(#${gradId})`}
+            opacity={badge.style === 'prism' ? '0.22' : '0.11'}
+            className={badge.style === 'prism' ? 'oc-badge-anim' : undefined}
+            style={
+              badge.style === 'prism'
+                ? { animation: `oc-badge-prism ${durPrism} linear infinite` }
+                : undefined
+            }
+          />
 
           {/* Style-specific background effects */}
           {badge.style === 'glitch' && (
@@ -351,11 +461,7 @@ export default function AchievementBadgeSvg({
                 className="oc-badge-anim"
                 style={{ animation: `oc-badge-scan ${durScan} linear infinite` }}
               />
-              <path
-                d="M276 0 L320 0 L320 68 L298 68 Z"
-                fill={secondary}
-                opacity="0.14"
-              />
+              <path d="M276 0 L320 0 L320 68 L298 68 Z" fill={secondary} opacity="0.14" />
             </>
           )}
 
@@ -385,13 +491,12 @@ export default function AchievementBadgeSvg({
               />
               <circle cx="272" cy="18" r="2.2" fill={secondary} opacity="0.85" />
               <circle cx="294" cy="46" r="1.8" fill={primary} opacity="0.85" />
-              <circle cx="250" cy="52" r="1.4" fill={textCol} opacity="0.65" />
             </g>
           )}
 
-          {badge.style === 'holo' && (
+          {(badge.style === 'holo' || badge.style === 'prism') && (
             <>
-              <rect x="0" y="0" width="320" height="68" fill={`url(#${gridId})`} opacity="0.55" />
+              <rect x="0" y="0" width="320" height="68" fill={`url(#${gridId})`} opacity="0.5" />
               <rect
                 x="-60"
                 y="0"
@@ -432,27 +537,82 @@ export default function AchievementBadgeSvg({
             </>
           )}
 
+          {badge.style === 'matrix' && (
+            <g className="oc-badge-anim" style={{ animation: `oc-badge-matrix ${durScan} linear infinite` }}>
+              {[218, 236, 254, 272, 290, 304].map((xPos, i) => (
+                <text
+                  key={xPos}
+                  x={xPos}
+                  y={16 + (i % 3) * 14}
+                  fill={primary}
+                  opacity={0.28 + (i % 2) * 0.2}
+                  fontSize="9"
+                  fontFamily="JetBrains Mono, ui-monospace, monospace"
+                >
+                  {i % 2 === 0 ? '01' : '10'}
+                </text>
+              ))}
+            </g>
+          )}
+
+          {badge.style === 'aurora' && (
+            <g className="oc-badge-anim" style={{ animation: `oc-badge-aurora ${durNeon} ease-in-out infinite` }}>
+              <path
+                d="M0 50 Q80 18 165 44 T320 26 L320 68 L0 68 Z"
+                fill={`url(#${gradId})`}
+                opacity="0.22"
+              />
+              <path d="M0 38 Q95 62 190 28 T320 42" fill="none" stroke={secondary} strokeWidth="1.2" opacity="0.45" />
+            </g>
+          )}
+
+          {badge.style === 'cybergrid' && (
+            <>
+              <rect x="0" y="0" width="320" height="68" fill={`url(#${gridId})`} />
+              <path d="M8 18 V8 H20 M312 18 V8 H300 M8 50 V60 H20 M312 50 V60 H300" fill="none" stroke={secondary} strokeWidth="1.8" opacity="0.75" />
+              <line
+                x1="64"
+                y1="56"
+                x2="302"
+                y2="56"
+                stroke={primary}
+                strokeWidth="1.2"
+                strokeDasharray="6 4"
+                className="oc-badge-anim"
+                style={{ animation: `oc-badge-radar ${durScan} linear infinite` }}
+              />
+            </>
+          )}
+
+          {badge.style === 'flame' && (
+            <>
+              <path d="M0 68 Q75 40 160 56 T320 44 L320 68 Z" fill={primary} opacity="0.24" />
+              <circle cx="286" cy="48" r="2.2" fill={secondary} className="oc-badge-anim" style={{ animation: `oc-badge-burst ${durBurst} ease-in-out infinite` }} />
+              <circle cx="268" cy="22" r="1.8" fill={primary} className="oc-badge-anim" style={{ animation: `oc-badge-burst ${durNeon} ease-in-out infinite` }} />
+            </>
+          )}
+
           {/* Left Icon Medallion */}
           <rect
-            x="14"
+            x="16"
             y="14"
             width="40"
             height="40"
-            rx="10"
+            rx={shape === 'cyber' ? '4' : '10'}
             fill={bg}
             stroke={`url(#${gradId})`}
             strokeWidth="1.6"
           />
           <rect
-            x="14"
+            x="16"
             y="14"
             width="40"
             height="40"
-            rx="10"
+            rx={shape === 'cyber' ? '4' : '10'}
             fill={`url(#${gradId})`}
             opacity="0.16"
           />
-          <g transform="translate(22, 22)">
+          <g transform="translate(24, 22)">
             {renderVectorIcon(badge.icon, primary)}
           </g>
 
@@ -460,7 +620,7 @@ export default function AchievementBadgeSvg({
           {badge.style === 'glitch' && (
             <>
               <text
-                x="66"
+                x="68"
                 y={subtitle ? '31' : '39'}
                 fill={primary}
                 fontSize="15.5"
@@ -473,7 +633,7 @@ export default function AchievementBadgeSvg({
                 {title}
               </text>
               <text
-                x="66"
+                x="68"
                 y={subtitle ? '31' : '39'}
                 fill={secondary}
                 fontSize="15.5"
@@ -489,14 +649,14 @@ export default function AchievementBadgeSvg({
           )}
 
           <text
-            x="66"
+            x="68"
             y={subtitle ? '31' : '39'}
             fill={textCol}
-            fontSize={badge.style === 'terminal' ? '14.5' : '15.5'}
+            fontSize={badge.style === 'terminal' || badge.style === 'matrix' ? '14.5' : '15.5'}
             fontWeight="800"
             letterSpacing={badge.style === 'terminal' ? '0.4' : '0.8'}
             fontFamily={
-              badge.style === 'terminal'
+              badge.style === 'terminal' || badge.style === 'matrix'
                 ? 'JetBrains Mono, ui-monospace, monospace'
                 : 'Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif'
             }
@@ -523,33 +683,29 @@ export default function AchievementBadgeSvg({
           {/* Optional Subtitle */}
           {subtitle && (
             <text
-              x="66"
+              x="68"
               y="48"
               fill={textCol}
               fillOpacity="0.72"
               fontSize="10.5"
               fontWeight="500"
               fontFamily={
-                badge.style === 'terminal'
+                badge.style === 'terminal' || badge.style === 'matrix'
                   ? 'JetBrains Mono, ui-monospace, monospace'
                   : 'Plus Jakarta Sans, ui-sans-serif, system-ui, sans-serif'
               }
             >
-              {subtitle.length > 36 ? `${subtitle.slice(0, 35)}…` : subtitle}
+              {subtitle.length > 35 ? `${subtitle.slice(0, 34)}…` : subtitle}
             </text>
           )}
         </g>
 
         {/* Crisp Outer Border */}
-        <rect
-          x="1.5"
-          y="1.5"
-          width="317"
-          height="65"
-          rx="11"
+        <path
+          d={shapePath}
           fill="none"
           stroke={`url(#${gradId})`}
-          strokeWidth={badge.style === 'neon' ? '1.8' : '1.4'}
+          strokeWidth={badge.style === 'neon' || glowLevel === 'intense' ? '1.9' : '1.4'}
           className={badge.style === 'neon' ? 'oc-badge-anim' : undefined}
           style={
             badge.style === 'neon'
