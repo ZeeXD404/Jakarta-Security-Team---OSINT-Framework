@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Ban,
   Bell,
+  BookOpen,
   Check,
   Clock,
   Copy,
@@ -32,7 +33,6 @@ import {
   Sparkles,
   Store,
   Trash2,
-  Tv,
   UserCircle2,
   Users,
   Volume2,
@@ -130,7 +130,7 @@ import AdminBanPanel from './community/AdminBanPanel';
 import ModeratorPanel from './community/ModeratorPanel';
 import TeamAdminPanel from './community/TeamAdminPanel';
 import MusicRoomPanel from './community/MusicRoomPanel';
-import { AnimeStreamingPanel, type StartNobarPayload } from './community/AnimeStreamingPanel';
+import { ComicReaderPanel, type StartReadingPartyPayload } from './community/ComicReaderPanel';
 import { GroupWatchPartyPanel } from './community/GroupWatchPartyPanel';
 import { ChannelInfoPanel } from './community/ChannelInfoPanel';
 import { tacticalAudio } from '../utils/tacticalAudio';
@@ -1345,8 +1345,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     }
   };
 
-  const handleAnimeExpGranted = (exp: number) => {
-    setExpToast(`+${exp} EXP Selesai Nonton`);
+  const handleComicExpGranted = (exp: number) => {
+    setExpToast(`+${exp} EXP Selesai Baca`);
     if (expToastTimerRef.current) clearTimeout(expToastTimerRef.current);
     expToastTimerRef.current = setTimeout(() => setExpToast(null), 3500);
   };
@@ -1372,9 +1372,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
     }
   };
 
-  const handleStartNobarInGroup = async (payload: StartNobarPayload) => {
+  const handleStartReadingPartyInGroup = async (payload: StartReadingPartyPayload) => {
     if (!myProfile || !isStaff) {
-      throw new Error('Hanya Moderator atau Admin yang dapat memulai Nobar.');
+      throw new Error('Hanya Moderator atau Admin yang dapat memulai Baca Bareng.');
     }
     let targetGroup = groups.find((g) => g.id === payload.groupId) || null;
     const alreadyMember = await checkIsGroupMember(payload.groupId, myProfile.uid);
@@ -1386,7 +1386,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       });
     }
     if (!targetGroup) {
-      throw new Error('Grup tujuan Nobar tidak ditemukan.');
+      throw new Error('Grup tujuan Baca Bareng tidak ditemukan.');
     }
 
     await upsertWatchPartyState({
@@ -1394,16 +1394,16 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
       actor: myProfile,
       seriesSlug: payload.seriesSlug,
       seriesTitle: payload.seriesTitle,
-      episodeSlug: payload.episodeSlug,
-      episodeTitle: payload.episodeTitle,
-      posterUrl: payload.posterUrl,
-      streamUrl: payload.mirror.directVideoUrl || '',
-      embedUrl: payload.mirror.embedUrl || '',
-      streamKind: payload.mirror.streamKind,
-      serverName: payload.mirror.serverName,
-      resolution: payload.mirror.resolution,
+      episodeSlug: payload.chapterSlug,
+      episodeTitle: payload.chapterTitle,
+      posterUrl: payload.coverUrl,
+      streamUrl: 'https://komiku.org/',
+      embedUrl: '',
+      streamKind: 'iframe',
+      serverName: payload.provider,
+      resolution: 'Auto',
       isPlaying: true,
-      positionSec: 0,
+      positionSec: 1,
       playbackRate: 1,
       takeOverHost: true,
       actorIsStaff: isStaff
@@ -1767,9 +1767,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             : stageView === 'group_call'
               ? `Suara · ${activeGroup?.name || 'Grup'}`
               : stageView === 'group_nobar'
-                ? `Nobar · ${activeGroup?.name || 'Grup'}`
+                ? `Baca Bareng · ${activeGroup?.name || 'Grup'}`
                 : stageView === 'anime'
-                  ? 'Anime & Donghua'
+                  ? 'JST Readers'
                   : stageView === 'profile'
                     ? 'Profil & Peringkat'
                     : stageView === 'marketplace'
@@ -1961,14 +1961,14 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             <button
               type="button"
               onClick={() => openNonChatView('anime')}
-              title="Streaming Anime & Donghua (+100 EXP)"
+              title="JST Readers · Baca Manhwa, Manhua, Manga (+100 EXP)"
               className={`w-11 h-11 rounded-full hover:rounded-2xl flex items-center justify-center cursor-pointer transition-all shrink-0 ${
                 stageView === 'anime'
                   ? `${theme.accentBg} text-white rounded-2xl`
-                  : 'bg-[#313338] text-zinc-300 hover:bg-[#404249] hover:text-white'
+                  : 'bg-[#313338] text-teal-300 hover:bg-[#404249] hover:text-white'
               }`}
             >
-              <Tv className="size-4" />
+              <BookOpen className="size-4" />
             </button>
 
             <button
@@ -2214,9 +2214,9 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                   }`}
                 >
                   <span className="flex items-center gap-2 truncate">
-                    <Tv className="size-4 text-amber-400 shrink-0" />
+                    <BookOpen className="size-4 text-teal-400 shrink-0" />
                     <span className="truncate">
-                      {activeGroupWatchParty && !isStaff ? 'Ikut Nobar' : 'nobar-grup'}
+                      {activeGroupWatchParty && !isStaff ? 'Ikut Baca' : 'baca-bareng'}
                     </span>
                   </span>
                   {activeGroupWatchParty ? (
@@ -2506,8 +2506,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                     : 'text-zinc-400 hover:bg-white/[0.05] hover:text-zinc-100'
                 }`}
               >
-                <Tv className="size-4 text-amber-400 shrink-0" />
-                <span>Anime &amp; Donghua</span>
+                <BookOpen className="size-4 text-teal-400 shrink-0" />
+                <span>JST Readers (Komik)</span>
               </button>
               <button
                 type="button"
@@ -3156,7 +3156,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             ) : stageView === 'group_call' ? (
               <Volume2 className="size-4.5 text-emerald-400 shrink-0" />
             ) : stageView === 'group_nobar' || stageView === 'anime' ? (
-              <Tv className="size-4.5 text-amber-400 shrink-0" />
+              <BookOpen className="size-4.5 text-teal-400 shrink-0" />
             ) : stageView === 'marketplace' ? (
               <Store className="size-4.5 text-zinc-300 shrink-0" />
             ) : stageView === 'store' ? (
@@ -3202,18 +3202,18 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                     onClick={() => setStageView('group_nobar')}
                     title={
                       activeGroupWatchParty
-                        ? 'Masuk & Ikut Nobar yang sedang berlangsung'
-                        : 'Mulai atau kelola ruang Nobar grup'
+                        ? 'Masuk & Ikut Baca Bareng yang sedang berlangsung'
+                        : 'Mulai atau kelola ruang Baca Bareng grup'
                     }
                     className={`min-w-[40px] min-h-[40px] sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                       activeGroupWatchParty
                         ? 'text-emerald-300 bg-emerald-500/15 hover:bg-emerald-600/80 hover:text-white'
-                        : 'text-amber-400 hover:text-white hover:bg-amber-600/80'
+                        : 'text-teal-400 hover:text-white hover:bg-teal-600/80'
                     }`}
                   >
-                    <Tv className="size-4.5" />
+                    <BookOpen className="size-4.5" />
                     <span className="hidden sm:inline text-xs font-semibold">
-                      {activeGroupWatchParty ? 'Ikut Nobar ●' : 'Nobar'}
+                      {activeGroupWatchParty ? 'Ikut Baca ●' : 'Baca Bareng'}
                     </span>
                   </button>
                 )}
@@ -3555,22 +3555,22 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 watchedEpisodeKeys={watchedEpisodeKeys}
                 onSendChatMessage={(txt) => handleSendTextMessageDirect(txt, activeGroup.id)}
                 onBrowseCatalog={() => openNonChatView('anime')}
-                onExpGranted={handleAnimeExpGranted}
+                onExpGranted={handleComicExpGranted}
               />
             ) : stageView === 'anime' ? (
               <div className="flex-1 min-h-0 flex flex-col pb-16 md:pb-0">
-                <AnimeStreamingPanel
+                <ComicReaderPanel
                   profile={myProfile}
                   isMuted={isMyMuteActive}
                   isVerifiedAdmin={isAnyAdmin}
                   isStaff={isStaff}
-                  canStartNobar={isStaff}
+                  canStartParty={isStaff}
                   groups={groups}
                   watchedEpisodes={watchedEpisodes}
                   watchedEpisodeKeys={watchedEpisodeKeys}
-                  onStartNobarInGroup={handleStartNobarInGroup}
-                  onShareEpisodeToChat={(txt) => handleSendTextMessageDirect(txt, activeGroup?.id)}
-                  onExpGranted={handleAnimeExpGranted}
+                  onStartReadingPartyInGroup={handleStartReadingPartyInGroup}
+                  onShareComicToChat={(txt) => handleSendTextMessageDirect(txt, activeGroup?.id)}
+                  onExpGranted={handleComicExpGranted}
                 />
               </div>
             ) : stageView === 'profile' ? (
@@ -3747,11 +3747,11 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
               type="button"
               onClick={() => openNonChatView('anime')}
               className={`flex-1 min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[9.5px] font-semibold cursor-pointer ${
-                mobilePane === 'stage' && stageView === 'anime' ? 'text-amber-300' : 'text-zinc-500'
+                mobilePane === 'stage' && stageView === 'anime' ? 'text-teal-300' : 'text-zinc-500'
               }`}
             >
-              <Tv className="size-4.5" />
-              <span>Anime</span>
+              <BookOpen className="size-4.5" />
+              <span>Komik</span>
             </button>
 
             <button

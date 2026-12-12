@@ -692,7 +692,7 @@ service cloud.firestore {
         data.seriesSlug is string && data.seriesSlug.size() >= 1 && data.seriesSlug.size() <= 140 &&
         data.episodeSlug is string && data.episodeSlug.size() >= 1 && data.episodeSlug.size() <= 140 &&
         data.mediaTitle is string && data.mediaTitle.size() >= 1 && data.mediaTitle.size() <= 140 &&
-        data.mediaKind in ['Donghua', 'Anime', 'Movie', 'Drakor', 'Special'] &&
+        data.mediaKind in ['Donghua', 'Anime', 'Movie', 'Drakor', 'Special', 'Manga', 'Manhua', 'Manhwa'] &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
         isValidMediaUrl(data.avatarUrl, 28000) &&
@@ -1342,7 +1342,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Ephemeral 24-Hour Viewer Comments for Anime, Donghua, Movie & Drakor
+    // Ephemeral 24-Hour Viewer & Reader Comments (Manga, Manhua, Manhwa, Anime, Donghua, Movie, Drakor)
     match /media_threads/{mediaKey}/comments/{commentId} {
       allow get: if isValidId(mediaKey) && isValidId(commentId) && (isNotBanned() || isAdmin());
       allow list: if isValidId(mediaKey) && (isNotBanned() || isAdmin());

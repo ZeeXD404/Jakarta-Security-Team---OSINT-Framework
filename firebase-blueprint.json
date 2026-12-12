@@ -696,7 +696,7 @@
     },
     "MediaComment": {
       "title": "MediaComment",
-      "description": "Ephemeral viewer comment on Anime, Donghua, Movie, or Drakor watch threads that automatically expires and deletes after 24 hours.",
+      "description": "Ephemeral reader/viewer comment on Manga, Manhua, Manhwa, or media threads that automatically expires and deletes after 24 hours.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -704,7 +704,7 @@
         "seriesSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
         "episodeSlug": { "type": "string", "minLength": 1, "maxLength": 140 },
         "mediaTitle": { "type": "string", "minLength": 1, "maxLength": 140 },
-        "mediaKind": { "type": "string", "enum": ["Donghua", "Anime", "Movie", "Drakor", "Special"] },
+        "mediaKind": { "type": "string", "enum": ["Donghua", "Anime", "Movie", "Drakor", "Special", "Manga", "Manhua", "Manhwa"] },
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "username": { "type": "string", "minLength": 1, "maxLength": 32 },
         "avatarUrl": { "type": "string", "minLength": 0, "maxLength": 28000 },

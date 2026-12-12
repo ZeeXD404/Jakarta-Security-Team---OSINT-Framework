@@ -1,32 +1,32 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Crown,
-  Film,
   Lock,
   Power,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
   Sparkles,
-  Tv,
   Unlock,
   Users
 } from 'lucide-react';
 import {
-  fetchAnimeEpisodeWatch,
-  fetchAnimeSeriesDetail,
-  searchAnimeCatalog
-} from '../../services/animeService';
+  fetchComicChapter,
+  fetchComicSeriesDetail,
+  searchComicCatalog
+} from '../../services/comicService';
 import type {
-  AnimeCardItem,
-  AnimeProviderId,
-  AnimeSeriesDetail,
-  AnimeStreamMirror,
-  AnimeWatchData
-} from '../../shared/anichinTypes';
+  ComicCardItem,
+  ComicChapterData,
+  ComicProviderId,
+  ComicSeriesDetail
+} from '../../shared/comicTypes';
 import type {
   ChatGroupRecord,
   ChatMessageRecord,
+  CommunityMediaKind,
   PublicProfile,
   WatchPartyState
 } from '../../services/communityService';
@@ -36,7 +36,8 @@ import {
   subscribeWatchPartyState,
   upsertWatchPartyState
 } from '../../services/communityService';
-import { AnimePlayer } from './AnimePlayer';
+import { ComicChapterReader } from './ComicChapterReader';
+import { ComicResilientImage } from './ComicSharedUi';
 
 interface GroupWatchPartyPanelProps {
   group: ChatGroupRecord;
@@ -49,6 +50,22 @@ interface GroupWatchPartyPanelProps {
   onSendChatMessage: (text: string) => Promise<void>;
   onBrowseCatalog: () => void;
   onExpGranted?: (exp: number, seriesTitle: string, episodeTitle: string) => void;
+}
+
+const VALID_COMIC_PROVIDERS: ReadonlySet<ComicProviderId> = new Set([
+  'sanka-komiku',
+  'direct-komiku',
+  'sanka-komikindo',
+  'sanka-bacakomik',
+  'direct-bacakomik',
+  'sanka-shinigami'
+]);
+
+function parseProviderHint(serverName?: string): ComicProviderId | undefined {
+  if (!serverName) return undefined;
+  return VALID_COMIC_PROVIDERS.has(serverName as ComicProviderId)
+    ? (serverName as ComicProviderId)
+    : undefined;
 }
 
 export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
@@ -64,23 +81,30 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
   onExpGranted
 }) => {
   const [partyState, setPartyState] = useState<WatchPartyState | null>(null);
-  const [watchData, setWatchData] = useState<AnimeWatchData | null>(null);
-  const [activeMirrorIndex, setActiveMirrorIndex] = useState(0);
-  const [loadingEpisode, setLoadingEpisode] = useState(false);
+  const [chapterData, setChapterData] = useState<ComicChapterData | null>(null);
+  const [seriesType, setSeriesType] = useState<
+    Exclude<CommunityMediaKind, 'Donghua' | 'Anime' | 'Movie' | 'Drakor' | 'Special'>
+  >('Manhwa');
+  const [loadingChapter, setLoadingChapter] = useState(false);
 
-  // Quick Episode Drawer inside Nobar
+  // Quick Chapter Picker inside Baca Bareng
   const [showPicker, setShowPicker] = useState(false);
   const [searchQ, setSearchQ] = useState('');
-  const [searchItems, setSearchItems] = useState<AnimeCardItem[]>([]);
+  const [searchItems, setSearchItems] = useState<ComicCardItem[]>([]);
   const [searching, setSearching] = useState(false);
-  const [pickedSeries, setPickedSeries] = useState<AnimeSeriesDetail | null>(null);
+  const [pickedSeries, setPickedSeries] = useState<ComicSeriesDetail | null>(null);
   const [loadingPickedSeries, setLoadingPickedSeries] = useState(false);
 
-  // Nobar Mini Live Chat
+  // Live Baca Bareng Group Chat
   const [chatText, setChatText] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const lastBroadcastPageRef = useRef<{ chapterSlug: string; page: number; ts: number }>({
+    chapterSlug: '',
+    page: 0,
+    ts: 0
+  });
 
   useEffect(() => {
     const unsub = subscribeWatchPartyState(group.id, (st) => {
@@ -89,75 +113,56 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     return () => unsub();
   }, [group.id]);
 
-  // Whenever synced episodeSlug changes, fetch full mirror list & episodes locally
-  const loadedEpisodeSlugRef = useRef<string>('');
+  // Whenever synced chapterSlug or provider hint changes, load chapter pages seamlessly
+  const loadedSyncKeyRef = useRef<string>('');
   useEffect(() => {
-    const epSlug = partyState?.episodeSlug || '';
-    if (!epSlug) {
-      setWatchData(null);
-      loadedEpisodeSlugRef.current = '';
+    const chSlug = partyState?.episodeSlug || '';
+    const providerHint = parseProviderHint(partyState?.serverName);
+    const syncKey = chSlug ? `${providerHint || 'auto'}:${chSlug}` : '';
+    if (!syncKey) {
+      setChapterData(null);
+      loadedSyncKeyRef.current = '';
       return;
     }
-    if (loadedEpisodeSlugRef.current === epSlug) {
+    if (loadedSyncKeyRef.current === syncKey) {
       return;
     }
-    loadedEpisodeSlugRef.current = epSlug;
+    loadedSyncKeyRef.current = syncKey;
     let cancelled = false;
-    setLoadingEpisode(true);
+    setLoadingChapter(true);
+    setErrorMsg(null);
 
-    void fetchAnimeEpisodeWatch(epSlug)
-      .then((wd) => {
+    void fetchComicChapter({
+      chapterSlug: chSlug,
+      providerHint,
+      seriesSlugHint: partyState?.seriesSlug,
+      seriesTitleHint: partyState?.seriesTitle
+    })
+      .then((ch) => {
         if (cancelled) return;
-        setWatchData(wd);
-        const matchIdx = wd.mirrors.findIndex(
-          (m) =>
-            (partyState?.streamUrl && m.directVideoUrl === partyState.streamUrl) ||
-            (partyState?.embedUrl && m.embedUrl === partyState.embedUrl) ||
-            (partyState?.serverName && m.serverName === partyState.serverName)
-        );
-        if (matchIdx >= 0) {
-          setActiveMirrorIndex(matchIdx);
-        } else {
-          const directIdx = wd.mirrors.findIndex((m) => m.streamKind !== 'iframe');
-          setActiveMirrorIndex(directIdx >= 0 ? directIdx : 0);
-        }
+        setChapterData({
+          ...ch,
+          seriesSlug: ch.seriesSlug || partyState?.seriesSlug || '',
+          seriesTitle:
+            ch.seriesTitle && ch.seriesTitle !== 'Komik'
+              ? ch.seriesTitle
+              : partyState?.seriesTitle || ch.seriesTitle,
+          coverUrl: ch.coverUrl || partyState?.posterUrl || ''
+        });
       })
-      .catch(() => {
-        if (!cancelled && partyState) {
-          // Fallback synthetic watchData from synced WatchPartyState so members still see stream
-          setWatchData({
-            episodeSlug: partyState.episodeSlug,
-            seriesSlug: partyState.seriesSlug,
-            seriesTitle: partyState.seriesTitle,
-            episodeTitle: partyState.episodeTitle,
-            posterUrl: partyState.posterUrl,
-            prevEpisodeSlug: '',
-            nextEpisodeSlug: '',
-            episodes: [],
-            sourceBaseUrl: '',
-            mirrors: [
-              {
-                id: 'synced_1',
-                label: `${partyState.serverName} ${partyState.resolution}`.trim(),
-                serverName: partyState.serverName,
-                resolution: partyState.resolution,
-                embedUrl: partyState.embedUrl || partyState.streamUrl,
-                directVideoUrl: partyState.streamUrl,
-                streamKind: partyState.streamKind
-              }
-            ]
-          });
-          setActiveMirrorIndex(0);
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(formatFriendlyError(err, 'Gagal memuat gambar chapter Baca Bareng.'));
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingEpisode(false);
+        if (!cancelled) setLoadingChapter(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [partyState]);
+  }, [partyState?.episodeSlug, partyState?.serverName, partyState?.seriesSlug, partyState?.seriesTitle, partyState?.posterUrl]);
 
   useEffect(() => {
     const el = chatScrollRef.current;
@@ -166,19 +171,27 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     }
   }, [messages.length]);
 
-  // Strictly Moderator & Admin (staff) can initiate, switch episodes, control playback, or end Nobar.
-  // Regular members can only watch when a Nobar session is actively running.
-  const canManageNobar = isAdmin || isModerator;
-  const canControlPlayback = Boolean(!isMuted && canManageNobar);
+  // Strictly Moderator & Admin (staff) can initiate, switch chapters, sync page, or close Baca Bareng.
+  const canManageParty = isAdmin || isModerator;
+  const canControlSync = Boolean(!isMuted && canManageParty);
 
-  const handleBroadcastPlayback = (patch: {
-    isPlaying: boolean;
-    positionSec: number;
-    playbackRate: number;
-    mirror?: AnimeStreamMirror;
-  }) => {
-    if (!partyState || !canControlPlayback) return;
-    const mirror = patch.mirror || watchData?.mirrors[activeMirrorIndex];
+  const handleBroadcastPage = (pageIndex: number) => {
+    if (!partyState || !canControlSync) return;
+    const now = Date.now();
+    const prev = lastBroadcastPageRef.current;
+    if (
+      prev.chapterSlug === partyState.episodeSlug &&
+      prev.page === pageIndex &&
+      now - prev.ts < 800
+    ) {
+      return;
+    }
+    lastBroadcastPageRef.current = {
+      chapterSlug: partyState.episodeSlug,
+      page: pageIndex,
+      ts: now
+    };
+
     void upsertWatchPartyState({
       groupId: group.id,
       actor: profile,
@@ -187,65 +200,70 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
       episodeSlug: partyState.episodeSlug,
       episodeTitle: partyState.episodeTitle,
       posterUrl: partyState.posterUrl,
-      streamUrl: mirror?.directVideoUrl || partyState.streamUrl,
-      embedUrl: mirror?.embedUrl || partyState.embedUrl,
-      streamKind: mirror?.streamKind || partyState.streamKind,
-      serverName: mirror?.serverName || partyState.serverName,
-      resolution: mirror?.resolution || partyState.resolution,
-      isPlaying: patch.isPlaying,
-      positionSec: patch.positionSec,
-      playbackRate: patch.playbackRate,
-      actorIsStaff: canManageNobar
+      streamUrl: partyState.streamUrl,
+      embedUrl: partyState.embedUrl,
+      streamKind: 'iframe',
+      serverName: partyState.serverName,
+      resolution: 'Auto',
+      isPlaying: true,
+      positionSec: Math.max(1, Math.floor(pageIndex)),
+      playbackRate: 1,
+      actorIsStaff: canManageParty
     }).catch((err) => {
-      setErrorMsg(formatFriendlyError(err, 'Gagal menyinkronkan status Nobar.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal menyinkronkan halaman Baca Bareng.'));
     });
   };
 
-  const handleSwitchEpisodeInNobar = async (
-    nextEpSlug: string,
-    seriesSlugOverride?: string,
-    seriesTitleOverride?: string,
-    posterOverride?: string,
-    providerHint?: AnimeProviderId
-  ) => {
-    if (!canControlPlayback || isMuted) return;
-    setLoadingEpisode(true);
+  const handleSwitchChapterInParty = async (params: {
+    chapterSlug: string;
+    chapterTitle?: string;
+    seriesSlug?: string;
+    seriesTitle?: string;
+    coverUrl?: string;
+    provider?: ComicProviderId;
+    type?: Exclude<CommunityMediaKind, 'Donghua' | 'Anime' | 'Movie' | 'Drakor' | 'Special'>;
+  }) => {
+    if (!canControlSync || isMuted) return;
+    setLoadingChapter(true);
     setErrorMsg(null);
     try {
-      const wd = await fetchAnimeEpisodeWatch(nextEpSlug, providerHint);
-      const directIdx = wd.mirrors.findIndex((m) => m.streamKind !== 'iframe');
-      const mirror = wd.mirrors[directIdx >= 0 ? directIdx : 0] || wd.mirrors[0];
-      if (!mirror) {
-        throw new Error('Mirror video episode ini tidak tersedia.');
-      }
+      const ch = await fetchComicChapter({
+        chapterSlug: params.chapterSlug,
+        providerHint: params.provider,
+        seriesSlugHint: params.seriesSlug || partyState?.seriesSlug,
+        seriesTitleHint: params.seriesTitle || partyState?.seriesTitle
+      });
+      if (params.type) setSeriesType(params.type);
       await upsertWatchPartyState({
         groupId: group.id,
         actor: profile,
-        seriesSlug: seriesSlugOverride || wd.seriesSlug || nextEpSlug,
-        seriesTitle: seriesTitleOverride || wd.seriesTitle || 'Anime / Donghua',
-        episodeSlug: wd.episodeSlug,
-        episodeTitle: wd.episodeTitle,
-        posterUrl: posterOverride || wd.posterUrl || '',
-        streamUrl: mirror.directVideoUrl || '',
-        embedUrl: mirror.embedUrl || '',
-        streamKind: mirror.streamKind,
-        serverName: mirror.serverName,
-        resolution: mirror.resolution,
+        seriesSlug: params.seriesSlug || ch.seriesSlug || params.chapterSlug,
+        seriesTitle: params.seriesTitle || ch.seriesTitle || 'JST Readers',
+        episodeSlug: ch.chapterSlug,
+        episodeTitle: params.chapterTitle || ch.chapterTitle || 'Chapter',
+        posterUrl: params.coverUrl || ch.coverUrl || partyState?.posterUrl || '',
+        streamUrl: 'https://komiku.org/',
+        embedUrl: '',
+        streamKind: 'iframe',
+        serverName: ch.provider,
+        resolution: 'Auto',
         isPlaying: true,
-        positionSec: 0,
-        playbackRate: partyState?.playbackRate || 1,
-        actorIsStaff: canManageNobar
+        positionSec: 1,
+        playbackRate: 1,
+        actorIsStaff: canManageParty
       });
+      setChapterData(ch);
+      loadedSyncKeyRef.current = `${ch.provider}:${ch.chapterSlug}`;
       setShowPicker(false);
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal mengganti episode Nobar.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal mengganti chapter Baca Bareng.'));
     } finally {
-      setLoadingEpisode(false);
+      setLoadingChapter(false);
     }
   };
 
   const handleToggleHostOnly = async () => {
-    if (!partyState || !canManageNobar || isMuted) return;
+    if (!partyState || !canManageParty || isMuted) return;
     try {
       await upsertWatchPartyState({
         groupId: group.id,
@@ -257,26 +275,26 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         posterUrl: partyState.posterUrl,
         streamUrl: partyState.streamUrl,
         embedUrl: partyState.embedUrl,
-        streamKind: partyState.streamKind,
+        streamKind: 'iframe',
         serverName: partyState.serverName,
-        resolution: partyState.resolution,
-        isPlaying: partyState.isPlaying,
+        resolution: 'Auto',
+        isPlaying: true,
         positionSec: partyState.positionSec,
-        playbackRate: partyState.playbackRate,
+        playbackRate: 1,
         hostOnlyControl: !partyState.hostOnlyControl,
-        actorIsStaff: canManageNobar
+        actorIsStaff: canManageParty
       });
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal mengubah izin kontrol Nobar.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal mengubah izin kontrol Baca Bareng.'));
     }
   };
 
-  const handleCloseNobar = async () => {
-    if (!canManageNobar) return;
+  const handleCloseParty = async () => {
+    if (!canManageParty) return;
     try {
       await clearWatchPartyState(group.id);
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal mengakhiri Nobar.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal mengakhiri sesi Baca Bareng.'));
     }
   };
 
@@ -288,23 +306,23 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
     setPickedSeries(null);
     setErrorMsg(null);
     try {
-      const res = await searchAnimeCatalog(q, 1);
+      const res = await searchComicCatalog(q, 1);
       setSearchItems(res.items);
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal mencari judul anime/donghua.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal mencari judul komik Sub Indo.'));
     } finally {
       setSearching(false);
     }
   };
 
-  const handlePickSeries = async (slug: string, providerHint?: AnimeProviderId) => {
+  const handlePickSeries = async (slug: string, providerHint?: ComicProviderId, titleHint?: string) => {
     setLoadingPickedSeries(true);
     setErrorMsg(null);
     try {
-      const detail = await fetchAnimeSeriesDetail(slug, providerHint);
+      const detail = await fetchComicSeriesDetail(slug, providerHint, titleHint);
       setPickedSeries(detail);
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal memuat episode seri.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal memuat daftar chapter komik.'));
     } finally {
       setLoadingPickedSeries(false);
     }
@@ -319,24 +337,24 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
       await onSendChatMessage(clean);
       setChatText('');
     } catch (err) {
-      setErrorMsg(formatFriendlyError(err, 'Gagal mengirim pesan Nobar.'));
+      setErrorMsg(formatFriendlyError(err, 'Gagal mengirim pesan Baca Bareng.'));
     } finally {
       setSendingChat(false);
     }
   };
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[#313338] text-[#f2f3f5] overflow-y-auto p-3 sm:p-4 space-y-3">
-      {/* Top Nobar Status Header */}
-      <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-3 flex flex-wrap items-center justify-between gap-2.5">
+    <div className="flex-1 flex flex-col min-h-0 bg-[#121318] text-[#f2f3f5] overflow-y-auto p-3 sm:p-4 space-y-3">
+      {/* Top Baca Bareng Status Header */}
+      <div className="rounded-xl bg-[#1a1c24] border border-white/[0.08] p-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-center shrink-0">
+          <div className="w-9 h-9 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 flex items-center justify-center shrink-0">
             <Users className="w-4 h-4" />
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-xs sm:text-sm font-bold text-white truncate">
-                Nobar Grup — {group.name}
+                Baca Bareng Grup — {group.name}
               </h3>
               {partyState && (
                 <span className="text-[11px] font-semibold text-emerald-400">
@@ -344,39 +362,39 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-[#949ba4] truncate">
+            <p className="text-[11px] text-zinc-400 truncate">
               {partyState
-                ? `Host: ${partyState.hostName} · ${partyState.episodeTitle}`
-                : canManageNobar
-                  ? 'Belum ada tayangan aktif di grup ini. Pilih episode untuk mulai Nobar!'
-                  : 'Belum ada Nobar berlangsung. Kamu dapat ikut menonton saat Moderator atau Admin memulai Nobar.'}
+                ? `Host: ${partyState.hostName} · ${partyState.seriesTitle} — ${partyState.episodeTitle} (Hal. ${Math.max(1, Math.round(partyState.positionSec || 1))})`
+                : canManageParty
+                  ? 'Belum ada komik aktif di grup ini. Pilih chapter untuk mulai Baca Bareng!'
+                  : 'Belum ada sesi Baca Bareng berlangsung. Kamu dapat ikut membaca saat Moderator atau Admin memulainya.'}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {canControlPlayback ? (
+          {canControlSync ? (
             <button
               type="button"
               onClick={() => setShowPicker((p) => !p)}
-              className="min-h-[36px] px-3 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition"
+              className="min-h-[36px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition"
             >
-              <Tv className="w-3.5 h-3.5" />
-              <span>{partyState ? 'Ganti Tayangan' : 'Pilih Episode'}</span>
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>{partyState ? 'Ganti Chapter' : 'Pilih Komik'}</span>
             </button>
           ) : (
-            <span className="min-h-[34px] px-2.5 rounded-lg bg-[#2b2d31] text-[#b5bac1] text-[11px] font-medium inline-flex items-center gap-1.5">
+            <span className="min-h-[34px] px-2.5 rounded-lg bg-[#242733] text-zinc-300 text-[11px] font-medium inline-flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5 text-amber-300" />
-              <span>Mode Penonton</span>
+              <span>Mengikuti Host</span>
             </span>
           )}
 
-          {partyState && canManageNobar && (
+          {partyState && canManageParty && (
             <>
               <button
                 type="button"
                 onClick={() => void handleToggleHostOnly()}
-                className="min-h-[36px] px-2.5 rounded-lg bg-[#2b2d31] hover:bg-[#383a40] text-xs font-medium text-[#dbdee1] inline-flex items-center gap-1.5 transition"
+                className="min-h-[36px] px-2.5 rounded-lg bg-[#242733] hover:bg-[#2f3342] text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer transition"
                 title="Status kontrol khusus staff"
               >
                 {partyState.hostOnlyControl ? (
@@ -394,12 +412,12 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
 
               <button
                 type="button"
-                onClick={() => void handleCloseNobar()}
-                className="min-h-[36px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1 transition"
-                title="Hentikan Sesi Nobar"
+                onClick={() => void handleCloseParty()}
+                className="min-h-[36px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition"
+                title="Akhiri Sesi Baca Bareng"
               >
                 <Power className="w-3.5 h-3.5" />
-                <span>Tutup Nobar</span>
+                <span>Tutup Sesi</span>
               </button>
             </>
           )}
@@ -412,84 +430,86 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="underline text-[11px] text-rose-200"
+            className="underline text-[11px] text-rose-200 cursor-pointer"
           >
             Tutup
           </button>
         </div>
       )}
 
-      {/* Quick Inline Episode Picker Drawer (Strictly Moderator & Admin) */}
-      {canControlPlayback && (showPicker || !partyState) && (
-        <div className="rounded-xl bg-[#1e1f22] border border-[#2b2d31] p-3.5 space-y-3">
+      {/* Quick Inline Chapter Picker Drawer (Strictly Moderator & Admin) */}
+      {canControlSync && (showPicker || !partyState) && (
+        <div className="rounded-xl bg-[#1a1c24] border border-white/[0.08] p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-              Cari Anime / Donghua untuk Nobar
+              <Sparkles className="w-3.5 h-3.5 text-teal-400" />
+              Cari Manhwa / Manga / Manhua Sub Indo untuk Baca Bareng
             </span>
             <button
               type="button"
               onClick={onBrowseCatalog}
-              className="text-xs font-semibold text-[#8ea1e1] hover:underline"
+              className="text-xs font-semibold text-teal-300 hover:underline cursor-pointer"
             >
-              Atau Buka Katalog Lengkap →
+              Atau Buka JST Readers →
             </button>
           </div>
 
-          <form onSubmit={handleQuickSearch} className="flex gap-2">
+          <form onSubmit={(e) => void handleQuickSearch(e)} className="flex gap-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#949ba4] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQ}
                 onChange={(e) => setSearchQ(e.target.value)}
-                placeholder="Misal: Soul Land, Battle Through the Heavens, One Piece..."
-                className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-[#111214] border border-[#2b2d31] text-xs text-white focus:outline-none focus:border-[#5865f2]"
+                placeholder="Misal: Solo Leveling, Nano Machine, Lookism, One Piece..."
+                className="w-full min-h-[40px] pl-9 pr-3 rounded-lg bg-[#11131a] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
               />
             </div>
             <button
               type="submit"
               disabled={searching || !searchQ.trim()}
-              className="min-h-[40px] px-4 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-45 text-white text-xs font-semibold"
+              className="min-h-[40px] px-4 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
             >
               {searching ? 'Mencari...' : 'Cari'}
             </button>
           </form>
 
           {loadingPickedSeries && (
-            <div className="text-xs text-[#b5bac1]">Memuat daftar episode...</div>
+            <div className="text-xs text-zinc-400">Memuat daftar chapter...</div>
           )}
 
           {pickedSeries ? (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-bold text-white">{pickedSeries.title}</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-white truncate">{pickedSeries.title}</div>
                 <button
                   type="button"
                   onClick={() => setPickedSeries(null)}
-                  className="text-[11px] text-[#949ba4] hover:text-white"
+                  className="text-[11px] text-zinc-400 hover:text-white cursor-pointer shrink-0"
                 >
                   ← Kembali ke hasil cari
                 </button>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-1.5 max-h-48 overflow-y-auto pr-1">
-                {pickedSeries.episodes.map((ep) => (
+                {pickedSeries.chapters.map((ch) => (
                   <button
-                    key={ep.slug}
+                    key={`${ch.provider}:${ch.slug}`}
                     type="button"
-                    disabled={loadingEpisode || !canControlPlayback}
+                    disabled={loadingChapter || !canControlSync}
                     onClick={() =>
-                      void handleSwitchEpisodeInNobar(
-                        ep.slug,
-                        pickedSeries.slug,
-                        pickedSeries.title,
-                        pickedSeries.posterUrl,
-                        ep.provider || pickedSeries.provider
-                      )
+                      void handleSwitchChapterInParty({
+                        chapterSlug: ch.slug,
+                        chapterTitle: ch.title,
+                        seriesSlug: pickedSeries.slug,
+                        seriesTitle: pickedSeries.title,
+                        coverUrl: pickedSeries.coverUrl,
+                        provider: ch.provider || pickedSeries.provider,
+                        type: pickedSeries.type
+                      })
                     }
-                    className="min-h-[38px] px-2 rounded-lg bg-[#2b2d31] hover:bg-[#5865f2] text-xs font-medium text-white truncate transition"
+                    className="min-h-[38px] px-2 rounded-lg bg-[#242733] hover:bg-teal-600 text-xs font-medium text-white truncate cursor-pointer transition"
                   >
-                    Eps {ep.episodeNumber}
+                    Ch. {ch.chapterNumber}
                   </button>
                 ))}
               </div>
@@ -498,27 +518,24 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
               {searchItems.map((item) => (
                 <button
-                  key={`${item.provider || 'n'}:${item.slug}`}
+                  key={`${item.provider}:${item.slug}`}
                   type="button"
-                  onClick={() => void handlePickSeries(item.seriesSlug || item.slug, item.provider)}
-                  className="rounded-lg bg-[#2b2d31] hover:bg-[#383a40] p-2 text-left flex items-center gap-2.5 transition"
+                  onClick={() => void handlePickSeries(item.slug, item.provider, item.title)}
+                  className="rounded-lg bg-[#242733] hover:bg-[#2f3342] p-2 text-left flex items-center gap-2.5 cursor-pointer transition"
                 >
-                  <div className="w-10 h-14 rounded bg-[#111214] overflow-hidden shrink-0 flex items-center justify-center">
-                    {item.posterUrl ? (
-                      <img
-                        src={item.posterUrl}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Film className="w-4 h-4 text-[#72767d]" />
-                    )}
+                  <div className="w-10 h-14 rounded bg-[#11131a] overflow-hidden shrink-0 flex items-center justify-center">
+                    <ComicResilientImage
+                      src={item.coverUrl}
+                      fallbackUrls={item.fallbackCoverUrls}
+                      refererHint={item.sourceBaseUrl}
+                      alt={item.title}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white line-clamp-2">{item.title}</div>
-                    <div className="text-[11px] text-amber-300 mt-0.5 truncate">
-                      {item.sourceLabel ? `${item.type} · ${item.sourceLabel} · ${item.episode}` : item.episode}
+                    <div className="text-[11px] text-teal-300 mt-0.5 truncate">
+                      {item.type} · {item.sourceLabel} · {item.latestChapter}
                     </div>
                   </div>
                 </button>
@@ -528,86 +545,83 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         </div>
       )}
 
-      {/* Main Split Stage: Video Player (Left 7 cols) + Live Group Chat (Right 5 cols) */}
+      {/* Main Split Stage: Synchronized Comic Reader (Left 8 cols) + Live Group Chat (Right 4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0">
-        {/* Left Video Stage */}
-        <div className="lg:col-span-7 space-y-3">
-          {partyState && watchData ? (
-            <AnimePlayer
-              seriesSlug={watchData.seriesSlug || partyState.seriesSlug}
-              seriesTitle={watchData.seriesTitle || partyState.seriesTitle}
-              episodeSlug={watchData.episodeSlug}
-              episodeTitle={watchData.episodeTitle}
-              posterUrl={watchData.posterUrl || partyState.posterUrl}
-              mirrors={watchData.mirrors}
-              activeMirrorIndex={activeMirrorIndex}
-              onSelectMirrorIndex={(idx) => {
-                setActiveMirrorIndex(idx);
-                const selectedMirror = watchData.mirrors[idx];
-                if (selectedMirror && canControlPlayback) {
-                  handleBroadcastPlayback({
-                    isPlaying: partyState.isPlaying,
-                    positionSec: partyState.positionSec,
-                    playbackRate: partyState.playbackRate,
-                    mirror: selectedMirror
-                  });
-                }
-              }}
-              watchedEpisodeKeys={watchedEpisodeKeys}
-              currentUserUid={profile.uid}
+        {/* Left Reader Stage */}
+        <div className="lg:col-span-8 flex flex-col min-h-[460px] lg:min-h-[580px] rounded-xl overflow-hidden border border-white/[0.08] bg-[#0e1015]">
+          {partyState && chapterData ? (
+            <ComicChapterReader
+              chapter={chapterData}
+              mediaKind={seriesType}
+              profile={profile}
               isMuted={isMuted}
+              isVerifiedAdmin={isAdmin}
+              isStaff={canManageParty}
+              readEpisodeKeys={watchedEpisodeKeys}
+              onBackToSeries={() => {
+                if (canControlSync) setShowPicker(true);
+              }}
+              onNavigateChapter={(nextSlug, providerHint) => {
+                if (!canControlSync) return;
+                void handleSwitchChapterInParty({
+                  chapterSlug: nextSlug,
+                  seriesSlug: chapterData.seriesSlug || partyState.seriesSlug,
+                  seriesTitle: chapterData.seriesTitle || partyState.seriesTitle,
+                  coverUrl: chapterData.coverUrl || partyState.posterUrl,
+                  provider: providerHint || chapterData.provider
+                });
+              }}
+              onSwitchMirror={(provider, chSlug) => {
+                if (canControlSync) {
+                  void handleSwitchChapterInParty({
+                    chapterSlug: chSlug,
+                    seriesSlug: chapterData.seriesSlug || partyState.seriesSlug,
+                    seriesTitle: chapterData.seriesTitle || partyState.seriesTitle,
+                    coverUrl: chapterData.coverUrl || partyState.posterUrl,
+                    provider
+                  });
+                } else {
+                  setLoadingChapter(true);
+                  void fetchComicChapter({
+                    chapterSlug: chSlug,
+                    providerHint: provider,
+                    seriesSlugHint: chapterData.seriesSlug,
+                    seriesTitleHint: chapterData.seriesTitle
+                  })
+                    .then((ch) => setChapterData(ch))
+                    .catch((err) => setErrorMsg(formatFriendlyError(err, 'Gagal ganti server gambar.')))
+                    .finally(() => setLoadingChapter(false));
+                }
+              }}
               onExpGranted={onExpGranted}
-              hasPrev={Boolean(watchData.prevEpisodeSlug && canControlPlayback)}
-              hasNext={Boolean(watchData.nextEpisodeSlug && canControlPlayback)}
-              onPrevEpisode={() => {
-                if (watchData.prevEpisodeSlug) {
-                  void handleSwitchEpisodeInNobar(
-                    watchData.prevEpisodeSlug,
-                    watchData.seriesSlug,
-                    watchData.seriesTitle,
-                    watchData.posterUrl,
-                    watchData.provider
-                  );
-                }
-              }}
-              onNextEpisode={() => {
-                if (watchData.nextEpisodeSlug) {
-                  void handleSwitchEpisodeInNobar(
-                    watchData.nextEpisodeSlug,
-                    watchData.seriesSlug,
-                    watchData.seriesTitle,
-                    watchData.posterUrl,
-                    watchData.provider
-                  );
-                }
-              }}
-              nobarMode
-              canControlPlayback={canControlPlayback}
-              remoteSyncState={{
-                isPlaying: partyState.isPlaying,
-                positionSec: partyState.positionSec,
-                playbackRate: partyState.playbackRate,
-                updatedAtMs: partyState.updatedAtMs,
-                updatedByUid: partyState.updatedByUid
-              }}
-              onBroadcastPlayback={handleBroadcastPlayback}
+              readingPartyMode
+              canControlSync={canControlSync}
+              remotePageIndex={Math.max(1, Math.round(partyState.positionSec || 1))}
+              onBroadcastPage={handleBroadcastPage}
             />
+          ) : loadingChapter ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
+              <RefreshCw className="w-8 h-8 text-teal-400 animate-spin" />
+              <div className="text-xs font-semibold text-zinc-300">
+                Memuat halaman chapter Baca Bareng...
+              </div>
+            </div>
           ) : (
-            <div className="aspect-video rounded-xl bg-[#1e1f22] border border-[#2b2d31] flex flex-col items-center justify-center p-6 text-center space-y-2">
-              {canManageNobar ? (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2.5">
+              {canManageParty ? (
                 <>
-                  <Tv className="w-10 h-10 text-[#5865f2] opacity-80" />
-                  <div className="text-sm font-bold text-white">Ruang Nobar Siap Digunakan</div>
-                  <p className="text-xs text-[#949ba4] max-w-sm">
-                    Cari Anime/Donghua di kotak di atas atau klik &ldquo;Nobar di Grup&rdquo; dari halaman Streaming untuk memulai Nobar bersama anggota grup.
+                  <BookOpen className="w-10 h-10 text-teal-400 opacity-85" />
+                  <div className="text-sm font-bold text-white">Ruang Baca Bareng Siap Digunakan</div>
+                  <p className="text-xs text-zinc-400 max-w-sm">
+                    Cari Manhwa, Manhua, atau Manga Sub Indo di kotak di atas atau klik &ldquo;Baca Bareng&rdquo; dari halaman JST Readers untuk membaca bersama anggota grup.
                   </p>
                 </>
               ) : (
                 <>
                   <Lock className="w-10 h-10 text-amber-400 opacity-85" />
-                  <div className="text-sm font-bold text-white">Belum Ada Nobar Aktif</div>
-                  <p className="text-xs text-[#949ba4] max-w-sm">
-                    Memulai Nobar hanya dapat dilakukan oleh Moderator atau Admin. Kamu bisa ikut bergabung &amp; menonton otomatis begitu sesi Nobar dibuka.
+                  <div className="text-sm font-bold text-white">Belum Ada Baca Bareng Aktif</div>
+                  <p className="text-xs text-zinc-400 max-w-sm">
+                    Memulai Baca Bareng hanya dapat dilakukan oleh Moderator atau Admin. Kamu bisa langsung ikut membaca secara sinkron begitu sesi dibuka.
                   </p>
                 </>
               )}
@@ -616,11 +630,11 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
         </div>
 
         {/* Right Live Group Chat Feed */}
-        <div className="lg:col-span-5 rounded-xl bg-[#1e1f22] border border-[#2b2d31] flex flex-col min-h-[340px] max-h-[560px]">
-          <div className="px-3.5 py-2.5 border-b border-[#2b2d31] flex items-center justify-between">
-            <span className="text-xs font-bold text-white">Obrolan Nobar (#{group.name})</span>
+        <div className="lg:col-span-4 rounded-xl bg-[#1a1c24] border border-white/[0.08] flex flex-col min-h-[320px] max-h-[600px]">
+          <div className="px-3.5 py-2.5 border-b border-white/[0.08] flex items-center justify-between">
+            <span className="text-xs font-bold text-white">Obrolan Baca Bareng (#{group.name})</span>
             {partyState && (
-              <span className="text-[11px] text-[#949ba4] inline-flex items-center gap-1">
+              <span className="text-[11px] text-zinc-400 inline-flex items-center gap-1">
                 <Crown className="w-3 h-3 text-amber-300" />
                 {partyState.hostName}
               </span>
@@ -629,12 +643,12 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
 
           <div ref={chatScrollRef} className="flex-1 overflow-y-auto p-3 space-y-2.5">
             {messages.length === 0 ? (
-              <div className="text-center py-8 text-xs text-[#72767d]">
-                Belum ada pesan di grup ini. Mulai komentar nobar sekarang!
+              <div className="text-center py-8 text-xs text-zinc-500">
+                Belum ada pesan di grup ini. Mulai diskusi chapter sekarang!
               </div>
             ) : (
               messages.map((m) => (
-                <div key={m.id} className="rounded-lg bg-[#2b2d31]/65 px-2.5 py-2 space-y-0.5">
+                <div key={m.id} className="rounded-lg bg-[#242733]/75 px-2.5 py-2 space-y-0.5">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       className={`text-xs font-semibold truncate ${
@@ -643,22 +657,22 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                     >
                       {m.senderName}
                     </span>
-                    <span className="text-[10px] text-[#72767d] tabular-nums">
+                    <span className="text-[10px] text-zinc-500 tabular-nums">
                       Lv.{m.isDaoSovereign ? '99999' : m.senderLevel}
                     </span>
                   </div>
                   {m.text && (
-                    <p className="text-xs text-[#dbdee1] break-words whitespace-pre-wrap">{m.text}</p>
+                    <p className="text-xs text-zinc-200 break-words whitespace-pre-wrap">{m.text}</p>
                   )}
                   {m.messageType === 'sticker' && m.stickerId && !m.text && (
-                    <p className="text-[11px] italic text-[#949ba4]">[Mengirim stiker]</p>
+                    <p className="text-[11px] italic text-zinc-400">[Mengirim stiker]</p>
                   )}
                 </div>
               ))
             )}
           </div>
 
-          <form onSubmit={handleSendMiniChat} className="p-2.5 border-t border-[#2b2d31] flex gap-2">
+          <form onSubmit={(e) => void handleSendMiniChat(e)} className="p-2.5 border-t border-white/[0.08] flex gap-2">
             {isMuted ? (
               <div className="flex-1 rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2 text-xs text-rose-200 flex items-center gap-1.5">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -671,13 +685,13 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                   value={chatText}
                   onChange={(e) => setChatText(e.target.value)}
                   maxLength={500}
-                  placeholder="Komentar nobar (+25 EXP)..."
-                  className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#111214] border border-[#2b2d31] text-xs text-white placeholder-[#72767d] focus:outline-none focus:border-[#5865f2]"
+                  placeholder="Komentar chapter (+25 EXP)..."
+                  className="flex-1 min-h-[38px] px-3 rounded-lg bg-[#11131a] border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-teal-400"
                 />
                 <button
                   type="submit"
                   disabled={sendingChat || !chatText.trim()}
-                  className="min-h-[38px] px-3 rounded-lg bg-[#5865f2] hover:bg-[#4752c4] disabled:opacity-45 text-white flex items-center justify-center"
+                  className="min-h-[38px] px-3 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white flex items-center justify-center cursor-pointer"
                   title="Kirim pesan"
                 >
                   <Send className="w-4 h-4" />

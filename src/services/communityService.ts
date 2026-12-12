@@ -219,13 +219,15 @@ export interface WatchedEpisodeRecord {
   createdAtMs: number;
 }
 
+export type CommunityMediaKind = AnimeMediaKind | 'Manga' | 'Manhua' | 'Manhwa';
+
 export interface MediaCommentRecord {
   id: string;
   mediaKey: string;
   seriesSlug: string;
   episodeSlug: string;
   mediaTitle: string;
-  mediaKind: AnimeMediaKind;
+  mediaKind: CommunityMediaKind;
   uid: string;
   username: string;
   avatarUrl: string;
@@ -2963,12 +2965,12 @@ export async function claimEpisodeWatchExpReward(params: {
   const cleanWatched = Math.max(0, Math.min(86400, Math.floor(params.watchedSeconds)));
   const cleanDuration = Math.max(cleanWatched, Math.min(86400, Math.floor(params.durationSeconds)));
   if (cleanWatched < 120 || cleanDuration < 120) {
-    throw new Error('Durasi tontonan nyata belum memenuhi minimal 2 menit per episode.');
+    throw new Error('Durasi baca nyata belum memenuhi minimal 2 menit per chapter.');
   }
 
   const episodeKey = await computeEpisodeKey(params.seriesSlug || params.episodeSlug, params.episodeSlug);
-  const cleanSeries = (params.seriesTitle.trim() || 'Anime / Donghua').slice(0, 120);
-  const cleanEpLabel = (params.episodeLabel.trim() || 'Episode').slice(0, 64);
+  const cleanSeries = (params.seriesTitle.trim() || 'JST Readers').slice(0, 120);
+  const cleanEpLabel = (params.episodeLabel.trim() || 'Chapter').slice(0, 64);
 
   const profileRef = doc(db, 'profiles', params.uid);
   const watchedRef = doc(db, 'profiles', params.uid, 'watched_episodes', episodeKey);
@@ -3942,9 +3944,15 @@ export function subscribeMediaComments(
           continue;
         }
 
-        const kindRaw = String(d.mediaKind || 'Anime');
-        const mediaKind: AnimeMediaKind =
-          kindRaw === 'Donghua' || kindRaw === 'Movie' || kindRaw === 'Drakor' || kindRaw === 'Special'
+        const kindRaw = String(d.mediaKind || 'Manga');
+        const mediaKind: CommunityMediaKind =
+          kindRaw === 'Manga' ||
+          kindRaw === 'Manhua' ||
+          kindRaw === 'Manhwa' ||
+          kindRaw === 'Donghua' ||
+          kindRaw === 'Movie' ||
+          kindRaw === 'Drakor' ||
+          kindRaw === 'Special'
             ? kindRaw
             : 'Anime';
 
@@ -3983,7 +3991,7 @@ export function subscribeMediaComments(
     (err) => {
       onComments([]);
       if (onError) {
-        onError(formatFriendlyError(err, 'Gagal memuat komentar tontonan.'));
+        onError(formatFriendlyError(err, 'Gagal memuat komentar chapter.'));
       }
     }
   );
@@ -3994,13 +4002,13 @@ export async function postMediaComment(params: {
   seriesSlug: string;
   episodeSlug: string;
   mediaTitle: string;
-  mediaKind: AnimeMediaKind;
+  mediaKind: CommunityMediaKind;
   profile: PublicProfile;
   isVerifiedAdmin: boolean;
   text: string;
 }): Promise<void> {
   if (!DOC_ID_REGEX.test(params.mediaKey)) {
-    throw new Error('Identitas video komentar tidak valid.');
+    throw new Error('Identitas chapter komentar tidak valid.');
   }
   if (!DOC_ID_REGEX.test(params.profile.uid)) {
     throw new Error('UID akun tidak valid.');
@@ -4016,9 +4024,9 @@ export async function postMediaComment(params: {
   const cleanUsername = (params.profile.displayName || params.profile.username || 'Operator').trim().slice(0, 32) || 'Operator';
   const cleanAvatar = sanitizeSafeMediaUrl(params.profile.avatarUrl, 28000);
   const cleanFrame = isValidFrameId(params.profile.equippedFrame) ? params.profile.equippedFrame : 'none';
-  const cleanSeriesSlug = (params.seriesSlug.trim() || params.episodeSlug.trim() || 'video').slice(0, 140);
+  const cleanSeriesSlug = (params.seriesSlug.trim() || params.episodeSlug.trim() || 'komik').slice(0, 140);
   const cleanEpisodeSlug = (params.episodeSlug.trim() || cleanSeriesSlug).slice(0, 140);
-  const cleanTitle = (params.mediaTitle.trim() || 'Streaming JST').slice(0, 140);
+  const cleanTitle = (params.mediaTitle.trim() || 'JST Readers').slice(0, 140);
 
   const commentRef = doc(collection(db, 'media_threads', params.mediaKey, 'comments'));
   const expiresAt = Timestamp.fromMillis(Date.now() + MEDIA_COMMENT_TTL_MS);
