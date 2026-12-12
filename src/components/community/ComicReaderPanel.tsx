@@ -170,6 +170,26 @@ const FEATURED_GENRE_SLUGS = [
   'sci-fi'
 ];
 
+const NO_SCROLLBAR =
+  '[&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]';
+
+function cleanComicText(raw: string): string {
+  const s = String(raw || '');
+  if (!s) return '';
+  return s
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;|&#39;/g, "'")
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
+
 function formatHistoryDateGroup(ts: number): 'Hari Ini' | 'Kemarin' | 'Sebelumnya' {
   const now = new Date();
   const d = new Date(ts);
@@ -719,13 +739,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
 
     return (
       <div className="flex-1 flex flex-col min-h-0 bg-[#121318] text-zinc-100 overflow-y-auto oc-scrollbar">
-        {/* Top Floating Komikku Header */}
-        <div className="sticky top-0 z-20 px-3 sm:px-5 py-2.5 bg-[#121318]/92 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        {/* Top Floating Header */}
+        <div className="sticky top-0 z-20 px-4 sm:px-6 py-3 bg-[#121318]/92 backdrop-blur-md border-b border-white/[0.06] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSubView('main')}
-              className="min-h-[38px] px-3 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-[42px] px-3.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-xs font-semibold text-white inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Kembali</span>
@@ -734,7 +754,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               <button
                 type="button"
                 onClick={onExitComics}
-                className="min-h-[38px] px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[42px] px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-medium text-zinc-300 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 <MessageSquare className="w-3.5 h-3.5 text-teal-300" />
                 <span className="hidden sm:inline">Chatroom</span>
@@ -742,7 +762,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
             )}
           </div>
           {activeSeries && (
-            <div className="text-xs font-semibold text-teal-300 truncate max-w-[55%]">
+            <div className="text-xs font-semibold text-teal-300 truncate max-w-[50%] tabular-nums">
               JSTReaders · {activeSeries.chapters.length} Chapter
             </div>
           )}
@@ -755,7 +775,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
           </div>
         ) : activeSeries ? (
           <div className="pb-16">
-            {/* Komikku Cover-Tinted Backdrop Hero */}
+            {/* Cover-Tinted Backdrop Hero */}
             <div className="relative overflow-hidden border-b border-white/[0.06]">
               {activeSeries.coverUrl && (
                 <div className="absolute inset-0 opacity-25 scale-110 blur-2xl pointer-events-none">
@@ -770,52 +790,52 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               )}
               <div className="absolute inset-0 bg-gradient-to-b from-[#121318]/40 via-[#121318]/85 to-[#121318]" />
 
-              <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 pt-5 pb-6 space-y-5">
-                <div className="flex flex-col sm:flex-row gap-4 sm:gap-6 items-center sm:items-start">
+              <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 pt-6 pb-7 space-y-5">
+                <div className="flex flex-col sm:flex-row gap-5 sm:gap-7 items-center sm:items-start">
                   {/* Portrait Cover */}
                   <div className="w-36 sm:w-44 aspect-[3/4] rounded-2xl overflow-hidden shadow-2xl border border-white/15 bg-[#1a1c24] shrink-0">
                     <ComicResilientImage
                       src={activeSeries.coverUrl}
                       fallbackUrls={activeSeries.fallbackCoverUrls}
                       refererHint={activeSeries.sourceBaseUrl}
-                      alt={activeSeries.title}
+                      alt={cleanComicText(activeSeries.title)}
                       loading="eager"
                       className="w-full h-full object-cover"
                     />
                   </div>
 
-                  {/* Metadata */}
-                  <div className="flex-1 min-w-0 text-center sm:text-left space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-[11px] font-bold">
-                      <span className="px-2.5 py-0.5 rounded-lg bg-teal-500/20 border border-teal-400/35 text-teal-300">
-                        {activeSeries.type}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-lg bg-white/10 text-zinc-200">
-                        {activeSeries.status}
-                      </span>
+                  {/* Metadata & Structured Actions */}
+                  <div className="flex-1 min-w-0 w-full text-center sm:text-left space-y-3">
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs font-semibold text-zinc-300">
+                      <span className="text-teal-300">{activeSeries.type}</span>
+                      <span aria-hidden="true" className="text-zinc-600">·</span>
+                      <span>{activeSeries.status}</span>
                       {activeSeries.rating && activeSeries.rating !== '-' && (
-                        <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 inline-flex items-center gap-1 tabular-nums">
-                          <Star className="w-3 h-3 fill-amber-300" />
-                          {activeSeries.rating}
-                        </span>
+                        <>
+                          <span aria-hidden="true" className="text-zinc-600">·</span>
+                          <span className="text-amber-300 inline-flex items-center gap-1 tabular-nums">
+                            <Star className="w-3.5 h-3.5 fill-amber-300" />
+                            {activeSeries.rating}
+                          </span>
+                        </>
                       )}
                     </div>
 
-                    <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-tight">
-                      {activeSeries.title}
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-tight text-balance">
+                      {cleanComicText(activeSeries.title)}
                     </h2>
                     {activeSeries.altTitle && (
-                      <p className="text-xs text-zinc-400 line-clamp-1">{activeSeries.altTitle}</p>
+                      <p className="text-xs text-zinc-400 line-clamp-1">{cleanComicText(activeSeries.altTitle)}</p>
                     )}
 
                     <div className="text-xs text-zinc-300 flex flex-wrap items-center justify-center sm:justify-start gap-x-4 gap-y-1">
-                      <span>Pengarang: <strong className="text-white">{activeSeries.author}</strong></span>
+                      <span>Pengarang: <strong className="text-white">{cleanComicText(activeSeries.author)}</strong></span>
                       <span>Rilis: <strong className="text-teal-300">JSTReaders Sub Indo</strong></span>
                     </div>
 
-                    {/* Interactive Genre Chips -> Click jumps straight to Genre Catalog */}
+                    {/* Interactive Genre Buttons */}
                     {activeSeries.genres.length > 0 && (
-                      <div className="flex flex-wrap justify-center sm:justify-start gap-1.5 pt-1">
+                      <div className="flex flex-wrap justify-center sm:justify-start gap-2 pt-0.5">
                         {activeSeries.genres.slice(0, 10).map((g) => {
                           const slug = g.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
                           const matched = COMIC_GENRE_CATALOG.find(
@@ -834,7 +854,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                                 }
                               }}
                               title={`Jelajahi genre ${g}`}
-                              className="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-teal-500/25 hover:text-teal-200 text-[11px] text-zinc-300 border border-white/[0.06] cursor-pointer transition"
+                              className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-teal-500/20 hover:text-teal-200 text-[11px] font-medium text-zinc-300 border border-white/[0.08] cursor-pointer transition whitespace-nowrap"
                             >
                               {g}
                             </button>
@@ -843,8 +863,8 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Komikku Action Buttons */}
-                    <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                    {/* Balanced Action Button Hierarchy */}
+                    <div className="pt-2 space-y-2.5">
                       {primaryActionChapter && (
                         <button
                           type="button"
@@ -855,110 +875,112 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                               activeSeries
                             )
                           }
-                          className="min-h-[44px] px-5 rounded-2xl bg-gradient-to-r from-teal-500 to-blue-600 hover:brightness-110 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 shadow-lg cursor-pointer"
+                          className="w-full sm:w-auto sm:min-w-[230px] min-h-[48px] px-5 rounded-2xl bg-gradient-to-r from-teal-500 to-blue-600 hover:brightness-110 text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer"
                         >
-                          <BookOpen className="w-4 h-4" />
-                          <span>
+                          <BookOpen className="w-4 h-4 shrink-0" />
+                          <span className="truncate">
                             {resumeChapter
-                              ? `Lanjut ${resumeChapter.title}`
-                              : `Mulai Baca (${primaryActionChapter.title})`}
+                              ? `Lanjut ${cleanComicText(resumeChapter.title)}`
+                              : `Mulai Baca (${cleanComicText(primaryActionChapter.title)})`}
                           </span>
                         </button>
                       )}
 
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLibrarySeries(activeSeries)}
-                        className={`min-h-[44px] px-3.5 rounded-2xl text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer transition ${
-                          isSaved
-                            ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
-                            : 'bg-white/[0.06] border-white/10 text-zinc-200 hover:bg-white/[0.12]'
-                        }`}
-                      >
-                        {isSaved ? <BookmarkCheck className="w-4 h-4" /> : <Bookmark className="w-4 h-4" />}
-                        <span>{isSaved ? 'Di Pustaka' : 'Simpan'}</span>
-                      </button>
-
-                      {isSaved && activeLibraryEntry && (
-                        <select
-                          aria-label="Kategori pustaka"
-                          value={activeLibraryEntry.category || 'Sedang Dibaca'}
-                          onChange={(e) =>
-                            handleChangeLibraryCategory(
-                              activeLibraryEntry.key,
-                              e.target.value as 'Sedang Dibaca' | 'Selesai'
-                            )
-                          }
-                          className="min-h-[44px] px-3 rounded-2xl bg-[#1a1c24] border border-white/10 text-xs font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
-                        >
-                          <option value="Sedang Dibaca">Kategori: Sedang Dibaca</option>
-                          <option value="Selesai">Kategori: Selesai</option>
-                        </select>
-                      )}
-
-                      {canStartParty && activeSeries.chapters.length > 0 && (
+                      <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5">
                         <button
                           type="button"
-                          onClick={() => setShowPartyModal(true)}
-                          className="min-h-[44px] px-3.5 rounded-2xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          onClick={() => handleToggleLibrarySeries(activeSeries)}
+                          className={`min-h-[44px] px-4 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 border cursor-pointer transition whitespace-nowrap ${
+                            isSaved
+                              ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
+                              : 'bg-white/[0.06] border-white/10 text-zinc-200 hover:bg-white/[0.12]'
+                          }`}
                         >
-                          <Users className="w-4 h-4" />
-                          <span>Baca Bareng</span>
+                          {isSaved ? <BookmarkCheck className="w-4 h-4 shrink-0" /> : <Bookmark className="w-4 h-4 shrink-0" />}
+                          <span>{isSaved ? 'Di Pustaka' : 'Simpan'}</span>
                         </button>
-                      )}
 
-                      {onShareComicToChat && (
-                        <button
-                          type="button"
-                          disabled={sharingToChat || isMuted}
-                          onClick={() => void handleShareActiveSeries()}
-                          className="min-h-[44px] px-3 rounded-2xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Share2 className="w-4 h-4" />
-                          <span className="hidden sm:inline">Bagikan</span>
-                        </button>
-                      )}
+                        {canStartParty && activeSeries.chapters.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowPartyModal(true)}
+                            className="min-h-[44px] px-4 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                          >
+                            <Users className="w-4 h-4 shrink-0" />
+                            <span>Baca Bareng</span>
+                          </button>
+                        )}
+
+                        {onShareComicToChat && (
+                          <button
+                            type="button"
+                            disabled={sharingToChat || isMuted}
+                            onClick={() => void handleShareActiveSeries()}
+                            className="min-h-[44px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                          >
+                            <Share2 className="w-4 h-4 shrink-0" />
+                            <span>Bagikan</span>
+                          </button>
+                        )}
+
+                        {isSaved && activeLibraryEntry && (
+                          <select
+                            aria-label="Kategori pustaka"
+                            value={activeLibraryEntry.category || 'Sedang Dibaca'}
+                            onChange={(e) =>
+                              handleChangeLibraryCategory(
+                                activeLibraryEntry.key,
+                                e.target.value as 'Sedang Dibaca' | 'Selesai'
+                              )
+                            }
+                            className="min-h-[44px] px-3.5 rounded-xl bg-[#1a1c24] border border-white/10 text-xs font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
+                          >
+                            <option value="Sedang Dibaca">Status: Sedang Dibaca</option>
+                            <option value="Selesai">Status: Selesai</option>
+                          </select>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Synopsis */}
                 <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed bg-[#1a1c24]/80 border border-white/[0.06] rounded-2xl p-4">
-                  {activeSeries.synopsis}
+                  {cleanComicText(activeSeries.synopsis)}
                 </p>
               </div>
             </div>
 
             {statusBanner && (
-              <div className="max-w-5xl mx-auto px-4 sm:px-6 mt-3">
-                <div className="rounded-xl bg-teal-500/15 border border-teal-400/40 px-3.5 py-2 text-xs text-teal-200">
+              <div className="max-w-5xl mx-auto px-4 sm:px-6 mt-4">
+                <div className="rounded-xl bg-teal-500/15 border border-teal-400/40 px-4 py-2.5 text-xs text-teal-200">
                   {statusBanner}
                 </div>
               </div>
             )}
 
-            {/* Komikku Chapter List Header & Filter */}
-            <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Chapter List Header & Filter */}
+            <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
                   <Layers className="w-4 h-4 text-teal-400" />
-                  <span>{activeSeries.chapters.length} Chapter Tersedia</span>
+                  <span className="tabular-nums">{activeSeries.chapters.length} Chapter Tersedia</span>
                 </h3>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={chapterQuery}
                       onChange={(e) => setChapterQuery(e.target.value)}
                       placeholder="Cari ch..."
-                      className="w-32 sm:w-44 min-h-[36px] pl-8 pr-2.5 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
+                      className="w-32 sm:w-44 min-h-[40px] pl-8 pr-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={() => setChapterSortAsc((v) => !v)}
-                    className="min-h-[36px] px-3 rounded-xl bg-[#1a1c24] hover:bg-[#232632] border border-white/10 text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[40px] px-3.5 rounded-xl bg-[#1a1c24] hover:bg-[#232632] border border-white/10 text-xs font-semibold text-zinc-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <ArrowDownUp className="w-3.5 h-3.5 text-teal-400" />
                     <span>{chapterSortAsc ? 'Terlama' : 'Terbaru'}</span>
@@ -971,7 +993,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   Tidak ada chapter yang cocok dengan filter.
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {filteredChapters.map((ch) => {
                     const chKey = `${activeSeries.slug}::${ch.slug}`.toLowerCase();
                     const isRead = localReadKeys.has(chKey) || localReadKeys.has(ch.slug.toLowerCase());
@@ -980,7 +1002,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         key={`${ch.provider}:${ch.slug}`}
                         type="button"
                         onClick={() => void handleOpenChapter(ch.slug, ch.provider, activeSeries)}
-                        className={`min-h-[48px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                        className={`min-h-[52px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition cursor-pointer ${
                           isRead
                             ? 'bg-[#171920] border-white/[0.04] text-zinc-500 hover:bg-[#1f222c]'
                             : 'bg-[#1b1e28] border-white/[0.08] text-white hover:border-teal-400/50 hover:bg-[#222634]'
@@ -989,13 +1011,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         <div className="min-w-0">
                           <div className="text-xs font-bold truncate flex items-center gap-1.5">
                             {isRead && <CheckCircle2 className="w-3.5 h-3.5 text-teal-400 shrink-0" />}
-                            <span className="truncate">{ch.title}</span>
+                            <span className="truncate">{cleanComicText(ch.title)}</span>
                           </div>
-                          <div className="text-[10px] text-zinc-400 mt-0.5 truncate">
+                          <div className="text-[11px] text-zinc-400 mt-0.5 truncate">
                             Sub Indo{ch.releaseDate ? ` · ${ch.releaseDate}` : ''}
                           </div>
                         </div>
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white/[0.06] text-teal-300 shrink-0">
+                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/[0.06] text-teal-300 shrink-0">
                           Baca
                         </span>
                       </button>
@@ -1067,21 +1089,21 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
             src={item.coverUrl}
             fallbackUrls={item.fallbackCoverUrls}
             refererHint={item.sourceBaseUrl}
-            alt={item.title}
+            alt={cleanComicText(item.title)}
             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
           />
           <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
           {inLib && (
             <span
               title="Sudah di Pustaka"
-              className="absolute top-1.5 right-1.5 p-1 rounded-md bg-teal-500 text-zinc-950 shadow"
+              className="absolute top-2 right-2 p-1 rounded-md bg-teal-500 text-zinc-950 shadow"
             >
               <BookmarkCheck className="w-3 h-3" />
             </span>
           )}
-          <div className="absolute bottom-1.5 left-2 right-2 flex items-center justify-between gap-1">
+          <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between gap-1.5">
             <span className="text-[10px] font-bold text-white truncate">
-              {item.latestChapter}
+              {cleanComicText(item.latestChapter)}
             </span>
             {item.rating && item.rating !== '-' && (
               <span className="text-[10px] font-bold text-amber-300 inline-flex items-center gap-0.5 shrink-0 tabular-nums">
@@ -1092,9 +1114,9 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
           </div>
         </div>
         <div className="text-xs font-semibold text-zinc-100 line-clamp-2 leading-snug group-hover:text-teal-300">
-          {item.title}
+          {cleanComicText(item.title)}
         </div>
-        <div className="text-[10px] text-zinc-400 truncate">
+        <div className="text-[11px] text-zinc-400 truncate">
           {item.type} · Sub Indo
         </div>
       </button>
@@ -1230,24 +1252,24 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
 
       {/* ==================== MAIN KOMIKKU VIEWPORT ==================== */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {/* Top Komikku App Bar */}
-        <header className="px-3 sm:px-5 py-2.5 bg-[#161821] border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+        {/* Top App Bar */}
+        <header className="px-4 sm:px-6 py-3 bg-[#161821] border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
             {onExitComics && (
               <button
                 type="button"
                 onClick={onExitComics}
                 title="Kembali ke Chatroom"
-                className="md:hidden min-w-[40px] min-h-[40px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center cursor-pointer shrink-0"
+                className="md:hidden min-w-[42px] min-h-[42px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 flex items-center justify-center cursor-pointer shrink-0"
               >
-                <ArrowLeft className="w-4.5 h-4.5" />
+                <ArrowLeft className="w-4 h-4" />
               </button>
             )}
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-extrabold text-white truncate leading-tight">
+              <h2 className="text-base font-extrabold text-white truncate leading-tight">
                 {currentTabTitle}
               </h2>
-              <div className="text-[10px] text-zinc-400 truncate">
+              <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                 {mainTab === 'browse'
                   ? 'Katalog Resmi Sub Indo · JSTReaders'
                   : mainTab === 'library'
@@ -1261,8 +1283,8 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
             </div>
           </div>
 
-          {/* Global Search + Filter & Refresh Controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Desktop Search + Filter & Refresh Controls */}
+          <div className="flex items-center gap-2 shrink-0">
             <form
               onSubmit={(e) => void handleSearchSubmit(e)}
               className="hidden sm:flex items-center relative"
@@ -1272,8 +1294,8 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Cari komik global..."
-                className="w-44 lg:w-64 min-h-[38px] pl-8 pr-8 rounded-xl bg-[#1e212d] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
+                placeholder="Cari komik..."
+                className="w-44 lg:w-64 min-h-[42px] pl-9 pr-8 rounded-xl bg-[#1e212d] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
               />
               {searchInput && (
                 <button
@@ -1283,7 +1305,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     setIsSearchActive(false);
                   }}
                   aria-label="Hapus pencarian"
-                  className="absolute right-2 text-zinc-400 hover:text-white cursor-pointer"
+                  className="absolute right-2.5 text-zinc-400 hover:text-white cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1294,16 +1316,16 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setShowFilterModal(true)}
-                className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition ${
+                className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 cursor-pointer transition whitespace-nowrap ${
                   activeFilterCount > 0
                     ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                     : 'bg-[#1e212d] border-white/10 text-zinc-200 hover:bg-[#262a39]'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <SlidersHorizontal className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">Filter</span>
                 {activeFilterCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded-full bg-teal-400 text-zinc-950 text-[10px] font-bold tabular-nums">
+                  <span className="px-1.5 py-0.5 rounded-full bg-teal-400 text-zinc-950 text-[10px] font-bold tabular-nums leading-none">
                     {activeFilterCount}
                   </span>
                 )}
@@ -1315,7 +1337,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               disabled={loadingHome}
               onClick={() => void loadHome(homePage)}
               title="Segarkan katalog"
-              className="min-w-[38px] min-h-[38px] rounded-xl bg-[#1e212d] hover:bg-[#272b3a] border border-white/10 text-zinc-200 flex items-center justify-center cursor-pointer"
+              className="min-w-[42px] min-h-[42px] rounded-xl bg-[#1e212d] hover:bg-[#272b3a] border border-white/10 text-zinc-200 flex items-center justify-center cursor-pointer shrink-0"
             >
               <RefreshCw className={`w-4 h-4 ${loadingHome ? 'animate-spin text-teal-400' : ''}`} />
             </button>
@@ -1323,18 +1345,18 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
         </header>
 
         {/* Scrollable Content Area */}
-        <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 space-y-5">
+        <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-4 sm:p-6 space-y-6">
           {statusBanner && (
-            <div className="rounded-xl bg-teal-500/15 border border-teal-400/40 px-3.5 py-2 text-xs text-teal-200 flex items-center justify-between">
+            <div className="rounded-xl bg-teal-500/15 border border-teal-400/40 px-4 py-2.5 text-xs text-teal-200 flex items-center justify-between gap-3">
               <span>{statusBanner}</span>
-              <button type="button" onClick={() => setStatusBanner(null)} className="cursor-pointer">
-                <X className="w-3.5 h-3.5" />
+              <button type="button" onClick={() => setStatusBanner(null)} className="cursor-pointer shrink-0">
+                <X className="w-4 h-4" />
               </button>
             </div>
           )}
 
           {errorMsg && (
-            <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-2">
+            <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-3 text-xs text-rose-200 flex items-center justify-between gap-3">
               <span>{errorMsg}</span>
               <button
                 type="button"
@@ -1349,18 +1371,18 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
           {/* ==================== TAB 1: PUSTAKA (LIBRARY) ==================== */}
           {mainTab === 'library' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                {/* Category Tabs */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 max-w-full">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                {/* Clean Scrollbar-Free Category Tabs */}
+                <div className={`flex items-center gap-1.5 overflow-x-auto p-1 rounded-2xl bg-[#181a24] border border-white/[0.06] max-w-full ${NO_SCROLLBAR}`}>
                   {LIBRARY_CATEGORIES.map((cat) => (
                     <button
                       key={cat.id}
                       type="button"
                       onClick={() => setLibraryCategory(cat.id)}
-                      className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
+                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition shrink-0 ${
                         libraryCategory === cat.id
-                          ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
-                          : 'bg-[#1a1c24] border-white/[0.06] text-zinc-400 hover:text-white'
+                          ? 'bg-teal-500/20 text-teal-200 border border-teal-400/40'
+                          : 'text-zinc-400 hover:text-white border border-transparent'
                       }`}
                     >
                       {cat.label}
@@ -1369,14 +1391,14 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                 </div>
 
                 {/* Search inside Library */}
-                <div className="relative w-full sm:w-56">
-                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <div className="relative w-full sm:w-60 shrink-0">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={libraryQuery}
                     onChange={(e) => setLibraryQuery(e.target.value)}
                     placeholder="Filter pustaka..."
-                    className="w-full min-h-[36px] pl-8 pr-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
+                    className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
                   />
                 </div>
               </div>
@@ -1399,13 +1421,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                       setLibraryQuery('');
                       setMainTab('browse');
                     }}
-                    className="min-h-[40px] px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white cursor-pointer"
+                    className="min-h-[44px] px-5 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white cursor-pointer"
                   >
                     Jelajahi Katalog Komik →
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4">
                   {filteredLibrary.map((entry) => (
                     <div key={entry.key} className="group space-y-1.5">
                       <button
@@ -1416,18 +1438,18 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         <div className="relative aspect-[3/4] rounded-xl overflow-hidden bg-[#1a1c24] border border-white/10 group-hover:border-teal-400/60 transition">
                           <ComicResilientImage
                             src={entry.coverUrl}
-                            alt={entry.title}
+                            alt={cleanComicText(entry.title)}
                             className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                           />
                           <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/40 to-transparent" />
-                          <div className="absolute bottom-1.5 left-2 right-2 text-[10px] font-bold text-white truncate">
-                            {entry.latestChapter}
+                          <div className="absolute bottom-2 left-2.5 right-2.5 text-[10px] font-bold text-white truncate">
+                            {cleanComicText(entry.latestChapter)}
                           </div>
                         </div>
                         <div className="text-xs font-semibold text-white line-clamp-2 leading-snug group-hover:text-teal-300">
-                          {entry.title}
+                          {cleanComicText(entry.title)}
                         </div>
-                        <div className="text-[10px] text-zinc-400 truncate">
+                        <div className="text-[11px] text-zinc-400 truncate">
                           {entry.type} · {entry.category || 'Sedang Dibaca'}
                         </div>
                       </button>
@@ -1438,49 +1460,49 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
             </div>
           )}
 
-          {/* ==================== TAB 2: PEMBARUAN (UPDATES) ==================== */}
+              {/* ==================== TAB 2: PEMBARUAN (UPDATES) ==================== */}
           {mainTab === 'updates' && (
-            <div className="space-y-5">
+            <div className="space-y-6">
               {/* Updates matching user library */}
-              <section className="space-y-2.5">
-                <div className="flex items-center justify-between">
+              <section className="space-y-3">
+                <div className="flex items-center justify-between gap-3">
                   <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                    <BookmarkCheck className="w-4 h-4 text-teal-400" />
-                    <span>Pembaruan dari Pustaka Kamu ({libraryUpdatesList.length})</span>
+                    <BookmarkCheck className="w-4 h-4 text-teal-400 shrink-0" />
+                    <span>Pembaruan dari Pustaka ({libraryUpdatesList.length})</span>
                   </h3>
                   <button
                     type="button"
                     disabled={loadingHome}
                     onClick={() => void loadHome(1, { genre: '', status: 'Semua', sort: 'latest', category: 'Semua' })}
-                    className="text-xs font-semibold text-teal-300 hover:underline cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-xs font-semibold text-teal-300 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Periksa Sekarang
                   </button>
                 </div>
 
                 {libraryUpdatesList.length === 0 ? (
-                  <div className="rounded-2xl bg-[#1a1c24] border border-white/[0.06] p-4 text-xs text-zinc-400">
+                  <div className="rounded-2xl bg-[#1a1c24] border border-white/[0.06] p-5 text-xs text-zinc-400">
                     {libraryItems.length === 0
                       ? 'Simpan komik ke Pustaka untuk melihat pembaruan rilis khusus koleksi kamu di sini.'
                       : 'Belum ada rilisan terbaru yang cocok dengan koleksi Pustaka di halaman feed saat ini.'}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {libraryUpdatesList.map((item) => (
                       <div
                         key={`libupd:${item.provider}:${item.slug}`}
-                        className="rounded-xl bg-[#1a1c24] border border-teal-500/30 p-2.5 flex items-center gap-3"
+                        className="rounded-2xl bg-[#1a1c24] border border-teal-500/30 p-3 flex items-center gap-3.5"
                       >
                         <button
                           type="button"
                           onClick={() => void handleOpenSeries(item.slug, item.provider, item.title)}
-                          className="w-12 h-16 rounded-lg overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
+                          className="w-12 h-16 rounded-xl overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
                         >
                           <ComicResilientImage
                             src={item.coverUrl}
                             fallbackUrls={item.fallbackCoverUrls}
                             refererHint={item.sourceBaseUrl}
-                            alt={item.title}
+                            alt={cleanComicText(item.title)}
                             className="w-full h-full object-cover"
                           />
                         </button>
@@ -1490,10 +1512,10 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                             onClick={() => void handleOpenSeries(item.slug, item.provider, item.title)}
                             className="text-xs font-bold text-white hover:text-teal-300 truncate block w-full text-left cursor-pointer"
                           >
-                            {item.title}
+                            {cleanComicText(item.title)}
                           </button>
-                          <div className="text-[11px] text-teal-300 truncate mt-0.5">{item.latestChapter}</div>
-                          <div className="text-[10px] text-zinc-400">{item.type} · Sub Indo</div>
+                          <div className="text-[11px] text-teal-300 truncate mt-0.5">{cleanComicText(item.latestChapter)}</div>
+                          <div className="text-[11px] text-zinc-400 mt-0.5">{item.type} · Sub Indo</div>
                         </div>
                         <button
                           type="button"
@@ -1502,7 +1524,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                               ? void handleOpenChapter(item.latestChapterSlug, item.provider)
                               : void handleOpenSeries(item.slug, item.provider, item.title)
                           }
-                          className="min-h-[34px] px-3 rounded-lg bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                          className="min-h-[40px] px-4 rounded-xl bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 text-xs font-bold shrink-0 cursor-pointer whitespace-nowrap"
                         >
                           Baca
                         </button>
@@ -1513,27 +1535,27 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </section>
 
               {/* Chronological Global Updates */}
-              <section className="space-y-2.5">
+              <section className="space-y-3">
                 <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-teal-400" />
+                  <Clock className="w-4 h-4 text-teal-400 shrink-0" />
                   <span>Rilis Terbaru JSTReaders ({homeData?.latest?.length || 0})</span>
                 </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {(homeData?.latest || []).slice(0, 36).map((item) => (
                     <div
                       key={`upd:${item.provider}:${item.slug}`}
-                      className="rounded-xl bg-[#1a1c24] border border-white/[0.06] hover:border-white/15 p-2.5 flex items-center gap-3 transition"
+                      className="rounded-2xl bg-[#1a1c24] border border-white/[0.06] hover:border-white/15 p-3 flex items-center gap-3.5 transition"
                     >
                       <button
                         type="button"
                         onClick={() => void handleOpenSeries(item.slug, item.provider, item.title)}
-                        className="w-12 h-16 rounded-lg overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
+                        className="w-12 h-16 rounded-xl overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
                       >
                         <ComicResilientImage
                           src={item.coverUrl}
                           fallbackUrls={item.fallbackCoverUrls}
                           refererHint={item.sourceBaseUrl}
-                          alt={item.title}
+                          alt={cleanComicText(item.title)}
                           className="w-full h-full object-cover"
                         />
                       </button>
@@ -1543,10 +1565,10 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                           onClick={() => void handleOpenSeries(item.slug, item.provider, item.title)}
                           className="text-xs font-bold text-white hover:text-teal-300 truncate block w-full text-left cursor-pointer"
                         >
-                          {item.title}
+                          {cleanComicText(item.title)}
                         </button>
-                        <div className="text-[11px] text-teal-300 truncate mt-0.5">{item.latestChapter}</div>
-                        <div className="text-[10px] text-zinc-400 truncate">
+                        <div className="text-[11px] text-teal-300 truncate mt-0.5">{cleanComicText(item.latestChapter)}</div>
+                        <div className="text-[11px] text-zinc-400 truncate mt-0.5">
                           {item.type} · Sub Indo
                           {item.updatedAtLabel ? ` · ${item.updatedAtLabel}` : ''}
                         </div>
@@ -1558,7 +1580,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                             ? void handleOpenChapter(item.latestChapterSlug, item.provider)
                             : void handleOpenSeries(item.slug, item.provider, item.title)
                         }
-                        className="min-h-[34px] px-3 rounded-lg bg-white/[0.07] hover:bg-teal-600/30 text-zinc-200 hover:text-teal-200 text-[11px] font-semibold shrink-0 cursor-pointer"
+                        className="min-h-[40px] px-4 rounded-xl bg-white/[0.07] hover:bg-teal-600/30 text-zinc-200 hover:text-teal-200 text-xs font-semibold shrink-0 cursor-pointer whitespace-nowrap"
                       >
                         Baca
                       </button>
@@ -1571,22 +1593,22 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
 
           {/* ==================== TAB 3: RIWAYAT (HISTORY + EXP) ==================== */}
           {mainTab === 'history' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="relative flex-1 min-w-[200px] max-w-sm">
-                  <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="space-y-6">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={historyQuery}
                     onChange={(e) => setHistoryQuery(e.target.value)}
                     placeholder="Cari riwayat baca..."
-                    className="w-full min-h-[38px] pl-8 pr-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
+                    className="w-full min-h-[44px] pl-10 pr-3.5 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
                   />
                 </div>
 
                 {historyItems.length > 0 && (
                   confirmClearHistory ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         onClick={() => {
@@ -1594,14 +1616,14 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                           setConfirmClearHistory(false);
                           pushBanner('Semua riwayat baca dibersihkan.');
                         }}
-                        className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer"
+                        className="min-h-[44px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
                       >
-                        Ya, Hapus Semua
+                        Ya, Hapus
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmClearHistory(false)}
-                        className="min-h-[36px] px-3 rounded-xl bg-white/10 text-xs font-semibold text-zinc-300 cursor-pointer"
+                        className="min-h-[44px] px-3.5 rounded-xl bg-white/10 text-xs font-semibold text-zinc-300 cursor-pointer whitespace-nowrap"
                       >
                         Batal
                       </button>
@@ -1610,10 +1632,10 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setConfirmClearHistory(true)}
-                      className="min-h-[36px] px-3 rounded-xl bg-[#1a1c24] hover:bg-rose-500/20 border border-white/10 text-xs font-semibold text-zinc-300 hover:text-rose-200 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] px-3.5 rounded-xl bg-[#1a1c24] hover:bg-rose-500/20 border border-white/10 text-xs font-semibold text-zinc-300 hover:text-rose-200 inline-flex items-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Bersihkan Riwayat</span>
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>Bersihkan</span>
                     </button>
                   )
                 )}
@@ -1624,27 +1646,31 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   Belum ada riwayat baca lokal. Pilih komik untuk mulai membaca!
                 </div>
               ) : (
-                <div className="space-y-4">
+                <div className="space-y-5">
                   {(['Hari Ini', 'Kemarin', 'Sebelumnya'] as const).map((groupLabel) => {
                     const list = groupedHistory[groupLabel];
                     if (list.length === 0) return null;
                     return (
-                      <section key={groupLabel} className="space-y-2">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-zinc-400 px-1">
+                      <section key={groupLabel} className="space-y-3">
+                        <h4 className="text-xs font-bold text-zinc-400 px-1">
                           {groupLabel}
                         </h4>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                           {list.map((h) => (
                             <div
                               key={h.key}
-                              className="rounded-xl bg-[#1a1c24] border border-white/[0.08] p-2.5 flex items-center gap-3"
+                              className="rounded-2xl bg-[#1a1c24] border border-white/[0.08] p-3 flex items-center gap-3.5"
                             >
                               <button
                                 type="button"
                                 onClick={() => void handleOpenSeries(h.seriesSlug, h.provider, h.seriesTitle)}
-                                className="w-12 h-16 rounded-lg overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
+                                className="w-12 h-16 rounded-xl overflow-hidden bg-[#121318] shrink-0 cursor-pointer"
                               >
-                                <ComicResilientImage src={h.coverUrl} alt={h.seriesTitle} className="w-full h-full object-cover" />
+                                <ComicResilientImage
+                                  src={h.coverUrl}
+                                  alt={cleanComicText(h.seriesTitle)}
+                                  className="w-full h-full object-cover"
+                                />
                               </button>
                               <div className="flex-1 min-w-0">
                                 <button
@@ -1652,33 +1678,33 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                                   onClick={() => void handleOpenSeries(h.seriesSlug, h.provider, h.seriesTitle)}
                                   className="text-xs font-bold text-white hover:text-teal-300 truncate block w-full text-left cursor-pointer"
                                 >
-                                  {h.seriesTitle}
+                                  {cleanComicText(h.seriesTitle)}
                                 </button>
                                 <div className="text-[11px] text-teal-300 truncate mt-0.5">
-                                  {h.lastChapterTitle}
+                                  {cleanComicText(h.lastChapterTitle)}
                                   {h.totalPages > 0 ? ` · Hal ${h.pageIndex}/${h.totalPages}` : ''}
                                 </div>
-                                <div className="mt-1.5 flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleOpenChapter(h.lastChapterSlug, h.lastChapterProvider)}
-                                    className="px-2.5 py-1 rounded-lg bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 text-[10px] font-bold cursor-pointer"
-                                  >
-                                    Lanjut →
-                                  </button>
-                                  <span className="text-[10px] text-zinc-500 tabular-nums">
-                                    {formatClockTime(h.updatedAtMs)}
-                                  </span>
+                                <div className="text-[11px] text-zinc-500 mt-0.5 tabular-nums">
+                                  {formatClockTime(h.updatedAtMs)}
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => setHistoryItems(removeComicHistoryEntry(h.key))}
-                                title="Hapus dari riwayat"
-                                className="min-w-[34px] min-h-[34px] rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-white/[0.06] flex items-center justify-center cursor-pointer shrink-0"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => void handleOpenChapter(h.lastChapterSlug, h.lastChapterProvider)}
+                                  className="min-h-[40px] px-3.5 rounded-xl bg-teal-600/25 hover:bg-teal-600/40 text-teal-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  Lanjut
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setHistoryItems(removeComicHistoryEntry(h.key))}
+                                  title="Hapus dari riwayat"
+                                  className="min-w-[40px] min-h-[40px] rounded-xl text-zinc-500 hover:text-rose-300 hover:bg-white/[0.06] flex items-center justify-center cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -1689,7 +1715,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               )}
 
               {/* Cloud EXP Ledger History */}
-              <section className="space-y-2.5 pt-2 border-t border-white/[0.06]">
+              <section className="space-y-3 pt-4 border-t border-white/[0.06]">
                 <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <Award className="w-4 h-4 text-amber-400" />
                   <span>Riwayat Klaim +100 EXP ({watchedEpisodes.length})</span>
@@ -1699,17 +1725,17 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     Baca chapter selama 2 menit untuk klaim +100 EXP kultivasi.
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {watchedEpisodes.slice(0, 20).map((w) => (
                       <div
                         key={w.episodeKey}
-                        className="rounded-xl bg-[#1a1c24] border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-2"
+                        className="rounded-xl bg-[#1a1c24] border border-white/[0.06] px-4 py-3 flex items-center justify-between gap-3"
                       >
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">{w.seriesTitle}</div>
-                          <div className="text-[11px] text-zinc-400 truncate">{w.episodeLabel}</div>
+                          <div className="text-xs font-semibold text-white truncate">{cleanComicText(w.seriesTitle)}</div>
+                          <div className="text-[11px] text-zinc-400 truncate mt-0.5">{cleanComicText(w.episodeLabel)}</div>
                         </div>
-                        <span className="text-[11px] font-bold text-emerald-400 shrink-0 tabular-nums">
+                        <span className="text-xs font-bold text-emerald-400 shrink-0 tabular-nums">
                           +{w.expGranted} EXP
                         </span>
                       </div>
@@ -1723,16 +1749,49 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
           {/* ==================== TAB 4: JELAJAH (BROWSE · GENRES · SEARCH) ==================== */}
           {mainTab === 'browse' && (
             <div className="space-y-4">
-              {/* Mobile Global Search Input */}
-              <form onSubmit={(e) => void handleSearchSubmit(e)} className="flex sm:hidden gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              {/* Clean 2-Segment Switch: Katalog Utama | Daftar Genre */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#181a24] border border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrowseSubTab('catalog');
+                    setIsSearchActive(false);
+                  }}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition ${
+                    browseSubTab === 'catalog' && !isSearchActive
+                      ? 'bg-teal-500/20 text-teal-200 border border-teal-400/40'
+                      : 'text-zinc-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  Katalog Komik
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrowseSubTab('genres');
+                    setIsSearchActive(false);
+                  }}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                    browseSubTab === 'genres' && !isSearchActive
+                      ? 'bg-teal-500/20 text-teal-200 border border-teal-400/40'
+                      : 'text-zinc-400 hover:text-white border border-transparent'
+                  }`}
+                >
+                  <Tag className="w-3.5 h-3.5 shrink-0" />
+                  <span>Genre ({COMIC_GENRE_CATALOG.length})</span>
+                </button>
+              </div>
+
+              {/* Mobile Search Bar */}
+              <form onSubmit={(e) => void handleSearchSubmit(e)} className="flex sm:hidden items-center gap-2.5">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
                     placeholder="Cari Manga, Manhwa, Manhua..."
-                    className="w-full min-h-[42px] pl-9 pr-8 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
+                    className="w-full min-h-[44px] pl-10 pr-9 rounded-xl bg-[#1a1c24] border border-white/10 text-xs text-white focus:outline-none focus:border-teal-400"
                   />
                   {searchInput && (
                     <button
@@ -1741,7 +1800,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         setSearchInput('');
                         setIsSearchActive(false);
                       }}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 cursor-pointer"
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -1750,61 +1809,16 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                 <button
                   type="submit"
                   disabled={searching || !searchInput.trim()}
-                  className="min-h-[42px] px-4 rounded-xl bg-teal-600 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
+                  className="min-h-[44px] px-5 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-xs font-bold text-white cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   {searching ? '...' : 'Cari'}
                 </button>
               </form>
 
-              {/* Browse Sub-Tabs: Katalog | Daftar Genre (35) */}
-              <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
-                <div className="flex items-center gap-1.5 overflow-x-auto">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBrowseSubTab('catalog');
-                      setIsSearchActive(false);
-                    }}
-                    className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition ${
-                      browseSubTab === 'catalog' && !isSearchActive
-                        ? 'bg-teal-500/20 text-teal-200 border border-teal-400/40'
-                        : 'text-zinc-400 hover:text-white bg-white/[0.03]'
-                    }`}
-                  >
-                    Katalog Utama
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBrowseSubTab('genres');
-                      setIsSearchActive(false);
-                    }}
-                    className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer transition ${
-                      browseSubTab === 'genres'
-                        ? 'bg-teal-500/20 text-teal-200 border border-teal-400/40'
-                        : 'text-zinc-400 hover:text-white bg-white/[0.03]'
-                    }`}
-                  >
-                    <Tag className="w-3.5 h-3.5" />
-                    <span>Genre ({COMIC_GENRE_CATALOG.length})</span>
-                  </button>
-                </div>
-
-                {(activeFilterCount > 0 || isSearchActive) && (
-                  <button
-                    type="button"
-                    onClick={resetAllFilters}
-                    className="text-[11px] font-semibold text-teal-300 hover:underline whitespace-nowrap cursor-pointer"
-                  >
-                    Reset Filter
-                  </button>
-                )}
-              </div>
-
               {/* SUB-VIEW A: GLOBAL SEARCH RESULTS */}
               {isSearchActive ? (
                 <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
                     <div className="text-xs text-zinc-300">
                       {searching ? (
                         <span>Mencari &ldquo;{lastQuery}&rdquo; di katalog JSTReaders...</span>
@@ -1817,20 +1831,20 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsSearchActive(false)}
-                      className="text-xs text-teal-300 font-semibold hover:underline cursor-pointer"
+                      className="min-h-[36px] px-3 rounded-xl bg-white/[0.06] text-xs text-teal-300 font-semibold cursor-pointer whitespace-nowrap"
                     >
                       ← Kembali ke Katalog
                     </button>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-zinc-400 mr-1">Cepat:</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-zinc-400">Populer:</span>
                     {QUICK_SEARCH_TERMS.map((term) => (
                       <button
                         key={term}
                         type="button"
                         onClick={() => void handleSearchSubmit(undefined, term)}
-                        className="px-2.5 py-1 rounded-xl bg-[#1a1c24] hover:bg-teal-500/20 border border-white/10 text-[11px] text-zinc-300 cursor-pointer"
+                        className="min-h-[34px] px-3 py-1 rounded-xl bg-[#1a1c24] hover:bg-teal-500/20 border border-white/10 text-xs text-zinc-300 cursor-pointer whitespace-nowrap"
                       >
                         {term}
                       </button>
@@ -1838,13 +1852,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   </div>
 
                   {searching ? (
-                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4">
                       {Array.from({ length: 12 }).map((_, i) => (
                         <div key={i} className="aspect-[3/4] rounded-xl bg-[#1a1c24] animate-pulse" />
                       ))}
                     </div>
                   ) : searchResults.length > 0 ? (
-                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4">
                       {searchResults.map((item) => renderComicCard(item, 'sr'))}
                     </div>
                   ) : (
@@ -1856,25 +1870,25 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               ) : browseSubTab === 'genres' ? (
                 /* SUB-VIEW B: FULL GENRE DIRECTORY */
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-3">
                     <div>
                       <h3 className="text-sm font-bold text-white">Direktori Genre JSTReaders</h3>
-                      <p className="text-xs text-zinc-400">
-                        Pilih salah satu dari {COMIC_GENRE_CATALOG.length} genre untuk menelusuri katalog Sub Indo.
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Pilih salah satu dari {COMIC_GENRE_CATALOG.length} genre Sub Indo.
                       </p>
                     </div>
                     {genreFilter && (
                       <button
                         type="button"
                         onClick={() => applyBrowseFilters({ genre: '' })}
-                        className="px-3 py-1.5 rounded-xl bg-white/[0.07] text-xs font-semibold text-zinc-200 cursor-pointer"
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white/[0.07] text-xs font-semibold text-zinc-200 cursor-pointer shrink-0 whitespace-nowrap"
                       >
                         Semua Genre
                       </button>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
                     {COMIC_GENRE_CATALOG.map((g) => {
                       const selected = genreFilter === g.slug;
                       return (
@@ -1882,7 +1896,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                           key={g.slug}
                           type="button"
                           onClick={() => applyBrowseFilters({ genre: selected ? '' : g.slug })}
-                          className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
+                          className={`min-h-[46px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition ${
                             selected
                               ? 'bg-teal-500/20 border-teal-400/60 text-teal-200'
                               : 'bg-[#1a1c24] border-white/[0.07] text-zinc-200 hover:border-teal-400/40 hover:bg-[#202430]'
@@ -1896,75 +1910,28 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   </div>
                 </div>
               ) : (
-                /* SUB-VIEW D: CATALOG + GENRE + STATUS + SORT */
-                <div className="space-y-4">
-                  {/* Format / Tipe Strip */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                    {KIND_FILTERS.map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => applyBrowseFilters({ category: f.id })}
-                        className={`min-h-[34px] px-3.5 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer border transition ${
-                          kindFilter === f.id
-                            ? 'bg-teal-500/25 border-teal-400/50 text-teal-200'
-                            : 'bg-[#1a1c24] border-white/[0.06] text-zinc-400 hover:text-white'
-                        }`}
+                /* SUB-VIEW C: CLEAN UNCLUTTERED CATALOG + 1-ROW 3-COLUMN FILTER BAR */
+                <div className="space-y-5">
+                  <div className="space-y-2.5">
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <select
+                        aria-label="Filter format komik"
+                        value={kindFilter}
+                        onChange={(e) => applyBrowseFilters({ category: e.target.value as ComicKindFilter })}
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
                       >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
+                        {KIND_FILTERS.map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.id === 'Semua' ? 'Semua Format' : f.label}
+                          </option>
+                        ))}
+                      </select>
 
-                  {/* Genre Quick Strip + Status & Sort Selectors */}
-                  <div className="space-y-2">
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                      <button
-                        type="button"
-                        onClick={() => applyBrowseFilters({ genre: '' })}
-                        className={`min-h-[32px] px-3 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer border transition ${
-                          !genreFilter
-                            ? 'bg-white/15 border-white/25 text-white'
-                            : 'bg-[#1a1c24] border-white/[0.05] text-zinc-400 hover:text-white'
-                        }`}
-                      >
-                        Semua Genre
-                      </button>
-                      {FEATURED_GENRE_SLUGS.map((slug) => {
-                        const opt = findComicGenreOption(slug);
-                        if (!opt) return null;
-                        const active = genreFilter === opt.slug;
-                        return (
-                          <button
-                            key={opt.slug}
-                            type="button"
-                            onClick={() => applyBrowseFilters({ genre: active ? '' : opt.slug })}
-                            className={`min-h-[32px] px-3 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer border transition ${
-                              active
-                                ? 'bg-teal-500/25 border-teal-400/50 text-teal-200'
-                                : 'bg-[#1a1c24] border-white/[0.05] text-zinc-400 hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        onClick={() => setBrowseSubTab('genres')}
-                        className="min-h-[32px] px-3 rounded-lg bg-[#1e212d] border border-white/10 text-[11px] font-semibold text-teal-300 whitespace-nowrap cursor-pointer"
-                      >
-                        + {COMIC_GENRE_CATALOG.length - FEATURED_GENRE_SLUGS.length} Genre Lainnya
-                      </button>
-                    </div>
-
-                    {/* Compact Status / Sort Strip */}
-                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
                       <select
                         aria-label="Filter status komik"
                         value={statusFilter}
                         onChange={(e) => applyBrowseFilters({ status: e.target.value as ComicStatusFilter })}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-[#1a1c24] border border-white/10 font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
                       >
                         {STATUS_FILTERS.map((s) => (
                           <option key={s.id} value={s.id}>
@@ -1977,47 +1944,83 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         aria-label="Urutkan komik"
                         value={sortMode}
                         onChange={(e) => applyBrowseFilters({ sort: e.target.value as ComicSortMode })}
-                        className="min-h-[34px] px-2.5 rounded-xl bg-[#1a1c24] border border-white/10 font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
+                        className="w-full min-h-[42px] px-3 rounded-xl bg-[#1a1c24] border border-white/10 text-xs font-semibold text-zinc-200 focus:outline-none focus:border-teal-400 cursor-pointer"
                       >
                         {SORT_OPTIONS.map((o) => (
                           <option key={o.id} value={o.id}>
-                            Urut: {o.label}
+                            {o.label}
                           </option>
                         ))}
                       </select>
                     </div>
+
+                    {activeFilterCount > 0 && (
+                      <div className="flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-[#1a1c24] border border-white/[0.06] text-xs">
+                        <div className="text-zinc-300 truncate">
+                          Filter:{' '}
+                          <span className="text-teal-300 font-semibold">
+                            {[
+                              kindFilter !== 'Semua' ? kindFilter : '',
+                              activeGenreObj ? activeGenreObj.label : '',
+                              statusFilter !== 'Semua' ? statusFilter : '',
+                              sortMode !== 'latest'
+                                ? SORT_OPTIONS.find((s) => s.id === sortMode)?.label || ''
+                                : ''
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setBrowseSubTab('genres')}
+                            className="text-zinc-300 hover:text-white font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Genre
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetAllFilters}
+                            className="text-teal-300 hover:underline font-semibold cursor-pointer whitespace-nowrap"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Popular Carousel (only on unfiltered Page 1) */}
                   {homePage === 1 && !genreFilter && statusFilter === 'Semua' && homeData?.popular && homeData.popular.length > 0 && (
-                    <section className="space-y-2.5">
+                    <section className="space-y-3">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
+                        <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
                           <Flame className="w-4 h-4 text-amber-400" />
                           <span>Populer Hari Ini</span>
                         </h3>
                       </div>
-                      <div className="flex gap-3 overflow-x-auto pb-2 snap-x">
+                      <div className={`flex gap-3 overflow-x-auto pb-1 snap-x ${NO_SCROLLBAR}`}>
                         {homeData.popular.map((item) => renderComicCard(item, 'pop', true))}
                       </div>
                     </section>
                   )}
 
                   {/* Main Catalog Grid */}
-                  <section className="space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-1.5">
-                        <Sparkles className="w-4 h-4 text-teal-400" />
-                        <span>
-                          {activeGenreObj ? `Genre ${activeGenreObj.label}` : 'Katalog Komik'} · Halaman {homePage}
+                  <section className="space-y-3.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <h3 className="text-xs sm:text-sm font-bold text-white flex items-center gap-2 min-w-0">
+                        <Sparkles className="w-4 h-4 text-teal-400 shrink-0" />
+                        <span className="truncate">
+                          {activeGenreObj ? `Genre ${activeGenreObj.label}` : 'Katalog Komik'} · Hal {homePage}
                         </span>
                       </h3>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
                           disabled={loadingHome || homePage <= 1}
                           onClick={() => void loadHome(homePage - 1)}
-                          className="min-h-[34px] px-3 rounded-lg bg-[#1e212d] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                          className="min-h-[38px] px-3.5 rounded-xl bg-[#1e212d] disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
                         >
                           ← Prev
                         </button>
@@ -2025,7 +2028,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                           type="button"
                           disabled={loadingHome || !homeData?.hasNextPage}
                           onClick={() => void loadHome(homePage + 1)}
-                          className="min-h-[34px] px-3 rounded-lg bg-teal-600 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer"
+                          className="min-h-[38px] px-3.5 rounded-xl bg-teal-600 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
                         >
                           Next →
                         </button>
@@ -2033,7 +2036,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     </div>
 
                     {loadingHome && (!homeData || homeData.latest.length === 0) ? (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4">
                         {Array.from({ length: 12 }).map((_, i) => (
                           <div key={i} className="aspect-[3/4] rounded-xl bg-[#1a1c24] animate-pulse" />
                         ))}
@@ -2048,13 +2051,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         <button
                           type="button"
                           onClick={resetAllFilters}
-                          className="min-h-[38px] px-4 rounded-xl bg-teal-600 text-xs font-bold text-white cursor-pointer"
+                          className="min-h-[42px] px-5 rounded-xl bg-teal-600 text-xs font-bold text-white cursor-pointer"
                         >
                           Reset Semua Filter
                         </button>
                       </div>
                     ) : (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2.5 sm:gap-3.5">
+                      <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3 sm:gap-4">
                         {(homeData?.latest || []).map((item) => renderComicCard(item, 'lat'))}
                       </div>
                     )}
@@ -2094,9 +2097,9 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   <span>Pengaturan Pembaca JSTReaders</span>
                 </h3>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-zinc-300">Mode Baca Default</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {(
                       [
                         { id: 'webtoon', label: 'Webtoon (Gulir Vertikal)' },
@@ -2108,7 +2111,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => updateDefaultReaderSettings({ mode: m.id })}
-                        className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                        className={`min-h-[44px] px-3.5 rounded-xl text-xs font-semibold border cursor-pointer transition ${
                           readerSettings.mode === m.id
                             ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                             : 'bg-[#1a1c24] border-white/10 text-zinc-300 hover:bg-white/[0.05]'
@@ -2120,9 +2123,9 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-semibold text-zinc-300">Latar Belakang Pembaca</div>
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-3 gap-2.5">
                     {(
                       [
                         { id: 'amoled', label: 'AMOLED Hitam' },
@@ -2134,7 +2137,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                         key={bg.id}
                         type="button"
                         onClick={() => updateDefaultReaderSettings({ bgTone: bg.id })}
-                        className={`min-h-[40px] px-3 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                        className={`min-h-[44px] px-3 rounded-xl text-xs font-semibold border cursor-pointer transition whitespace-nowrap ${
                           readerSettings.bgTone === bg.id
                             ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                             : 'bg-[#1a1c24] border-white/10 text-zinc-300 hover:bg-white/[0.05]'
@@ -2218,12 +2221,12 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
           )}
         </div>
 
-        {/* ==================== MOBILE KOMIKKU 5-TAB BOTTOM BAR (< md) ==================== */}
+        {/* ==================== MOBILE 5-TAB BOTTOM BAR (< md) ==================== */}
         <nav
-          aria-label="Navigasi Komikku"
-          className="md:hidden shrink-0 bg-[#151720] border-t border-white/[0.08] px-1 pt-1.5 pb-safe"
+          aria-label="Navigasi JSTReaders"
+          className="md:hidden shrink-0 bg-[#151720] border-t border-white/[0.08] px-2 pt-1.5 pb-safe"
         >
-          <div className="grid grid-cols-5 h-14 items-center">
+          <div className="grid grid-cols-5 h-15 items-center gap-1">
             {KOMIKKU_TABS.map((t) => {
               const Icon = t.icon;
               const active = mainTab === t.id;
@@ -2232,7 +2235,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   key={`mob:${t.id}`}
                   type="button"
                   onClick={() => setMainTab(t.id)}
-                  className="min-h-[46px] flex flex-col items-center justify-center gap-1 cursor-pointer select-none"
+                  className="min-h-[48px] flex flex-col items-center justify-center gap-1 cursor-pointer select-none"
                 >
                   <span
                     className={`px-3.5 py-1 rounded-full transition flex items-center justify-center ${
@@ -2242,7 +2245,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     <Icon className="w-4 h-4" />
                   </span>
                   <span
-                    className={`text-[10px] font-semibold whitespace-nowrap leading-none ${
+                    className={`text-[11px] font-semibold whitespace-nowrap leading-none ${
                       active ? 'text-teal-200' : 'text-zinc-400'
                     }`}
                   >
@@ -2291,17 +2294,17 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto oc-scrollbar p-4 sm:p-5 space-y-5">
+            <div className="flex-1 overflow-y-auto oc-scrollbar p-4 sm:p-6 space-y-6">
               {/* Sort */}
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="text-xs font-bold text-zinc-300">Urutan</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {SORT_OPTIONS.map((o) => (
                     <button
                       key={o.id}
                       type="button"
                       onClick={() => applyBrowseFilters({ sort: o.id })}
-                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                      className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                         sortMode === o.id
                           ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                           : 'bg-[#1a1c24] border-white/10 text-zinc-300'
@@ -2314,16 +2317,16 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
 
               {/* Status & Type */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+                <div className="space-y-2.5">
                   <div className="text-xs font-bold text-zinc-300">Status Publikasi</div>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="grid grid-cols-3 gap-2">
                     {STATUS_FILTERS.map((s) => (
                       <button
                         key={s.id}
                         type="button"
                         onClick={() => applyBrowseFilters({ status: s.id })}
-                        className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                        className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                           statusFilter === s.id
                             ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                             : 'bg-[#1a1c24] border-white/10 text-zinc-300'
@@ -2335,15 +2338,15 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="text-xs font-bold text-zinc-300">Format Komik</div>
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-2">
                     {KIND_FILTERS.map((k) => (
                       <button
                         key={k.id}
                         type="button"
                         onClick={() => applyBrowseFilters({ category: k.id })}
-                        className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                        className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap ${
                           kindFilter === k.id
                             ? 'bg-teal-500/20 border-teal-400/50 text-teal-200'
                             : 'bg-[#1a1c24] border-white/10 text-zinc-300'
@@ -2357,7 +2360,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
 
               {/* Genres */}
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div className="text-xs font-bold text-zinc-300">
                     Genre ({COMIC_GENRE_CATALOG.length})
@@ -2366,13 +2369,13 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => applyBrowseFilters({ genre: '' })}
-                      className="text-[11px] text-teal-300 cursor-pointer"
+                      className="text-xs text-teal-300 font-semibold cursor-pointer"
                     >
                       Hapus Genre
                     </button>
                   )}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {COMIC_GENRE_CATALOG.map((g) => {
                     const active = genreFilter === g.slug;
                     return (
@@ -2383,7 +2386,7 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
                           applyBrowseFilters({ genre: active ? '' : g.slug });
                           setShowFilterModal(false);
                         }}
-                        className={`min-h-[34px] px-3 rounded-xl text-xs font-semibold border cursor-pointer transition ${
+                        className={`min-h-[42px] px-3 rounded-xl text-xs font-semibold border text-left truncate cursor-pointer transition ${
                           active
                             ? 'bg-teal-500/25 border-teal-400/60 text-teal-200'
                             : 'bg-[#1a1c24] border-white/[0.08] text-zinc-300 hover:border-white/25'
@@ -2397,11 +2400,11 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
             </div>
 
-            <div className="px-4 sm:px-5 py-3 border-t border-white/[0.07] flex justify-end shrink-0">
+            <div className="px-4 sm:px-6 py-3.5 border-t border-white/[0.07] flex justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => setShowFilterModal(false)}
-                className="min-h-[40px] px-5 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white cursor-pointer"
+                className="w-full sm:w-auto min-h-[44px] px-6 rounded-xl bg-teal-600 hover:bg-teal-500 text-xs font-bold text-white cursor-pointer"
               >
                 Terapkan Filter
               </button>
