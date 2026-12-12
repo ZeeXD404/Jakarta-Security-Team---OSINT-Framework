@@ -118,7 +118,9 @@ import type {
   ComicKindFilter,
   ComicProviderId,
   ComicSearchPayload,
-  ComicSeriesDetail
+  ComicSeriesDetail,
+  ComicSortMode,
+  ComicStatusFilter
 } from "../src/shared/comicTypes";
 import {
   BACAKOMIK_WEB_BASE,
@@ -130,9 +132,13 @@ import {
   buildComicCoverCandidates,
   cleanComicTitle,
   extractChapterNumeric,
+  findComicGenreOption,
   interleaveComicCards,
   mergeComicSeriesDetails,
+  normalizeComicGenreSlug,
   normalizeComicSlug,
+  normalizeComicSortMode,
+  normalizeComicStatusFilter,
   normalizeSankaBacakomikChapter,
   normalizeSankaBacakomikDetail,
   normalizeSankaBacakomikFeed,
@@ -5046,7 +5052,11 @@ app.get("/api/comic/home", async (req, res) => {
   const pageNum = Math.max(1, Math.min(25, Math.floor(Number(req.query?.page) || 1)));
   const category = normalizeComicFilterParam(req.query?.category);
   const providerFilter = normalizeComicProviderParam(req.query?.provider);
-  const cacheKey = `comic:home:${providerFilter || "all"}:${category}:${pageNum}`;
+  const genreSlug = normalizeComicGenreSlug(req.query?.genre);
+  const statusFilter: ComicStatusFilter = normalizeComicStatusFilter(req.query?.status);
+  const sortMode: ComicSortMode = normalizeComicSortMode(req.query?.sort);
+
+  const cacheKey = `comic:home:${providerFilter || "all"}:${category}:${genreSlug || "all"}:${statusFilter}:${sortMode}:${pageNum}`;
   const cached = getCachedComicPayload<ComicHomePayload>(cacheKey);
   if (cached) return res.json(cached);
 
@@ -5062,8 +5072,34 @@ app.get("/api/comic/home", async (req, res) => {
     const wantBacakomik = wantAll || providerFilter === "sanka-bacakomik" || providerFilter === "direct-bacakomik";
     const wantShinigami = wantAll || providerFilter === "sanka-shinigami";
 
+    const genreOpt = genreSlug ? findComicGenreOption(genreSlug) : undefined;
+    const komikuGenre = genreOpt?.komikuSlug || genreSlug;
+    const kindoGenre = genreOpt?.komikindoSlug || genreSlug;
+    const bkGenre = genreOpt?.bacakomikSlug || genreSlug;
+
     const komikuDirectTipe =
       category === "Manhwa" ? "manhwa" : category === "Manga" ? "manga" : category === "Manhua" ? "manhua" : "";
+    const kindoType =
+      category === "Manhwa" ? "Manhwa" : category === "Manga" ? "Manga" : category === "Manhua" ? "Manhua" : "";
+    const kindoStatus = statusFilter === "Tamat" ? "Completed" : statusFilter === "Ongoing" ? "Ongoing" : "";
+
+    const komikuDirectQs = new URLSearchParams();
+    if (komikuDirectTipe) komikuDirectQs.set("tipe", komikuDirectTipe);
+    if (komikuGenre) komikuDirectQs.set("genre", komikuGenre);
+    if (statusFilter === "Tamat") komikuDirectQs.set("status", "completed");
+
+    const kindoLibQs = new URLSearchParams({ page: String(pageNum) });
+    if (kindoGenre) kindoLibQs.set("genre", kindoGenre);
+    if (kindoType) kindoLibQs.set("type", kindoType);
+
+    const kindoListQs = new URLSearchParams({ page: String(pageNum) });
+    if (kindoGenre) kindoListQs.set("genre", kindoGenre);
+    if (kindoType) kindoListQs.set("type", kindoType);
+    if (kindoStatus) kindoListQs.set("status", kindoStatus);
+    if (sortMode === "popular") kindoListQs.set("order", "popular");
+
+    const needKindoList = Boolean(kindoStatus || sortMode === "popular");
+    const needKindoLib = Boolean(kindoGenre || kindoType || pageNum > 1);
 
     const [
       komikuLatestRes,
@@ -5071,27 +5107,39 @@ app.get("/api/comic/home", async (req, res) => {
       komikuDirectRes,
       kindoLatestRes,
       kindoPopularRes,
+      kindoFilteredRes,
       bkLatestRes,
       bkPopularRes,
       shinigamiRes
     ] = await Promise.allSettled([
       wantKomiku
         ? fetchPublicJsonStrict(
-            pageNum > 1 ? `${COMIC_SANKA_BASE}/comic/terbaru?page=${pageNum}` : `${COMIC_SANKA_BASE}/comic/terbaru`,
+            komikuGenre
+              ? `${COMIC_SANKA_BASE}/comic/genre/${encodeURIComponent(komikuGenre)}${pageNum > 1 ? `?page=${pageNum}` : ""}`
+              : pageNum > 1
+                ? `${COMIC_SANKA_BASE}/comic/terbaru?page=${pageNum}`
+                : `${COMIC_SANKA_BASE}/comic/terbaru`,
             8000
           ).then((j) => normalizeSankaKomikuFeed(j, false))
         : Promise.resolve([]),
-      wantKomiku && pageNum === 1
+      wantKomiku && pageNum === 1 && !genreSlug
         ? fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/populer`, 7500).then((j) => normalizeSankaKomikuFeed(j, true))
         : Promise.resolve([]),
-      wantKomiku && komikuDirectTipe
+      wantKomiku && (komikuDirectTipe || komikuGenre || statusFilter === "Tamat")
         ? fetchPublicHtmlStrict(
-            `${KOMIKU_API_BASE}/manga/${pageNum > 1 ? `page/${pageNum}/` : ""}?tipe=${komikuDirectTipe}`,
+            `${KOMIKU_API_BASE}/manga/${pageNum > 1 ? `page/${pageNum}/` : ""}?${komikuDirectQs.toString()}`,
             8000,
             `${KOMIKU_WEB_BASE}/`
-          ).then((f) => (f ? parseDirectKomikuListHtml(f.html, category as "Manhwa" | "Manga" | "Manhua") : []))
+          ).then((f) =>
+            f
+              ? parseDirectKomikuListHtml(
+                  f.html,
+                  category === "Manhwa" || category === "Manga" || category === "Manhua" ? category : undefined
+                )
+              : []
+          )
         : Promise.resolve([]),
-      wantKindo
+      wantKindo && !genreSlug
         ? fetchPublicJsonStrict(
             pageNum > 1
               ? `${COMIC_SANKA_BASE}/comic/komikindo/latest?page=${pageNum}`
@@ -5099,30 +5147,42 @@ app.get("/api/comic/home", async (req, res) => {
             8500
           ).then((j) => normalizeSankaKomikindoFeed(j))
         : Promise.resolve([]),
-      wantKindo && pageNum === 1
+      wantKindo && pageNum === 1 && !genreSlug
         ? fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/komikindo/populer`, 7500).then((j) => normalizeSankaKomikindoFeed(j))
+        : Promise.resolve([]),
+      wantKindo && (needKindoList || needKindoLib)
+        ? fetchPublicJsonStrict(
+            needKindoList
+              ? `${COMIC_SANKA_BASE}/comic/komikindo/list?${kindoListQs.toString()}`
+              : `${COMIC_SANKA_BASE}/comic/komikindo/library?${kindoLibQs.toString()}`,
+            8500
+          ).then((j) => normalizeSankaKomikindoFeed(j))
         : Promise.resolve([]),
       wantBacakomik
         ? fetchPublicJsonStrict(
-            pageNum > 1
-              ? `${COMIC_SANKA_BASE}/comic/bacakomik/latest?page=${pageNum}`
-              : `${COMIC_SANKA_BASE}/comic/bacakomik/latest`,
+            bkGenre
+              ? `${COMIC_SANKA_BASE}/comic/bacakomik/genre/${encodeURIComponent(bkGenre)}${pageNum > 1 ? `?page=${pageNum}` : ""}`
+              : pageNum > 1
+                ? `${COMIC_SANKA_BASE}/comic/bacakomik/latest?page=${pageNum}`
+                : `${COMIC_SANKA_BASE}/comic/bacakomik/latest`,
             8500
           ).then((j) => normalizeSankaBacakomikFeed(j))
         : Promise.resolve([]),
-      wantBacakomik && pageNum === 1
+      wantBacakomik && pageNum === 1 && !genreSlug
         ? fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/bacakomik/populer`, 7500).then((j) => normalizeSankaBacakomikFeed(j))
         : Promise.resolve([]),
-      wantShinigami && pageNum === 1
+      wantShinigami && pageNum === 1 && !genreSlug
         ? fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/shinigami/latest`, 6000).then((j) => normalizeSankaShinigamiFeed(j))
         : Promise.resolve([])
     ]);
 
     if (wantKindo) {
       const latest = kindoLatestRes.status === "fulfilled" ? kindoLatestRes.value : [];
+      const filtered = kindoFilteredRes.status === "fulfilled" ? kindoFilteredRes.value : [];
       const pop = kindoPopularRes.status === "fulfilled" ? kindoPopularRes.value : [];
-      if (latest.length > 0 || pop.length > 0) {
+      if (filtered.length > 0 || latest.length > 0 || pop.length > 0) {
         activeSources.push("Komikindo");
+        if (filtered.length > 0) latestBuckets.push(filtered);
         if (latest.length > 0) latestBuckets.push(latest);
         if (pop.length > 0) popularBuckets.push(pop);
       } else {
@@ -5164,13 +5224,18 @@ app.get("/api/comic/home", async (req, res) => {
       }
     }
 
-    const latest = interleaveComicCards(latestBuckets, 54, category);
-    let popular = interleaveComicCards(popularBuckets, 20, category);
+    const combinedBuckets =
+      sortMode === "popular" && popularBuckets.length > 0
+        ? [...popularBuckets, ...latestBuckets]
+        : latestBuckets;
+
+    const latest = interleaveComicCards(combinedBuckets, 60, category, statusFilter, sortMode);
+    let popular = interleaveComicCards(popularBuckets, 20, category, statusFilter);
     if (popular.length === 0) {
       popular = latest.slice(0, 12);
     }
 
-    if (latest.length === 0 && popular.length === 0) {
+    if (latest.length === 0 && popular.length === 0 && !genreSlug && statusFilter === "Semua") {
       return res.status(502).json({
         error: "Semua sumber katalog komik sedang sibuk. Silakan klik Muat Ulang."
       });
@@ -5182,10 +5247,15 @@ app.get("/api/comic/home", async (req, res) => {
       page: pageNum,
       hasNextPage: pageNum < 20 && latest.length >= 6,
       activeSources,
-      failedSources
+      failedSources,
+      activeGenre: genreSlug || undefined,
+      activeStatus: statusFilter,
+      activeSort: sortMode
     };
 
-    setCachedComicPayload(cacheKey, payload);
+    if (latest.length > 0 || popular.length > 0) {
+      setCachedComicPayload(cacheKey, payload);
+    }
     res.json(payload);
   } catch (err: any) {
     res.status(502).json({ error: err?.message || "COMIC_HOME_FAILED" });

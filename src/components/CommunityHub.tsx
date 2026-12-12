@@ -1784,13 +1784,14 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                               ? 'Brankas IP & Gmail'
                               : 'Toko Bingkai (QRIS)';
 
-  // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call/nobar for screen & keyboard space)
+  // Show Android bottom tab bar when browsing the dual-column list OR on non-chat views (hidden during active chat/call/nobar/comics for full immersion)
   const showMobileBottomBar =
-    mobilePane === 'list' ||
-    (stageView !== 'public_chat' &&
-      stageView !== 'group_chat' &&
-      stageView !== 'group_call' &&
-      stageView !== 'group_nobar');
+    stageView !== 'anime' &&
+    (mobilePane === 'list' ||
+      (stageView !== 'public_chat' &&
+        stageView !== 'group_chat' &&
+        stageView !== 'group_call' &&
+        stageView !== 'group_nobar'));
 
   const renderServerRailItems = (isMobileRail: boolean) => {
     const iconBox = isMobileRail ? 'w-11 h-11' : 'w-12 h-12';
@@ -3087,7 +3088,30 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
   };
 
   return (
-    <div className={`fixed inset-0 z-50 jst-room-surface ${theme.rail} text-zinc-100 flex flex-col md:flex-row overflow-hidden`}>
+    <div className={`fixed inset-0 z-50 jst-room-surface ${stageView === 'anime' ? 'bg-[#121318]' : theme.rail} text-zinc-100 flex flex-col md:flex-row overflow-hidden`}>
+      {stageView === 'anime' ? (
+        <div className="flex-1 w-full h-full min-w-0 min-h-0 flex flex-col bg-[#121318] overflow-hidden">
+          <ComicReaderPanel
+            profile={myProfile}
+            isMuted={isMyMuteActive}
+            isVerifiedAdmin={isAnyAdmin}
+            isOwnerAdmin={isVerifiedAdmin}
+            isStaff={isStaff}
+            canStartParty={isStaff}
+            groups={groups}
+            watchedEpisodes={watchedEpisodes}
+            watchedEpisodeKeys={watchedEpisodeKeys}
+            onStartReadingPartyInGroup={handleStartReadingPartyInGroup}
+            onShareComicToChat={(txt) => handleSendTextMessageDirect(txt, activeGroup?.id)}
+            onExpGranted={handleComicExpGranted}
+            onExitComics={() => {
+              setStageView('public_chat');
+              setMobilePane('stage');
+            }}
+          />
+        </div>
+      ) : (
+        <>
       {/* ==================== DESKTOP SERVER RAIL (72px) ==================== */}
       <aside className={`hidden md:flex w-[72px] shrink-0 ${theme.rail} flex-col items-center py-3 gap-2 overflow-y-auto oc-scrollbar`}>
         {renderServerRailItems(false)}
@@ -3557,22 +3581,6 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 onBrowseCatalog={() => openNonChatView('anime')}
                 onExpGranted={handleComicExpGranted}
               />
-            ) : stageView === 'anime' ? (
-              <div className="flex-1 min-h-0 flex flex-col pb-16 md:pb-0">
-                <ComicReaderPanel
-                  profile={myProfile}
-                  isMuted={isMyMuteActive}
-                  isVerifiedAdmin={isAnyAdmin}
-                  isStaff={isStaff}
-                  canStartParty={isStaff}
-                  groups={groups}
-                  watchedEpisodes={watchedEpisodes}
-                  watchedEpisodeKeys={watchedEpisodeKeys}
-                  onStartReadingPartyInGroup={handleStartReadingPartyInGroup}
-                  onShareComicToChat={(txt) => handleSendTextMessageDirect(txt, activeGroup?.id)}
-                  onExpGranted={handleComicExpGranted}
-                />
-              </div>
             ) : stageView === 'profile' ? (
               <div className="flex-1 min-h-0 overflow-y-auto oc-scrollbar p-3 sm:p-5 pb-20 md:pb-6">
                 <ProfileEditorPanel
@@ -3833,6 +3841,8 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
             )}
           </div>
         </nav>
+      )}
+        </>
       )}
 
       {/* ==================== CREATE / JOIN GROUP MODAL ==================== */}

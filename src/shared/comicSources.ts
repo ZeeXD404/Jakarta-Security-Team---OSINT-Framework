@@ -3,11 +3,14 @@ import type {
   ComicCardItem,
   ComicChapterData,
   ComicChapterLink,
+  ComicGenreOption,
   ComicKindFilter,
   ComicMediaKind,
   ComicPageImage,
   ComicProviderId,
-  ComicSeriesDetail
+  ComicSeriesDetail,
+  ComicSortMode,
+  ComicStatusFilter
 } from './comicTypes';
 
 export const COMIC_SANKA_BASE = 'https://www.sankavollerei.web.id';
@@ -24,6 +27,71 @@ export const COMIC_PROVIDER_LABELS: Record<ComicProviderId, string> = {
   'direct-bacakomik': 'Bacakomik Mirror',
   'sanka-shinigami': 'Shinigami'
 };
+
+export const COMIC_GENRE_CATALOG: ComicGenreOption[] = [
+  { slug: 'action', label: 'Action', komikuSlug: 'action', komikindoSlug: 'action', bacakomikSlug: 'action' },
+  { slug: 'fantasy', label: 'Fantasy', komikuSlug: 'fantasy', komikindoSlug: 'fantasy', bacakomikSlug: 'fantasy' },
+  { slug: 'adventure', label: 'Adventure', komikuSlug: 'adventure', komikindoSlug: 'adventure', bacakomikSlug: 'adventure' },
+  { slug: 'isekai', label: 'Isekai', komikuSlug: 'isekai', komikindoSlug: 'isekai', bacakomikSlug: 'isekai' },
+  { slug: 'martial-arts', label: 'Martial Arts', komikuSlug: 'martial-arts', komikindoSlug: 'martial-arts', bacakomikSlug: 'martial-arts' },
+  { slug: 'reincarnation', label: 'Reincarnation', komikuSlug: 'isekai', komikindoSlug: 'reincarnation', bacakomikSlug: 'reincarnation' },
+  { slug: 'romance', label: 'Romance', komikuSlug: 'romance', komikindoSlug: 'romance', bacakomikSlug: 'romance' },
+  { slug: 'comedy', label: 'Comedy', komikuSlug: 'comedy', komikindoSlug: 'comedy', bacakomikSlug: 'comedy' },
+  { slug: 'drama', label: 'Drama', komikuSlug: 'drama', komikindoSlug: 'drama', bacakomikSlug: 'drama' },
+  { slug: 'wuxia', label: 'Murim / Wuxia', komikuSlug: 'martial-arts', komikindoSlug: 'wuxia', bacakomikSlug: 'wuxia' },
+  { slug: 'magic', label: 'Magic', komikuSlug: 'fantasy', komikindoSlug: 'magic', bacakomikSlug: 'magic' },
+  { slug: 'supernatural', label: 'Supernatural', komikuSlug: 'supernatural', komikindoSlug: 'supernatural', bacakomikSlug: 'supernatural' },
+  { slug: 'mystery', label: 'Mystery', komikuSlug: 'mystery', komikindoSlug: 'mystery', bacakomikSlug: 'mystery' },
+  { slug: 'psychological', label: 'Psychological', komikuSlug: 'psychological', komikindoSlug: 'psychological', bacakomikSlug: 'psychological' },
+  { slug: 'horror', label: 'Horror', komikuSlug: 'horror', komikindoSlug: 'horror', bacakomikSlug: 'horror' },
+  { slug: 'thriller', label: 'Thriller', komikuSlug: 'thriller', komikindoSlug: 'thriller', bacakomikSlug: 'thriller' },
+  { slug: 'sci-fi', label: 'Sci-Fi', komikuSlug: 'sci-fi', komikindoSlug: 'sci-fi', bacakomikSlug: 'sci-fi' },
+  { slug: 'school-life', label: 'School Life', komikuSlug: 'school-life', komikindoSlug: 'school-life', bacakomikSlug: 'school-life' },
+  { slug: 'slice-of-life', label: 'Slice of Life', komikuSlug: 'slice-of-life', komikindoSlug: 'slice-of-life', bacakomikSlug: 'slice-of-life' },
+  { slug: 'game', label: 'Game / Sistem', komikuSlug: 'fantasy', komikindoSlug: 'game', bacakomikSlug: 'game' },
+  { slug: 'demons', label: 'Demons', komikuSlug: 'supernatural', komikindoSlug: 'demons', bacakomikSlug: 'demons' },
+  { slug: 'monsters', label: 'Monsters', komikuSlug: 'action', komikindoSlug: 'monsters', bacakomikSlug: 'monsters' },
+  { slug: 'villainess', label: 'Villainess', komikuSlug: 'romance', komikindoSlug: 'villainess', bacakomikSlug: 'romance' },
+  { slug: 'time-travel', label: 'Time Travel', komikuSlug: 'fantasy', komikindoSlug: 'time-travel', bacakomikSlug: 'fantasy' },
+  { slug: 'shounen', label: 'Shounen', komikuSlug: 'shounen', komikindoSlug: 'shounen', bacakomikSlug: 'shounen' },
+  { slug: 'seinen', label: 'Seinen', komikuSlug: 'seinen', komikindoSlug: 'seinen', bacakomikSlug: 'seinen' },
+  { slug: 'shoujo', label: 'Shoujo', komikuSlug: 'shoujo', komikindoSlug: 'shoujo', bacakomikSlug: 'shoujo' },
+  { slug: 'josei', label: 'Josei', komikuSlug: 'romance', komikindoSlug: 'josei', bacakomikSlug: 'josei' },
+  { slug: 'harem', label: 'Harem', komikuSlug: 'harem', komikindoSlug: 'harem', bacakomikSlug: 'harem' },
+  { slug: 'historical', label: 'Historical', komikuSlug: 'historical', komikindoSlug: 'historical', bacakomikSlug: 'historical' },
+  { slug: 'sports', label: 'Sports', komikuSlug: 'sports', komikindoSlug: 'sports', bacakomikSlug: 'sports' },
+  { slug: 'mecha', label: 'Mecha', komikuSlug: 'mecha', komikindoSlug: 'mecha', bacakomikSlug: 'mecha' },
+  { slug: 'survival', label: 'Survival', komikuSlug: 'thriller', komikindoSlug: 'survival', bacakomikSlug: 'thriller' },
+  { slug: 'military', label: 'Military', komikuSlug: 'action', komikindoSlug: 'military', bacakomikSlug: 'military' },
+  { slug: 'tragedy', label: 'Tragedy', komikuSlug: 'drama', komikindoSlug: 'tragedy', bacakomikSlug: 'tragedy' }
+];
+
+export function normalizeComicGenreSlug(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/[^a-z0-9-]/g, '') : '';
+  if (!s || s === 'semua' || s === 'all') return '';
+  return s;
+}
+
+export function findComicGenreOption(rawSlug: string): ComicGenreOption | undefined {
+  const clean = normalizeComicGenreSlug(rawSlug);
+  if (!clean) return undefined;
+  return COMIC_GENRE_CATALOG.find((g) => g.slug === clean);
+}
+
+export function normalizeComicStatusFilter(raw: unknown): ComicStatusFilter {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'ongoing' || s === 'berjalan') return 'Ongoing';
+  if (s === 'tamat' || s === 'completed' || s === 'end' || s === 'selesai') return 'Tamat';
+  return 'Semua';
+}
+
+export function normalizeComicSortMode(raw: unknown): ComicSortMode {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (s === 'popular' || s === 'populer') return 'popular';
+  if (s === 'rating' || s === 'score' || s === 'skor') return 'rating';
+  if (s === 'title' || s === 'az' || s === 'a-z') return 'title';
+  return 'latest';
+}
 
 const PROMO_OR_AD_IMAGE_REGEX =
   /(?:komiku\.org\/asset\/img\/(?:opening|closing)\.|\/(?:ads?|banner|iklan|promo|sponsor|trakteer|saweria|discord-join|whatsapp-join|telegram-join|slot|gacor)\b|placeholder\.(?:png|jpg|webp)|no-image|\.gif(?:$|[?#]))/i;
@@ -286,13 +354,19 @@ export function mergeComicSeriesDetails(
   };
 }
 
-export function interleaveComicCards(buckets: ComicCardItem[][], maxItems = 60, filter?: ComicKindFilter): ComicCardItem[] {
+export function interleaveComicCards(
+  buckets: ComicCardItem[][],
+  maxItems = 60,
+  filter?: ComicKindFilter,
+  statusFilter?: ComicStatusFilter,
+  sortMode?: ComicSortMode
+): ComicCardItem[] {
   const seenKey = new Set<string>();
   const out: ComicCardItem[] = [];
   const cursors = buckets.map(() => 0);
   let progressed = true;
 
-  while (progressed && out.length < maxItems) {
+  while (progressed && out.length < maxItems * 2) {
     progressed = false;
     for (let i = 0; i < buckets.length; i += 1) {
       const list = buckets[i];
@@ -309,6 +383,12 @@ export function interleaveComicCards(buckets: ComicCardItem[][], maxItems = 60, 
             continue;
           }
         }
+        if (statusFilter && statusFilter !== 'Semua') {
+          const st = (item.status || 'Ongoing').toLowerCase();
+          const isDone = st.includes('completed') || st.includes('tamat') || st.includes('end') || st.includes('selesai');
+          if (statusFilter === 'Tamat' && !isDone) continue;
+          if (statusFilter === 'Ongoing' && isDone) continue;
+        }
 
         const key = normalizeTitleMatchKey(item.title) || `${item.provider}:${item.slug}`;
         if (seenKey.has(key)) continue;
@@ -316,10 +396,22 @@ export function interleaveComicCards(buckets: ComicCardItem[][], maxItems = 60, 
         out.push(item);
         break;
       }
-      if (out.length >= maxItems) break;
+      if (out.length >= maxItems * 2) break;
     }
   }
-  return out;
+
+  let finalList = out;
+  if (sortMode === 'rating') {
+    finalList = [...out].sort((a, b) => {
+      const ra = Number.parseFloat(String(a.rating || '0')) || 0;
+      const rb = Number.parseFloat(String(b.rating || '0')) || 0;
+      return rb - ra;
+    });
+  } else if (sortMode === 'title') {
+    finalList = [...out].sort((a, b) => a.title.localeCompare(b.title, 'id'));
+  }
+
+  return finalList.slice(0, maxItems);
 }
 
 // ==================== 1. SANKA KOMIKU NORMALIZERS ====================
@@ -644,14 +736,32 @@ export function normalizeSankaKomikindoFeed(json: any): ComicCardItem[] {
   const out: ComicCardItem[] = [];
 
   for (const row of list) {
-    const slug = normalizeComicSlug(row?.slug || row?.url);
     const title = cleanComicTitle(row?.title);
-    if (!slug || !title) continue;
+    if (!title) continue;
+
+    let slug = normalizeComicSlug(row?.slug || '');
+    if (!slug && typeof row?.url === 'string' && !row.url.includes('?page=')) {
+      slug = normalizeComicSlug(row.url);
+    }
+    if (!slug) {
+      slug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 140);
+    }
+    if (!slug) continue;
+
     const rawImg = sanitizeComicImageUrl(row?.image || row?.img);
     const type = normalizeComicType(row?.type, title);
     const firstCh = Array.isArray(row?.chapters) ? row.chapters[0] : null;
-    const latestChapter = stripHtmlTags(String(firstCh?.title || row?.chapter || 'Terbaru'));
+    const rawCh = firstCh?.title || (row?.chapter ? `Chapter ${String(row.chapter).replace(/^chapter\s*/i, '')}` : '');
+    const latestChapter = stripHtmlTags(String(rawCh || 'Terbaru'));
     const latestChapterSlug = firstCh?.slug ? normalizeComicSlug(firstCh.slug) : undefined;
+    const ratingRaw = row?.rating || row?.score;
+    const genres = Array.isArray(row?.genre)
+      ? row.genre.map((g: unknown) => stripHtmlTags(String(g))).filter(Boolean)
+      : undefined;
 
     out.push({
       slug,
@@ -662,8 +772,12 @@ export function normalizeSankaKomikindoFeed(json: any): ComicCardItem[] {
       latestChapterSlug,
       coverUrl: rawImg,
       fallbackCoverUrls: buildComicCoverCandidates(rawImg),
-      rating: row?.rating ? String(row.rating) : '-',
-      isColored: /warna|berwarna/i.test(String(row?.color || '')) || type !== 'Manga',
+      rating: ratingRaw ? String(ratingRaw) : '-',
+      isColored:
+        /warna|berwarna/i.test(String(row?.color || '')) ||
+        String(row?.colorized || '') === '1' ||
+        type !== 'Manga',
+      genres,
       provider: 'sanka-komikindo',
       sourceLabel: 'Komikindo',
       sourceBaseUrl: KOMIKINDO_WEB_BASE

@@ -2,6 +2,20 @@ export type ComicMediaKind = 'Manga' | 'Manhua' | 'Manhwa' | 'Semua';
 
 export type ComicKindFilter = 'Semua' | 'Manhwa' | 'Manga' | 'Manhua' | 'Berwarna';
 
+export type ComicStatusFilter = 'Semua' | 'Ongoing' | 'Tamat';
+
+export type ComicSortMode = 'latest' | 'popular' | 'rating' | 'title';
+
+export type ComicLibraryCategory = 'Semua' | 'Sedang Dibaca' | 'Selesai' | 'Manhwa' | 'Manga' | 'Manhua';
+
+export interface ComicGenreOption {
+  slug: string;
+  label: string;
+  komikuSlug?: string;
+  komikindoSlug?: string;
+  bacakomikSlug?: string;
+}
+
 export type ComicProviderId =
   | 'sanka-komiku'
   | 'direct-komiku'
@@ -40,6 +54,9 @@ export interface ComicHomePayload {
   hasNextPage: boolean;
   activeSources: string[];
   failedSources: string[];
+  activeGenre?: string;
+  activeStatus?: ComicStatusFilter;
+  activeSort?: ComicSortMode;
 }
 
 export interface ComicSearchPayload {
@@ -134,6 +151,9 @@ export interface ComicLibraryEntry {
   title: string;
   coverUrl: string;
   type: Exclude<ComicMediaKind, 'Semua'>;
+  status?: string;
+  genres?: string[];
+  category?: Exclude<ComicLibraryCategory, 'Semua' | 'Manhwa' | 'Manga' | 'Manhua'>;
   latestChapter: string;
   addedAtMs: number;
 }

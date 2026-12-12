@@ -535,7 +535,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white line-clamp-2">{item.title}</div>
                     <div className="text-[11px] text-teal-300 mt-0.5 truncate">
-                      {item.type} · {item.sourceLabel} · {item.latestChapter}
+                      {item.type} · {item.latestChapter}
                     </div>
                   </div>
                 </button>

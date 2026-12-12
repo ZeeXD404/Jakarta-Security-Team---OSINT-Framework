@@ -11,7 +11,6 @@ import {
   MessageSquare,
   RefreshCw,
   Send,
-  Server,
   Settings2,
   SlidersHorizontal,
   Sparkles,
@@ -373,10 +372,10 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
             </button>
             <div className="min-w-0">
               <div className="text-xs sm:text-sm font-bold text-white truncate">
-                {chapter.seriesTitle || 'JST Readers'}
+                {chapter.seriesTitle || 'JSTReaders'}
               </div>
               <div className="text-[11px] text-teal-300 font-medium truncate">
-                {chapter.chapterTitle} · {chapter.sourceLabel}
+                {chapter.chapterTitle} · Sub Indo
               </div>
             </div>
           </div>
@@ -420,29 +419,6 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
                   </>
                 )}
               </button>
-            )}
-
-            {/* Mirror / Source Switcher */}
-            {chapter.mirrors && chapter.mirrors.length > 1 && (
-              <div className="relative hidden sm:flex items-center gap-1 bg-white/10 rounded-xl px-2 py-1 text-[11px]">
-                <Server className="w-3.5 h-3.5 text-teal-300" />
-                <select
-                  aria-label="Pilih sumber gambar"
-                  value={chapter.provider}
-                  onChange={(e) => {
-                    const nextProv = e.target.value as ComicProviderId;
-                    const m = chapter.mirrors?.find((x) => x.provider === nextProv);
-                    if (m) onSwitchMirror(m.provider, m.chapterSlug);
-                  }}
-                  className="bg-transparent text-white text-[11px] font-semibold focus:outline-none cursor-pointer"
-                >
-                  {chapter.mirrors.map((m) => (
-                    <option key={`${m.provider}:${m.chapterSlug}`} value={m.provider} className="bg-[#181a22] text-white">
-                      {m.sourceLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
             )}
 
             <button
@@ -568,31 +544,6 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
               ))}
             </div>
           </div>
-
-          {chapter.mirrors && chapter.mirrors.length > 1 && (
-            <div className="space-y-1.5 pt-1 border-t border-white/10">
-              <div className="text-[11px] font-semibold text-zinc-400">Sumber Server Gambar</div>
-              <div className="flex flex-wrap gap-1.5">
-                {chapter.mirrors.map((m) => (
-                  <button
-                    key={`${m.provider}:${m.chapterSlug}`}
-                    type="button"
-                    onClick={() => {
-                      onSwitchMirror(m.provider, m.chapterSlug);
-                      setShowSettings(false);
-                    }}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer border ${
-                      m.provider === chapter.provider
-                        ? 'bg-teal-500/25 border-teal-400 text-teal-200'
-                        : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {m.sourceLabel}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -764,23 +715,6 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
                   </div>
                 )}
               </div>
-
-              {chapter.mirrors && chapter.mirrors.length > 1 && (
-                <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-zinc-400">
-                  <span>Ada halaman terlewat? Coba sumber lain:</span>
-                  {chapter.mirrors.map((m) => (
-                    <button
-                      key={`end:${m.provider}`}
-                      type="button"
-                      onClick={() => onSwitchMirror(m.provider, m.chapterSlug)}
-                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-teal-500/30 text-teal-200 font-semibold cursor-pointer inline-flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      {m.sourceLabel}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
         </div>
