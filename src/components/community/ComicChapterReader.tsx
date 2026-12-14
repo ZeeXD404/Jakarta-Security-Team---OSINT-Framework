@@ -34,8 +34,10 @@ import {
   postMediaComment,
   subscribeMediaComments
 } from '../../services/communityService';
+import { Capacitor } from '@capacitor/core';
 import {
   buildComicImageRenderCandidates,
+  fetchComicImageNativeDataUrl,
   getComicReaderSettings,
   saveComicReaderSettings
 } from '../../services/comicService';
@@ -130,12 +132,15 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
     });
   };
 
+  const [commentRetryNonce, setCommentRetryNonce] = useState(0);
+
   // Reset per-chapter state when chapterSlug changes
   useEffect(() => {
     setCurrentPage(1);
     setReadSeconds(0);
     setExpStatusMsg(null);
     setLocallyClaimed(false);
+    setCommentError(null);
     if (webtoonContainerRef.current) {
       webtoonContainerRef.current.scrollTop = 0;
     }
@@ -160,13 +165,17 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
       setComments([]);
       return;
     }
+    setCommentError(null);
     const unsub = subscribeMediaComments(
       mediaThreadKey,
-      (list) => setComments(list),
+      (list) => {
+        setCommentError(null);
+        setComments(list);
+      },
       (err) => setCommentError(err)
     );
     return () => unsub();
-  }, [mediaThreadKey]);
+  }, [mediaThreadKey, commentRetryNonce]);
 
   const isAlreadyClaimed = useMemo(
     () => locallyClaimed || (chapterKey ? readEpisodeKeys.has(chapterKey) : false),
@@ -227,15 +236,20 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
     onExpGranted
   ]);
 
-  // Auto-preload next 3 images so page turns & scrolling never stutter
+  // Auto-preload next 3 images so page turns & scrolling never stutter (includes native APK cache warm-up)
   useEffect(() => {
     const upcoming = chapter.images.slice(currentPage, currentPage + 3);
+    const isNative = Capacitor.isNativePlatform();
     for (const img of upcoming) {
-      const cands = buildComicImageRenderCandidates(img.url, img.fallbackUrls, img.refererHint);
-      if (cands[0]) {
-        const preloader = new Image();
-        preloader.referrerPolicy = 'no-referrer';
-        preloader.src = cands[0];
+      if (isNative) {
+        void fetchComicImageNativeDataUrl(img.url, img.fallbackUrls, img.refererHint);
+      } else {
+        const cands = buildComicImageRenderCandidates(img.url, img.fallbackUrls, img.refererHint);
+        if (cands[0]) {
+          const preloader = new Image();
+          preloader.referrerPolicy = 'no-referrer';
+          preloader.src = cands[0];
+        }
       }
     }
   }, [currentPage, chapter.images]);
@@ -567,7 +581,18 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
           </div>
 
           <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
-            {commentError && <div className="text-[11px] text-rose-300">{commentError}</div>}
+            {commentError && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/35 p-2.5 text-[11px] text-rose-200 flex items-center justify-between gap-2">
+                <span>{commentError}</span>
+                <button
+                  type="button"
+                  onClick={() => setCommentRetryNonce((n) => n + 1)}
+                  className="px-2 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/40 text-white font-semibold shrink-0 cursor-pointer"
+                >
+                  Muat Ulang
+                </button>
+              </div>
+            )}
             {comments.length === 0 ? (
               <div className="py-8 text-center text-xs text-zinc-500">
                 Belum ada komentar di chapter ini. Jadilah yang pertama!
@@ -600,7 +625,11 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
                       {(c.uid === profile.uid || isStaff) && (
                         <button
                           type="button"
-                          onClick={() => void deleteMediaComment(mediaThreadKey, c.id)}
+                          onClick={() => {
+                            void deleteMediaComment(mediaThreadKey, c.id).catch((err) => {
+                              setCommentError(formatFriendlyError(err, 'Gagal menghapus komentar.'));
+                            });
+                          }}
                           className="text-zinc-500 hover:text-rose-400 cursor-pointer"
                           title="Hapus komentar"
                         >
@@ -615,7 +644,11 @@ export const ComicChapterReader: React.FC<ComicChapterReaderProps> = ({
             )}
           </div>
 
-          {!isMuted && (
+          {isMuted ? (
+            <div className="p-2.5 border-t border-white/10 text-[11px] text-rose-300 text-center bg-rose-500/10">
+              Akun Anda sedang di-mute sehingga tidak dapat mengirim komentar.
+            </div>
+          ) : (
             <form onSubmit={(e) => void handleSendComment(e)} className="p-2.5 border-t border-white/10 flex gap-2">
               <input
                 type="text"

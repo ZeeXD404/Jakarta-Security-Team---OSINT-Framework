@@ -55,7 +55,12 @@ export default defineConfig(() => {
             if (id.includes('/firebase/') || id.includes('/@firebase/')) return 'vendor-firebase';
             if (id.includes('/pdfjs-dist/')) return 'vendor-pdfjs';
             if (id.includes('/tesseract.js/')) return 'vendor-tesseract';
-            return undefined;
+            if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) return 'vendor-react';
+            if (id.includes('/lucide-react/')) return 'vendor-lucide';
+            if (id.includes('/framer-motion/') || id.includes('/motion/')) return 'vendor-motion';
+            if (id.includes('/hls.js/')) return 'vendor-media';
+            if (id.includes('/libphonenumber-js/')) return 'vendor-phone';
+            return 'vendor-libs';
           }
         }
       }

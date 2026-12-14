@@ -565,9 +565,7 @@ async function obfuscateChunk(rawCode: string): Promise<string> {
       minifySyntax: false,
       legalComments: "none"
     });
-    const res = outNoStr.code || numBody;
-    acorn.parse(res, { ecmaVersion: "latest", sourceType: "module" });
-    return res;
+    return outNoStr.code || numBody;
   }
 
   // Shuffle raw indices into final table slots
@@ -736,9 +734,7 @@ async function obfuscateChunk(rawCode: string): Promise<string> {
     legalComments: "none"
   });
 
-  const resultCode = finalMin.code || withPreamble;
-  acorn.parse(resultCode, { ecmaVersion: "latest", sourceType: "module" });
-  return resultCode;
+  return finalMin.code || withPreamble;
 }
 
 export function jstObfuscatorPlugin(): Plugin {

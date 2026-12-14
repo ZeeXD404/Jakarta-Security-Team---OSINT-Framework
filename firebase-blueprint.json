@@ -159,6 +159,17 @@
         "updatedAt"
       ]
     },
+    "GroupInviteSecret": {
+      "title": "GroupInviteSecret",
+      "description": "Server-protected private group invite SHA-256 hash readable only by group owner and Owner Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["invite"] },
+        "hash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "hash", "updatedAt"]
+    },
     "GroupMember": {
       "title": "GroupMember",
       "description": "Group membership record granting access to group messages and 5-way call slots.",
@@ -805,6 +816,10 @@
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/ChatGroup" },
       "description": "Chat groups with active call slot tracking (max 5 participants)."
+    },
+    "/groups/{groupId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/GroupInviteSecret" },
+      "description": "Restricted private group invite code hash readable only by group owner and Owner Admin."
     },
     "/groups/{groupId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/GroupMember" },

@@ -91,19 +91,31 @@ function buildNormalizedApiError(err: unknown, fallbackMessage: string): Error {
 
 export const getApiBaseUrl = (): string => {
   // In web browser preview, always use relative path "" so calls stay on the active server without CORS or dead URL issues.
-  return "";
+  if (typeof window !== "undefined" && !Capacitor.isNativePlatform()) {
+    return "";
+  }
+  if (typeof localStorage !== "undefined") {
+    const custom = localStorage.getItem("JST_API_BASE_URL");
+    if (custom && custom.trim().startsWith("http")) return custom.trim().replace(/\/+$/, "");
+  }
+  const envUrl = (import.meta.env.VITE_API_URL || "").trim();
+  if (envUrl.startsWith("http")) return envUrl.replace(/\/+$/, "");
+  return "https://ais-pre-faum33tc7svfhqeq3algvf-125749415297.asia-southeast1.run.app";
+};
+
+export const resolveApiUrl = (endpoint: string): string => {
+  const base = getApiBaseUrl();
+  const cleanPath = endpoint.startsWith("/") ? endpoint : `/${endpoint}`;
+  return `${base}${cleanPath}`;
 };
 
 export const scanUsername = async (
   username: string,
   options?: UsernameScanOptions
 ): Promise<UsernameScanResult[]> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeScanUsername(username, options);
-  }
   try {
     const response = await axios.post(
-      `/api/osint/username`,
+      resolveApiUrl(`/api/osint/username`),
       {
         username,
         mode: options?.mode,
@@ -113,6 +125,9 @@ export const scanUsername = async (
     );
     return assertArray<UsernameScanResult>(response.data, "pemindaian username");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeScanUsername(username, options);
+    }
     throw buildNormalizedApiError(err, "Gagal memindai username di server.");
   }
 };
@@ -121,17 +136,17 @@ export const scanWebDossier = async (
   target: string,
   profileUrls?: { name: string; url: string }[]
 ): Promise<WebDossierResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeScanWebDossier(target, profileUrls);
-  }
   try {
     const response = await axios.post(
-      `/api/osint/web-dossier`,
+      resolveApiUrl(`/api/osint/web-dossier`),
       { target, profileUrls },
       { timeout: 35000 }
     );
     return assertPlainObject<WebDossierResult>(response.data, "web dossier");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeScanWebDossier(target, profileUrls);
+    }
     throw buildNormalizedApiError(err, "Gagal menarik dossier web & dokumen PDF.");
   }
 };
@@ -158,7 +173,7 @@ export const downloadPdfDocument = async (url: string, title: string): Promise<v
     return;
   }
 
-  const proxyUrl = `/api/osint/download-pdf?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}`;
+  const proxyUrl = resolveApiUrl(`/api/osint/download-pdf?url=${encodeURIComponent(url)}&name=${encodeURIComponent(filename)}`);
   const link = document.createElement("a");
   link.href = proxyUrl;
   link.download = filename;
@@ -168,11 +183,8 @@ export const downloadPdfDocument = async (url: string, title: string): Promise<v
 };
 
 export const getIPInfo = async (ip: string): Promise<IPInfo> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetIPInfo(ip);
-  }
   try {
-    const response = await axios.get(`/api/osint/ip/${encodeURIComponent(ip.trim())}`, {
+    const response = await axios.get(resolveApiUrl(`/api/osint/ip/${encodeURIComponent(ip.trim())}`), {
       timeout: 18000
     });
     return assertPlainObject<IPInfo>(response.data, "pelacakan IP");
@@ -185,11 +197,8 @@ export const getIPInfo = async (ip: string): Promise<IPInfo> => {
 };
 
 export const getDNSRecords = async (domain: string): Promise<DNSRecord[]> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetDNSRecords(domain);
-  }
   try {
-    const response = await axios.get(`/api/osint/dns/${encodeURIComponent(domain.trim())}`, { timeout: 18000 });
+    const response = await axios.get(resolveApiUrl(`/api/osint/dns/${encodeURIComponent(domain.trim())}`), { timeout: 18000 });
     return assertArray<DNSRecord>(response.data, "DNS lookup");
   } catch (err) {
     if (isClientErrorStatus(err)) {
@@ -200,53 +209,53 @@ export const getDNSRecords = async (domain: string): Promise<DNSRecord[]> => {
 };
 
 export const getWhoisInfo = async (domain: string): Promise<WhoisResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetWhoisInfo(domain);
-  }
   try {
-    const response = await axios.get(`/api/osint/whois/${encodeURIComponent(domain.trim())}`, { timeout: 18000 });
+    const response = await axios.get(resolveApiUrl(`/api/osint/whois/${encodeURIComponent(domain.trim())}`), { timeout: 18000 });
     return assertPlainObject<WhoisResult>(response.data, "WHOIS/RDAP");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeGetWhoisInfo(domain);
+    }
     throw buildNormalizedApiError(err, "Gagal mengambil data WHOIS/RDAP domain.");
   }
 };
 
 export const getDomainIntel = async (domain: string): Promise<DomainIntelResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetDomainIntel(domain);
-  }
   try {
-    const response = await axios.get(`/api/osint/domain-intel/${encodeURIComponent(domain.trim())}`, {
+    const response = await axios.get(resolveApiUrl(`/api/osint/domain-intel/${encodeURIComponent(domain.trim())}`), {
       timeout: 25000
     });
     return assertPlainObject<DomainIntelResult>(response.data, "intelijen domain");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeGetDomainIntel(domain);
+    }
     throw buildNormalizedApiError(err, "Gagal menarik intelijen SSL/subdomain domain.");
   }
 };
 
 export const getEmailIntel = async (email: string): Promise<EmailIntelResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetEmailIntel(email);
-  }
   try {
-    const response = await axios.get(`/api/osint/email/${encodeURIComponent(email.trim())}`, {
+    const response = await axios.get(resolveApiUrl(`/api/osint/email/${encodeURIComponent(email.trim())}`), {
       timeout: 24000
     });
     return assertPlainObject<EmailIntelResult>(response.data, "intelijen email");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeGetEmailIntel(email);
+    }
     throw buildNormalizedApiError(err, "Gagal memeriksa intelijen email.");
   }
 };
 
 export const resolveGoogleGaia = async (query: string): Promise<GoogleGaiaIntelResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeResolveGoogleGaia(query);
-  }
   try {
-    const response = await axios.post(`/api/osint/google-gaia`, { query }, { timeout: 22000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/google-gaia`), { query }, { timeout: 22000 });
     return assertPlainObject<GoogleGaiaIntelResult>(response.data, "Google GAIA resolver");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeResolveGoogleGaia(query);
+    }
     throw buildNormalizedApiError(err, "Gagal menganalisis profil Google GAIA.");
   }
 };
@@ -254,11 +263,8 @@ export const resolveGoogleGaia = async (query: string): Promise<GoogleGaiaIntelR
 export const geocodeLocation = async (
   q: string
 ): Promise<{ displayName: string; lat: number; lon: number; type: string }[]> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGeocodeLocation(q);
-  }
   try {
-    const response = await axios.get(`/api/osint/geocode`, {
+    const response = await axios.get(resolveApiUrl(`/api/osint/geocode`), {
       params: { q },
       timeout: 10000
     });
@@ -269,60 +275,57 @@ export const geocodeLocation = async (
 };
 
 export const runTelegramForensics = async (query: string): Promise<TelegramForensicsResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeRunTelegramForensics(query);
-  }
   try {
-    const response = await axios.post(`/api/osint/telegram-forensics`, { query }, { timeout: 18000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/telegram-forensics`), { query }, { timeout: 18000 });
     return assertPlainObject<TelegramForensicsResult>(response.data, "Telegram forensics");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeRunTelegramForensics(query);
+    }
     throw buildNormalizedApiError(err, "Gagal menjalankan analisis forensik Telegram.");
   }
 };
 
 export const runDeepLifestyleProbe = async (query: string): Promise<DeepLifestyleProbeResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeRunDeepLifestyleProbe(query);
-  }
   try {
-    const response = await axios.post(`/api/osint/lifestyle-probe`, { query }, { timeout: 24000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/lifestyle-probe`), { query }, { timeout: 24000 });
     return assertPlainObject<DeepLifestyleProbeResult>(response.data, "Lifestyle & Commit probe");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeRunDeepLifestyleProbe(query);
+    }
     throw buildNormalizedApiError(err, "Gagal menjalankan probe developer & lifestyle.");
   }
 };
 
 export const getSocialIntel = async (username: string): Promise<SocialIntelResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetSocialIntel(username);
-  }
   try {
-    const response = await axios.post(`/api/osint/social`, { username }, { timeout: 25000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/social`), { username }, { timeout: 25000 });
     return assertPlainObject<SocialIntelResult>(response.data, "intelijen sosial");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeGetSocialIntel(username);
+    }
     throw buildNormalizedApiError(err, "Gagal mengambil intelijen sosial.");
   }
 };
 
 export const runDomainRecon = async (domain: string): Promise<DomainReconResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeRunDomainRecon(domain);
-  }
   try {
-    const response = await axios.post(`/api/osint/recon`, { domain }, { timeout: 18000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/recon`), { domain }, { timeout: 18000 });
     return assertPlainObject<DomainReconResult>(response.data, "recon domain");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeRunDomainRecon(domain);
+    }
     throw buildNormalizedApiError(err, "Gagal menjalankan pemindaian path sensitif.");
   }
 };
 
 export const getNikRegion = async (prov: string, city: string, dist: string): Promise<NikRegionResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeGetNikRegion(prov, city, dist);
-  }
   try {
     const response = await axios.get(
-      `/api/osint/nik-region/${encodeURIComponent(prov)}/${encodeURIComponent(city)}/${encodeURIComponent(dist)}`,
+      resolveApiUrl(`/api/osint/nik-region/${encodeURIComponent(prov)}/${encodeURIComponent(city)}/${encodeURIComponent(dist)}`),
       { timeout: 18000 }
     );
     return assertPlainObject<NikRegionResult>(response.data, "wilayah NIK");
@@ -350,38 +353,35 @@ export const getNikRegion = async (prov: string, city: string, dist: string): Pr
 };
 
 export const inspectUrl = async (url: string): Promise<UrlInspectResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeInspectUrl(url);
-  }
   try {
-    const response = await axios.post(`/api/osint/url-inspect`, { url }, { timeout: 22000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/url-inspect`), { url }, { timeout: 22000 });
     return assertPlainObject<UrlInspectResult>(response.data, "inspeksi URL");
   } catch (err) {
+    if (Capacitor.isNativePlatform()) {
+      return nativeInspectUrl(url);
+    }
     throw buildNormalizedApiError(err, "Gagal menganalisis tautan URL.");
   }
 };
 
 export const traceCryptoWallet = async (address: string, chain: string = "auto"): Promise<CryptoWalletResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeTraceCryptoWallet(address, chain);
-  }
   try {
-    const response = await axios.post(`/api/osint/crypto`, { address, chain }, { timeout: 18000 });
+    const response = await axios.post(resolveApiUrl(`/api/osint/crypto`), { address, chain }, { timeout: 18000 });
     return assertPlainObject<CryptoWalletResult>(response.data, "pelacakan blockchain");
   } catch (err) {
     if (isClientErrorStatus(err)) {
       throw buildNormalizedApiError(err, "Format alamat wallet kripto tidak valid.");
+    }
+    if (Capacitor.isNativePlatform()) {
+      return nativeTraceCryptoWallet(address, chain);
     }
     throw buildNormalizedApiError(err, "Gagal melacak alamat blockchain.");
   }
 };
 
 export const fetchPwnedRange = async (prefix5: string): Promise<PwnedRangeResult> => {
-  if (Capacitor.isNativePlatform()) {
-    return nativeFetchPwnedRange(prefix5);
-  }
   try {
-    const response = await axios.get(`/api/osint/pwned-range/${encodeURIComponent(prefix5)}`, {
+    const response = await axios.get(resolveApiUrl(`/api/osint/pwned-range/${encodeURIComponent(prefix5)}`), {
       timeout: 18000
     });
     const data = assertPlainObject<PwnedRangeResult>(response.data, "audit password k-Anonymity");

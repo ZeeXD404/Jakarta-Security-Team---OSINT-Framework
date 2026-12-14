@@ -152,6 +152,9 @@ import {
   normalizeSankaShinigamiFeed,
   normalizeTitleMatchKey,
   parseDirectBacakomikChapterHtml,
+  parseDirectBacakomikDetailHtml,
+  parseDirectKomikindoChapterHtml,
+  parseDirectKomikindoDetailHtml,
   parseDirectKomikuChapterHtml,
   parseDirectKomikuDetailHtml,
   parseDirectKomikuListHtml,
@@ -283,19 +286,241 @@ function getServerKemendagri() {
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+app.disable("x-powered-by");
+app.set("trust proxy", 1);
+
 const resolveMxAsync = promisify(dns.resolveMx);
 const resolveTxtAsync = promisify(dns.resolveTxt);
 const reverseDnsAsync = promisify(dns.reverse);
 const resolve4Async = promisify(dns.resolve4);
 
-app.use(express.json());
-app.use(
-  cors({
-    origin: "*",
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"]
-  })
+const EXTRA_ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
 );
+
+function isAllowedCorsOrigin(origin: string | undefined, requestHost?: string): boolean {
+  if (!origin) return true;
+  if (origin === "null") return false;
+  if (EXTRA_ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    const host = parsed.hostname.toLowerCase();
+    if (requestHost && parsed.host.toLowerCase() === requestHost.toLowerCase()) {
+      return true;
+    }
+    if (parsed.protocol === "capacitor:" && host === "localhost") return true;
+    if (parsed.protocol === "ionic:" && host === "localhost") return true;
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && (host === "localhost" || host === "127.0.0.1")) {
+      return true;
+    }
+    if (parsed.protocol === "https:") {
+      if (
+        host.endsWith(".run.app") ||
+        host.endsWith(".aistudio.google.com") ||
+        host === "aistudio.google.com" ||
+        host.endsWith(".googleusercontent.com") ||
+        host.endsWith(".vercel.app") ||
+        host.endsWith(".web.app") ||
+        host.endsWith(".firebaseapp.com")
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(self), microphone=(self), geolocation=(), payment=()");
+  next();
+});
+
+const corsAllowWithOrigin = cors({
+  origin: true,
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"]
+});
+
+const corsWithoutOrigin = cors({
+  origin: false,
+  methods: ["GET", "POST", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"]
+});
+
+app.use((req, res, next) => {
+  const origin = typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+  const hostHeader = typeof req.headers.host === "string" ? req.headers.host : undefined;
+  if (origin && !isAllowedCorsOrigin(origin, hostHeader)) {
+    return res.status(403).json({ error: "CORS_ORIGIN_DENIED" });
+  }
+  return (origin ? corsAllowWithOrigin : corsWithoutOrigin)(req, res, next);
+});
+
+app.use(express.json({ limit: "256kb" }));
+app.use(express.urlencoded({ extended: false, limit: "64kb" }));
+
+const apiRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function getRateClientKey(req: express.Request): string {
+  const cfIp = typeof req.headers["cf-connecting-ip"] === "string" ? req.headers["cf-connecting-ip"].trim() : "";
+  const realIp = typeof req.headers["x-real-ip"] === "string" ? req.headers["x-real-ip"].trim() : "";
+  const fwd = typeof req.headers["x-forwarded-for"] === "string" ? req.headers["x-forwarded-for"].split(",")[0]?.trim() || "" : "";
+  return cfIp || realIp || fwd || req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function createApiRateLimiter(bucketName: string, maxRequests: number, windowMs: number): express.RequestHandler {
+  return (req, res, next) => {
+    if (req.method === "OPTIONS") return next();
+    const now = Date.now();
+    const key = `${bucketName}:${getRateClientKey(req)}`;
+    if (apiRateBuckets.size > 4000) {
+      for (const [k, v] of apiRateBuckets.entries()) {
+        if (now > v.resetAt) apiRateBuckets.delete(k);
+      }
+    }
+    const existing = apiRateBuckets.get(key);
+    if (!existing || now > existing.resetAt) {
+      apiRateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    if (existing.count >= maxRequests) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((existing.resetAt - now) / 1000))));
+      return res.status(429).json({ error: "RATE_LIMIT_EXCEEDED" });
+    }
+    existing.count += 1;
+    return next();
+  };
+}
+
+const standardApiLimiter = createApiRateLimiter("std", 90, 60_000);
+const heavyOsintLimiter = createApiRateLimiter("heavy", 20, 60_000);
+const imageProxyLimiter = createApiRateLimiter("img", 280, 60_000);
+
+app.use("/api/osint/web-dossier", heavyOsintLimiter);
+app.use("/api/osint/download-pdf", heavyOsintLimiter);
+app.use("/api/osint/google-gaia", heavyOsintLimiter);
+app.use("/api/anime/image-proxy", imageProxyLimiter);
+app.use("/api/comic/image-proxy", imageProxyLimiter);
+app.use(["/api/osint", "/api/anime", "/api/comic", "/api/music"], (req, res, next) => {
+  if (req.path === "/image-proxy") return next();
+  return standardApiLimiter(req, res, next);
+});
+
+async function fetchPublicStrictResponse(
+  initialUrl: string,
+  options: {
+    timeoutMs?: number;
+    maxHops?: number;
+    maxBytes?: number;
+    responseType: "text";
+    headers?: Record<string, string>;
+  }
+): Promise<{ status: number; finalUrl: string; data: string; headers: Record<string, any> } | null>;
+async function fetchPublicStrictResponse(
+  initialUrl: string,
+  options: {
+    timeoutMs?: number;
+    maxHops?: number;
+    maxBytes?: number;
+    responseType: "arraybuffer";
+    headers?: Record<string, string>;
+  }
+): Promise<{ status: number; finalUrl: string; data: ArrayBuffer; headers: Record<string, any> } | null>;
+async function fetchPublicStrictResponse(
+  initialUrl: string,
+  options: {
+    timeoutMs?: number;
+    maxHops?: number;
+    maxBytes?: number;
+    responseType: "text" | "arraybuffer";
+    headers?: Record<string, string>;
+  }
+): Promise<{ status: number; finalUrl: string; data: any; headers: Record<string, any> } | null> {
+  const maxHops = options.maxHops ?? 4;
+  const maxBytes = options.maxBytes ?? (options.responseType === "text" ? 2 * 1024 * 1024 : 5 * 1024 * 1024);
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= maxHops; hop += 1) {
+    if (!isSafePublicHttpUrl(currentUrl)) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(currentUrl);
+    } catch {
+      return null;
+    }
+
+    if (net.isIP(parsed.hostname)) {
+      if (isPrivateOrReservedIp(parsed.hostname)) return null;
+    } else {
+      const publicIp = await resolvePublicDomain(parsed.hostname);
+      if (!publicIp || isPrivateOrReservedIp(publicIp)) return null;
+    }
+
+    try {
+      const resp = await axios.get(currentUrl, {
+        timeout: options.timeoutMs ?? 6000,
+        family: 4,
+        maxRedirects: 0,
+        maxContentLength: maxBytes,
+        maxBodyLength: maxBytes,
+        responseType: options.responseType,
+        ...(options.responseType === "text"
+          ? { transformResponse: [(d: unknown) => (typeof d === "string" ? d : String(d ?? ""))] }
+          : {}),
+        validateStatus: () => true,
+        headers: options.headers || {}
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers?.location;
+        if (typeof loc === "string" && loc.trim() && hop < maxHops) {
+          try {
+            currentUrl = new URL(loc.trim(), currentUrl).toString();
+            continue;
+          } catch {
+            return null;
+          }
+        }
+      }
+
+      return {
+        status: resp.status,
+        finalUrl: currentUrl,
+        data: resp.data,
+        headers: (resp.headers || {}) as Record<string, any>
+      };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon"
+]);
+
+function normalizeSafeRasterImageMime(rawContentType: string): string | null {
+  const mime = rawContentType.split(";")[0]?.trim().toLowerCase() || "";
+  if (mime === "application/octet-stream") return "image/jpeg";
+  if (SAFE_RASTER_IMAGE_MIMES.has(mime)) return mime === "image/jpg" ? "image/jpeg" : mime;
+  return null;
+}
 
 // API Routes
 app.get("/api/health", (_req, res) => {
@@ -385,8 +610,8 @@ app.post("/api/osint/username", async (req, res) => {
       categories: safeCategories && safeCategories.length > 0 ? safeCategories : undefined
     });
     res.json(results);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || "USERNAME_SCAN_FAILED" });
+  } catch {
+    res.status(500).json({ error: "USERNAME_SCAN_FAILED" });
   }
 });
 
@@ -724,22 +949,34 @@ app.get("/api/osint/domain-intel/:domain", async (req, res) => {
 
   const [sslRes, httpRes, crtRes, robotsRes, secTxtRes] = await Promise.allSettled([
     inspectTlsCertificate(domain, resolvedIp),
-    axios.get(`https://${domain}/`, {
-      timeout: 6000,
-      maxRedirects: 3,
-      validateStatus: () => true,
+    fetchPublicStrictResponse(`https://${domain}/`, {
+      timeoutMs: 6000,
+      maxHops: 3,
+      maxBytes: 1024 * 1024,
+      responseType: "text",
       headers: { "User-Agent": "Mozilla/5.0 (compatible; JST-OSINT/1.0)" }
     }),
     axios.get(`https://crt.sh/?q=${encodeURIComponent(`%.${domain}`)}&output=json`, {
       timeout: 8000,
+      maxRedirects: 0,
       headers: { Accept: "application/json" }
     }),
-    axios.get(`https://${domain}/robots.txt`, { timeout: 4000, validateStatus: () => true }),
-    axios.get(`https://${domain}/.well-known/security.txt`, { timeout: 4000, validateStatus: () => true })
+    fetchPublicStrictResponse(`https://${domain}/robots.txt`, {
+      timeoutMs: 4000,
+      maxHops: 2,
+      maxBytes: 256 * 1024,
+      responseType: "text"
+    }),
+    fetchPublicStrictResponse(`https://${domain}/.well-known/security.txt`, {
+      timeoutMs: 4000,
+      maxHops: 2,
+      maxBytes: 256 * 1024,
+      responseType: "text"
+    })
   ]);
 
   let httpInfo: any = null;
-  if (httpRes.status === "fulfilled") {
+  if (httpRes.status === "fulfilled" && httpRes.value) {
     const headers = httpRes.value.headers || {};
     const headerChecklist = [
       { key: "strict-transport-security", label: "HSTS", present: Boolean(headers["strict-transport-security"]), value: headers["strict-transport-security"] || null },
@@ -752,7 +989,7 @@ app.get("/api/osint/domain-intel/:domain", async (req, res) => {
     const presentCount = headerChecklist.filter((h) => h.present).length;
     httpInfo = {
       statusCode: httpRes.value.status,
-      finalUrl: httpRes.value.request?.res?.responseUrl || `https://${domain}/`,
+      finalUrl: httpRes.value.finalUrl || `https://${domain}/`,
       server: headers["server"] || null,
       poweredBy: headers["x-powered-by"] || null,
       securityScore: Math.round((presentCount / headerChecklist.length) * 100),
@@ -778,7 +1015,12 @@ app.get("/api/osint/domain-intel/:domain", async (req, res) => {
 
   let robotsDisallow: string[] = [];
   let sitemaps: string[] = [];
-  if (robotsRes.status === "fulfilled" && robotsRes.value.status === 200 && typeof robotsRes.value.data === "string") {
+  if (
+    robotsRes.status === "fulfilled" &&
+    robotsRes.value &&
+    robotsRes.value.status === 200 &&
+    typeof robotsRes.value.data === "string"
+  ) {
     const lines = robotsRes.value.data.split(/\r?\n/);
     for (const line of lines) {
       const trimmed = line.trim();
@@ -796,6 +1038,7 @@ app.get("/api/osint/domain-intel/:domain", async (req, res) => {
 
   const securityTxt =
     secTxtRes.status === "fulfilled" &&
+    secTxtRes.value &&
     secTxtRes.value.status === 200 &&
     typeof secTxtRes.value.data === "string" &&
     secTxtRes.value.data.toLowerCase().includes("contact:")
@@ -2165,12 +2408,16 @@ app.post("/api/osint/recon", async (req, res) => {
   const probeResults = await Promise.all(
     probes.map(async (p) => {
       try {
-        const resp = await axios.get(`https://${domain}${p.path}`, {
-          timeout: 4500,
-          maxRedirects: 2,
-          validateStatus: () => true,
+        const resp = await fetchPublicStrictResponse(`https://${domain}${p.path}`, {
+          timeoutMs: 4500,
+          maxHops: 2,
+          maxBytes: 512 * 1024,
+          responseType: "text",
           headers: { "User-Agent": "Mozilla/5.0 (compatible; JST-OSINT/1.0)" }
         });
+        if (!resp) {
+          return { path: p.path, label: p.label, status: 0, accessible: false, confirmedExposed: false };
+        }
         const bodyStr = typeof resp.data === "string" ? resp.data : "";
         let confirmedExposed = false;
         if (resp.status === 200) {
@@ -3350,52 +3597,36 @@ app.post("/api/osint/web-dossier", async (req, res) => {
       target,
       {
         fetchText: async (url, opts) => {
-          if (!isSafePublicHttpUrl(url)) return null;
-          try {
-            const resp = await axios.get(url, {
-              timeout: opts?.timeoutMs ?? 6000,
-              maxRedirects: 4,
-              responseType: "text",
-              transformResponse: [(d) => (typeof d === "string" ? d : String(d ?? ""))],
-              validateStatus: () => true,
-              headers: opts?.headers || {}
-            });
-            const finalUrl =
-              (resp.request?.res?.responseUrl as string) ||
-              (typeof resp.config?.url === "string" ? resp.config.url : url);
-            return {
-              status: resp.status,
-              finalUrl,
-              text: typeof resp.data === "string" ? resp.data.slice(0, 350_000) : "",
-              contentType: String(resp.headers?.["content-type"] || "")
-            };
-          } catch {
-            return null;
-          }
+          const resp = await fetchPublicStrictResponse(url, {
+            timeoutMs: opts?.timeoutMs ?? 6000,
+            maxHops: 4,
+            maxBytes: 1024 * 1024,
+            responseType: "text",
+            headers: opts?.headers || {}
+          });
+          if (!resp) return null;
+          return {
+            status: resp.status,
+            finalUrl: resp.finalUrl,
+            text: typeof resp.data === "string" ? resp.data.slice(0, 350_000) : "",
+            contentType: String(resp.headers?.["content-type"] || "")
+          };
         },
         fetchBinary: async (url, opts) => {
-          if (!isSafePublicHttpUrl(url)) return null;
-          try {
-            const resp = await axios.get(url, {
-              timeout: opts?.timeoutMs ?? 8000,
-              maxRedirects: 4,
-              maxContentLength: opts?.maxBytes ?? 3 * 1024 * 1024,
-              responseType: "arraybuffer",
-              validateStatus: () => true,
-              headers: opts?.headers || {}
-            });
-            const finalUrl =
-              (resp.request?.res?.responseUrl as string) ||
-              (typeof resp.config?.url === "string" ? resp.config.url : url);
-            return {
-              status: resp.status,
-              finalUrl,
-              data: new Uint8Array(resp.data),
-              contentType: String(resp.headers?.["content-type"] || "")
-            };
-          } catch {
-            return null;
-          }
+          const resp = await fetchPublicStrictResponse(url, {
+            timeoutMs: opts?.timeoutMs ?? 8000,
+            maxHops: 4,
+            maxBytes: opts?.maxBytes ?? 3 * 1024 * 1024,
+            responseType: "arraybuffer",
+            headers: opts?.headers || {}
+          });
+          if (!resp) return null;
+          return {
+            status: resp.status,
+            finalUrl: resp.finalUrl,
+            data: new Uint8Array(resp.data),
+            contentType: String(resp.headers?.["content-type"] || "")
+          };
         },
         inflate: async (compressed) => {
           try {
@@ -3448,8 +3679,8 @@ app.post("/api/osint/web-dossier", async (req, res) => {
       { profileUrls }
     );
     res.json(result);
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || "WEB_DOSSIER_FAILED" });
+  } catch {
+    res.status(500).json({ error: "WEB_DOSSIER_FAILED" });
   }
 });
 
@@ -3462,29 +3693,34 @@ app.get("/api/osint/download-pdf", async (req, res) => {
   }
 
   try {
-    const parsed = new URL(url);
-    const publicIp = await resolvePublicDomain(parsed.hostname);
-    if (!publicIp || isPrivateOrReservedIp(publicIp)) {
-      return res.status(403).json({ error: "BLOCKED_PRIVATE_HOST" });
-    }
-
-    const resp = await axios.get(url, {
-      timeout: 15000,
-      maxRedirects: 5,
-      maxContentLength: 15 * 1024 * 1024,
+    const resp = await fetchPublicStrictResponse(url, {
+      timeoutMs: 15000,
+      maxHops: 4,
+      maxBytes: 15 * 1024 * 1024,
       responseType: "arraybuffer",
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/133.0.0.0 Safari/537.36",
         Accept: "application/pdf,*/*"
       }
     });
+    if (!resp || resp.status < 200 || resp.status >= 300) {
+      return res.status(403).json({ error: "BLOCKED_OR_UNREACHABLE_PDF" });
+    }
 
     const buf = Buffer.from(resp.data);
+    const ct = String(resp.headers?.["content-type"] || "").toLowerCase();
+    const isPdfMagic = buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
+    if (!isPdfMagic && !ct.includes("application/pdf")) {
+      return res.status(415).json({ error: "UNSUPPORTED_NON_PDF_RESPONSE" });
+    }
+
     const safeFilename =
       rawName.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 80) || "dokumen";
     const finalFilename = safeFilename.toLowerCase().endsWith(".pdf") ? safeFilename : `${safeFilename}.pdf`;
 
     res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Security-Policy", "sandbox");
     res.setHeader("Content-Disposition", `attachment; filename="${finalFilename}"`);
     res.send(buf);
   } catch {
@@ -3673,15 +3909,15 @@ async function fetchPublicImageBinaryStrict(
         continue;
       }
 
-      const rawCt = String(resp.headers?.["content-type"] || "").toLowerCase();
-      if (!rawCt.startsWith("image/") && rawCt !== "application/octet-stream") {
+      const safeMime = normalizeSafeRasterImageMime(String(resp.headers?.["content-type"] || ""));
+      if (!safeMime) {
         return null;
       }
       const buf = Buffer.from(resp.data);
       if (buf.length < 120) return null;
       return {
         data: buf,
-        contentType: rawCt.startsWith("image/") ? rawCt.split(";")[0] : "image/jpeg"
+        contentType: safeMime
       };
     } catch {
       return null;
@@ -3706,6 +3942,8 @@ app.get("/api/anime/image-proxy", async (req, res) => {
     const fetched = await fetchPublicImageBinaryStrict(cand, 6500);
     if (fetched) {
       res.setHeader("Content-Type", fetched.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "sandbox");
       res.setHeader("Cache-Control", "public, max-age=86400");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       return res.send(fetched.data);
@@ -4451,8 +4689,8 @@ app.get("/api/anime/home", async (req, res) => {
 
     setCachedAnimePayload(cacheKey, payload);
     res.json(payload);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "ANIME_HOME_FAILED" });
+  } catch {
+    res.status(502).json({ error: "ANIME_HOME_FAILED" });
   }
 });
 
@@ -4581,8 +4819,8 @@ app.get("/api/anime/search", async (req, res) => {
       setCachedAnimePayload(cacheKey, payload);
     }
     res.json(payload);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "ANIME_SEARCH_FAILED" });
+  } catch {
+    res.status(502).json({ error: "ANIME_SEARCH_FAILED" });
   }
 });
 
@@ -4634,8 +4872,8 @@ app.get("/api/anime/series", async (req, res) => {
 
     setCachedAnimePayload(cacheKey, detail);
     res.json(detail);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "ANIME_SERIES_FAILED" });
+  } catch {
+    res.status(502).json({ error: "ANIME_SERIES_FAILED" });
   }
 });
 
@@ -4731,8 +4969,8 @@ app.get("/api/anime/watch", async (req, res) => {
 
     setCachedAnimePayload(cacheKey, enrichedWatch);
     res.json(enrichedWatch);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "ANIME_WATCH_FAILED" });
+  } catch {
+    res.status(502).json({ error: "ANIME_WATCH_FAILED" });
   }
 });
 
@@ -4822,6 +5060,7 @@ function normalizeComicProviderParam(raw: unknown): ComicProviderId | undefined 
     s === "sanka-komiku" ||
     s === "direct-komiku" ||
     s === "sanka-komikindo" ||
+    s === "direct-komikindo" ||
     s === "sanka-bacakomik" ||
     s === "direct-bacakomik" ||
     s === "sanka-shinigami"
@@ -4839,10 +5078,11 @@ function buildComicRefererCandidates(imageUrl: string, customReferer?: string): 
   try {
     const u = new URL(imageUrl);
     const host = u.hostname.toLowerCase();
+    const full = imageUrl.toLowerCase();
     if (host.includes("komiku") || host.includes("mangaku")) {
       refs.push(`${KOMIKU_WEB_BASE}/`);
     }
-    if (host.includes("komikindo")) {
+    if (host.includes("komikindo") || full.includes("mi_revision")) {
       refs.push(`${KOMIKINDO_WEB_BASE}/`);
     }
     if (
@@ -4850,8 +5090,13 @@ function buildComicRefererCandidates(imageUrl: string, customReferer?: string): 
       host.includes("indocontent") ||
       host.includes("aicontent") ||
       host.includes("contentkerewn") ||
-      host.includes("wp.com")
+      host.includes("wp.com") ||
+      full.includes("mi_cors")
     ) {
+      refs.push(`${BACAKOMIK_WEB_BASE}/`);
+    }
+    if (host.endsWith(".lol")) {
+      refs.push(`${KOMIKINDO_WEB_BASE}/`);
       refs.push(`${BACAKOMIK_WEB_BASE}/`);
     }
     if (host.includes("shinigami") || host.includes("shngm")) {
@@ -4910,15 +5155,15 @@ async function fetchComicImageBinaryStrict(
           continue;
         }
 
-        const rawCt = String(resp.headers?.["content-type"] || "").toLowerCase();
-        if (!rawCt.startsWith("image/") && rawCt !== "application/octet-stream") {
+        const safeMime = normalizeSafeRasterImageMime(String(resp.headers?.["content-type"] || ""));
+        if (!safeMime) {
           break;
         }
         const buf = Buffer.from(resp.data);
         if (buf.length < 100) break;
         return {
           data: buf,
-          contentType: rawCt.startsWith("image/") ? rawCt.split(";")[0] : "image/jpeg"
+          contentType: safeMime
         };
       } catch {
         break;
@@ -4945,6 +5190,8 @@ app.get("/api/comic/image-proxy", async (req, res) => {
     const fetched = await fetchComicImageBinaryStrict(cand, customRef, 8500);
     if (fetched) {
       res.setHeader("Content-Type", fetched.contentType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "sandbox");
       res.setHeader("Cache-Control", "public, max-age=86400");
       res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
       return res.send(fetched.data);
@@ -4976,12 +5223,28 @@ async function fetchComicSeriesFromProviderServer(
 
   if (provider === "sanka-komikindo") {
     const json = await fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/komikindo/detail/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaKomikindoDetail(json, clean);
+    const parsed = normalizeSankaKomikindoDetail(json, clean);
+    if (parsed && parsed.chapters.length > 0) return parsed;
+    const htmlFetched = await fetchPublicHtmlStrict(`${KOMIKINDO_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return htmlFetched ? parseDirectKomikindoDetailHtml(htmlFetched.html, clean) : parsed;
   }
 
-  if (provider === "sanka-bacakomik" || provider === "direct-bacakomik") {
+  if (provider === "direct-komikindo") {
+    const htmlFetched = await fetchPublicHtmlStrict(`${KOMIKINDO_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return htmlFetched ? parseDirectKomikindoDetailHtml(htmlFetched.html, clean) : null;
+  }
+
+  if (provider === "sanka-bacakomik") {
     const json = await fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/bacakomik/detail/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaBacakomikDetail(json, clean);
+    const parsed = normalizeSankaBacakomikDetail(json, clean);
+    if (parsed && parsed.chapters.length > 0) return parsed;
+    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
+    return htmlFetched ? parseDirectBacakomikDetailHtml(htmlFetched.html, clean) : parsed;
+  }
+
+  if (provider === "direct-bacakomik") {
+    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
+    return htmlFetched ? parseDirectBacakomikDetailHtml(htmlFetched.html, clean) : null;
   }
 
   if (provider === "sanka-shinigami") {
@@ -5014,19 +5277,27 @@ async function fetchComicChapterFromProviderServer(
 
   if (provider === "sanka-komikindo") {
     const json = await fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/komikindo/chapter/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaKomikindoChapter(json, clean);
+    const parsed = normalizeSankaKomikindoChapter(json, clean);
+    if (parsed && parsed.images.length > 0) return parsed;
+    const htmlFetched = await fetchPublicHtmlStrict(`${KOMIKINDO_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return htmlFetched ? parseDirectKomikindoChapterHtml(htmlFetched.html, clean) : null;
+  }
+
+  if (provider === "direct-komikindo") {
+    const htmlFetched = await fetchPublicHtmlStrict(`${KOMIKINDO_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return htmlFetched ? parseDirectKomikindoChapterHtml(htmlFetched.html, clean) : null;
   }
 
   if (provider === "sanka-bacakomik") {
     const json = await fetchPublicJsonStrict(`${COMIC_SANKA_BASE}/comic/bacakomik/chapter/${encodeURIComponent(clean)}`, 8500);
     const parsed = normalizeSankaBacakomikChapter(json, clean);
     if (parsed && parsed.images.length > 0) return parsed;
-    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
     return htmlFetched ? parseDirectBacakomikChapterHtml(htmlFetched.html, clean) : null;
   }
 
   if (provider === "direct-bacakomik") {
-    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const htmlFetched = await fetchPublicHtmlStrict(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
     return htmlFetched ? parseDirectBacakomikChapterHtml(htmlFetched.html, clean) : null;
   }
 
@@ -5068,9 +5339,10 @@ app.get("/api/comic/home", async (req, res) => {
 
     const wantAll = !providerFilter;
     const wantKomiku = wantAll || providerFilter === "sanka-komiku" || providerFilter === "direct-komiku";
-    const wantKindo = wantAll || providerFilter === "sanka-komikindo";
+    const wantKindo = wantAll || providerFilter === "sanka-komikindo" || providerFilter === "direct-komikindo";
     const wantBacakomik = wantAll || providerFilter === "sanka-bacakomik" || providerFilter === "direct-bacakomik";
-    const wantShinigami = wantAll || providerFilter === "sanka-shinigami";
+    // Shinigami upstream chapter backend (shngm.io) is unavailable; keep excluded from 'all' feed so catalog cards always have chapters
+    const wantShinigami = providerFilter === "sanka-shinigami";
 
     const genreOpt = genreSlug ? findComicGenreOption(genreSlug) : undefined;
     const komikuGenre = genreOpt?.komikuSlug || genreSlug;
@@ -5257,8 +5529,8 @@ app.get("/api/comic/home", async (req, res) => {
       setCachedComicPayload(cacheKey, payload);
     }
     res.json(payload);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "COMIC_HOME_FAILED" });
+  } catch {
+    res.status(502).json({ error: "COMIC_HOME_FAILED" });
   }
 });
 
@@ -5322,8 +5594,8 @@ app.get("/api/comic/search", async (req, res) => {
       setCachedComicPayload(cacheKey, payload);
     }
     res.json(payload);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "COMIC_SEARCH_FAILED" });
+  } catch {
+    res.status(502).json({ error: "COMIC_SEARCH_FAILED" });
   }
 });
 
@@ -5337,17 +5609,20 @@ app.get("/api/comic/series", async (req, res) => {
 
   const cacheKey = `comic:series:${requestedProvider || "auto"}:${slug}`;
   const cached = getCachedComicPayload<ComicSeriesDetail>(cacheKey);
-  if (cached) return res.json(cached);
+  if (cached && cached.chapters.length > 0) return res.json(cached);
 
   try {
+    const baseProviders: ComicProviderId[] = [
+      "sanka-komikindo",
+      "sanka-bacakomik",
+      "sanka-komiku",
+      "direct-komikindo",
+      "direct-bacakomik",
+      "direct-komiku"
+    ];
     const providerOrder: ComicProviderId[] = requestedProvider
-      ? [
-          requestedProvider,
-          ...(["sanka-komikindo", "sanka-bacakomik", "sanka-komiku", "direct-komiku"] as ComicProviderId[]).filter(
-            (p) => p !== requestedProvider
-          )
-        ]
-      : ["sanka-komikindo", "sanka-bacakomik", "sanka-komiku", "direct-komiku"];
+      ? [requestedProvider, ...baseProviders.filter((p) => p !== requestedProvider)]
+      : baseProviders;
 
     let primary: ComicSeriesDetail | null = null;
     for (const prov of providerOrder) {
@@ -5361,20 +5636,27 @@ app.get("/api/comic/series", async (req, res) => {
       }
     }
 
-    // Cross-provider title search if slug alone didn't resolve cleanly
-    if (!primary && titleHint) {
-      const buckets = await searchComicAcrossProvidersServer(titleHint);
-      const targetKey = normalizeTitleMatchKey(titleHint);
+    // Cross-provider title search if slug resolved to 0 chapters OR didn't resolve at all
+    const effectiveTitle = titleHint || primary?.title || (!/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(slug) ? slug.replace(/-/g, " ") : "");
+    if ((!primary || primary.chapters.length === 0) && effectiveTitle) {
+      const buckets = await searchComicAcrossProvidersServer(effectiveTitle);
+      const targetKey = normalizeTitleMatchKey(effectiveTitle);
       for (const bucket of buckets) {
-        const match =
-          bucket.find((c) => normalizeTitleMatchKey(c.title) === targetKey) || bucket[0];
-        if (match) {
+        const candidates = bucket
+          .filter((c) => {
+            const k = normalizeTitleMatchKey(c.title);
+            return k && targetKey && (k === targetKey || k.includes(targetKey) || targetKey.includes(k));
+          })
+          .slice(0, 2);
+        const searchList = candidates.length > 0 ? candidates : bucket.slice(0, 1);
+        for (const match of searchList) {
           const det = await fetchComicSeriesFromProviderServer(match.provider, match.slug);
           if (det && det.chapters.length > 0) {
-            primary = det;
+            primary = primary ? mergeComicSeriesDetails(det, [primary]) : det;
             break;
           }
         }
+        if (primary && primary.chapters.length > 0) break;
       }
     }
 
@@ -5384,7 +5666,9 @@ app.get("/api/comic/series", async (req, res) => {
 
     // Enrich missing chapters & cover from sibling providers in parallel (best-effort)
     const secondaryDetails: ComicSeriesDetail[] = [];
-    const altProviders = providerOrder.filter((p) => p !== primary!.provider && p !== "direct-komiku").slice(0, 2);
+    const altProviders = ["sanka-komikindo", "sanka-bacakomik", "sanka-komiku"]
+      .filter((p): p is ComicProviderId => p !== primary!.provider)
+      .slice(0, 2);
     const enrichSlugTasks = altProviders.map(async (prov) => {
       const directDet = await fetchComicSeriesFromProviderServer(prov, slug);
       if (directDet && directDet.chapters.length > 0) {
@@ -5405,10 +5689,12 @@ app.get("/api/comic/series", async (req, res) => {
     }
 
     const merged = mergeComicSeriesDetails(primary, secondaryDetails);
-    setCachedComicPayload(cacheKey, merged);
+    if (merged.chapters.length > 0) {
+      setCachedComicPayload(cacheKey, merged);
+    }
     res.json(merged);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "COMIC_SERIES_FAILED" });
+  } catch {
+    res.status(502).json({ error: "COMIC_SERIES_FAILED" });
   }
 });
 
@@ -5425,19 +5711,26 @@ app.get("/api/comic/chapter", async (req, res) => {
 
   const cacheKey = `comic:chapter:${requestedProvider || "auto"}:${chSlug}`;
   const cached = getCachedComicPayload<ComicChapterData>(cacheKey);
-  if (cached) return res.json(cached);
+  if (cached && cached.images.length > 0) return res.json(cached);
 
   try {
+    const defaultOrder: ComicProviderId[] = [
+      "sanka-komikindo",
+      "sanka-bacakomik",
+      "sanka-komiku",
+      "direct-komikindo",
+      "direct-bacakomik",
+      "direct-komiku"
+    ];
     const order: ComicProviderId[] = requestedProvider
       ? [
           requestedProvider,
           ...(requestedProvider === "sanka-komiku" ? (["direct-komiku"] as ComicProviderId[]) : []),
+          ...(requestedProvider === "sanka-komikindo" ? (["direct-komikindo"] as ComicProviderId[]) : []),
           ...(requestedProvider === "sanka-bacakomik" ? (["direct-bacakomik"] as ComicProviderId[]) : []),
-          ...(["sanka-komikindo", "sanka-bacakomik", "sanka-komiku", "direct-komiku"] as ComicProviderId[]).filter(
-            (p) => p !== requestedProvider
-          )
+          ...defaultOrder.filter((p) => p !== requestedProvider)
         ]
-      : ["sanka-komikindo", "sanka-bacakomik", "sanka-komiku", "direct-komiku", "direct-bacakomik"];
+      : defaultOrder;
 
     let chapterData: ComicChapterData | null = null;
     for (const prov of order) {
@@ -5449,11 +5742,18 @@ app.get("/api/comic/chapter", async (req, res) => {
     }
 
     // Cross-provider title + chapterNumber fallback so no chapter is ever missing
-    if (!chapterData && seriesTitleHint && chNumHint > 0) {
-      const searchBuckets = await searchComicAcrossProvidersServer(seriesTitleHint);
-      const targetKey = normalizeTitleMatchKey(seriesTitleHint);
+    const effectiveSeriesTitle =
+      seriesTitleHint ||
+      (seriesSlugHint ? seriesSlugHint.replace(/-/g, " ") : chSlug.replace(/-chapter-\d+.*$/i, "").replace(/-/g, " "));
+    if (!chapterData && effectiveSeriesTitle && chNumHint > 0) {
+      const searchBuckets = await searchComicAcrossProvidersServer(effectiveSeriesTitle);
+      const targetKey = normalizeTitleMatchKey(effectiveSeriesTitle);
       for (const bucket of searchBuckets) {
-        const match = bucket.find((c) => normalizeTitleMatchKey(c.title) === targetKey) || bucket[0];
+        const match =
+          bucket.find((c) => {
+            const k = normalizeTitleMatchKey(c.title);
+            return k && targetKey && (k === targetKey || k.includes(targetKey) || targetKey.includes(k));
+          }) || bucket[0];
         if (!match) continue;
         const det = await fetchComicSeriesFromProviderServer(match.provider, match.slug);
         if (!det) continue;
@@ -5525,8 +5825,8 @@ app.get("/api/comic/chapter", async (req, res) => {
 
     setCachedComicPayload(cacheKey, chapterData);
     res.json(chapterData);
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "COMIC_CHAPTER_FAILED" });
+  } catch {
+    res.status(502).json({ error: "COMIC_CHAPTER_FAILED" });
   }
 });
 
@@ -5805,8 +6105,8 @@ app.get("/api/music/search", async (req, res) => {
     });
 
     res.json({ tracks: combined });
-  } catch (err: any) {
-    res.status(502).json({ error: err?.message || "MUSIC_SEARCH_FAILED", tracks: [] });
+  } catch {
+    res.status(502).json({ error: "MUSIC_SEARCH_FAILED", tracks: [] });
   }
 });
 
@@ -5963,19 +6263,37 @@ async function startServer() {
     res.status(404).json({ error: "API endpoint not found" });
   });
 
-  if (process.env.NODE_ENV !== "production") {
-    const vite = await import("vite");
-    const viteServer = await vite.createServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-        allowedHosts: true
-      },
-      appType: "spa"
+  const runningCompiledBundle =
+    typeof __filename === "string" && path.basename(__filename) === "server.cjs";
+  const isProdMode = process.env.NODE_ENV === "production" || runningCompiledBundle;
+
+  let viteMiddlewareReady: Promise<express.RequestHandler> | null = null;
+
+  if (!isProdMode) {
+    viteMiddlewareReady = import("vite").then(async (vite) => {
+      const viteServer = await vite.createServer({
+        server: {
+          middlewareMode: true,
+          hmr: false,
+          allowedHosts: true
+        },
+        appType: "spa"
+      });
+      return viteServer.middlewares;
     });
-    app.use(viteServer.middlewares);
+
+    app.use((req, res, next) => {
+      viteMiddlewareReady!
+        .then((mw) => mw(req, res, next))
+        .catch(next);
+    });
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    const cwdDist = path.join(process.cwd(), "dist");
+    const distPath = fs.existsSync(path.join(cwdDist, "index.html"))
+      ? cwdDist
+      : typeof __dirname === "string"
+        ? __dirname
+        : cwdDist;
     app.use((req, res, next) => {
       if (req.path === "/server.cjs" || req.path.endsWith(".map")) {
         return res.status(404).end();
@@ -5994,7 +6312,16 @@ async function startServer() {
 }
 
 if (!process.env.VERCEL) {
-  startServer();
+  process.on("unhandledRejection", (reason) => {
+    console.error("[server] unhandledRejection:", reason instanceof Error ? reason.message : String(reason));
+  });
+  process.on("uncaughtException", (err) => {
+    console.error("[server] uncaughtException:", err instanceof Error ? err.message : String(err));
+  });
+  startServer().catch((err) => {
+    console.error("[server] startServer failed:", err);
+    process.exit(1);
+  });
 }
 
 export default app;

@@ -3094,7 +3094,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
           <ComicReaderPanel
             profile={myProfile}
             isMuted={isMyMuteActive}
-            isVerifiedAdmin={isAnyAdmin}
+            isVerifiedAdmin={isVerifiedAdmin}
             isOwnerAdmin={isVerifiedAdmin}
             isStaff={isStaff}
             canStartParty={isStaff}
@@ -3573,6 +3573,7 @@ export default function CommunityHub({ onClose }: CommunityHubProps) {
                 group={activeGroup}
                 profile={myProfile}
                 isAdmin={isAnyAdmin}
+                isVerifiedOwnerAdmin={isVerifiedAdmin}
                 isModerator={isVerifiedModerator}
                 isMuted={isMyMuteActive}
                 messages={groupMessages}

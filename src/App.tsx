@@ -128,7 +128,20 @@ export default function App() {
     }, 1200);
 
     const handleBeforeUnload = () => {
-      localStorage.clear();
+      try {
+        const toRemove: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && !k.startsWith('jst_') && !k.startsWith('firebase:')) {
+            toRemove.push(k);
+          }
+        }
+        for (const k of toRemove) {
+          localStorage.removeItem(k);
+        }
+      } catch {
+        // ignore storage errors
+      }
       sessionStorage.clear();
     };
 

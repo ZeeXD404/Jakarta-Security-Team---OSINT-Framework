@@ -23,6 +23,7 @@ export const COMIC_PROVIDER_LABELS: Record<ComicProviderId, string> = {
   'sanka-komiku': 'Komiku',
   'direct-komiku': 'Komiku Mirror',
   'sanka-komikindo': 'Komikindo',
+  'direct-komikindo': 'Komikindo Mirror',
   'sanka-bacakomik': 'Bacakomik',
   'direct-bacakomik': 'Bacakomik Mirror',
   'sanka-shinigami': 'Shinigami'
@@ -93,14 +94,18 @@ export function normalizeComicSortMode(raw: unknown): ComicSortMode {
   return 'latest';
 }
 
-const PROMO_OR_AD_IMAGE_REGEX =
-  /(?:komiku\.org\/asset\/img\/(?:opening|closing)\.|\/(?:ads?|banner|iklan|promo|sponsor|trakteer|saweria|discord-join|whatsapp-join|telegram-join|slot|gacor)\b|placeholder\.(?:png|jpg|webp)|no-image|\.gif(?:$|[?#]))/i;
+const HARD_AD_OR_PLACEHOLDER_REGEX =
+  /(?:komiku\.org\/asset\/img\/(?:opening|closing)\.|\/(?:ads?|banner|iklan|promo|sponsor|trakteer|saweria|discord-join|whatsapp-join|telegram-join|slot|gacor)\b|placeholder\.(?:png|jpg|webp|gif)|no-image|\/themes?\/.*\/images\/)/i;
 
-export function isComicPromoOrAdImage(rawUrl: string): boolean {
+const GIF_EXT_REGEX = /\.gif(?:$|[?#])/i;
+
+export function isComicPromoOrAdImage(rawUrl: string, allowGif = false): boolean {
   const s = String(rawUrl || '').trim();
   if (!s) return true;
   if (s.startsWith('data:image/svg') || s.startsWith('data:image/gif')) return true;
-  return PROMO_OR_AD_IMAGE_REGEX.test(s);
+  if (HARD_AD_OR_PLACEHOLDER_REGEX.test(s)) return true;
+  if (!allowGif && GIF_EXT_REGEX.test(s)) return true;
+  return false;
 }
 
 export function sanitizeComicImageUrl(rawUrl: unknown, baseOrigin?: string): string {
@@ -226,9 +231,160 @@ export function normalizeComicSlug(raw: unknown): string {
 export function normalizeTitleMatchKey(title: string): string {
   return cleanComicTitle(title)
     .toLowerCase()
+    .replace(/['’`]/g, '')
     .replace(/\b(komik|baca|manga|manhwa|manhua|sub|indo|indonesia|bahasa|chapter|ch)\b/g, ' ')
     .replace(/[^a-z0-9]+/g, '')
     .trim();
+}
+
+export function slugifyComicTitle(title: string): string {
+  return cleanComicTitle(title)
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 140);
+}
+
+export function extractGenreNames(rawGenres: unknown): string[] {
+  if (!Array.isArray(rawGenres)) return [];
+  const out: string[] = [];
+  for (const item of rawGenres) {
+    let text = '';
+    if (typeof item === 'string') {
+      text = stripHtmlTags(item);
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      text = stripHtmlTags(String(obj.name ?? obj.title ?? obj.genre ?? obj.label ?? ''));
+    }
+    if (text && text !== '[object Object]' && !out.includes(text)) {
+      out.push(text);
+    }
+  }
+  return out;
+}
+
+function collectChapterImagesFromHtml(
+  html: string,
+  baseUrl: string,
+  refererHint: string,
+  preferredScopeSelectors: RegExp[]
+): ComicPageImage[] {
+  const strippedHtml = html.replace(/<!--[\s\S]*?-->/g, ' ');
+
+  // 1. Check MangaStream / Madara ts_reader.run JSON payload first if present
+  const tsMatch = strippedHtml.match(/ts_reader\.run\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;?/i);
+  if (tsMatch?.[1]) {
+    try {
+      const tsJson = JSON.parse(tsMatch[1]);
+      const firstSrc = Array.isArray(tsJson?.sources) ? tsJson.sources[0] : null;
+      const rawArr = Array.isArray(firstSrc?.images) ? firstSrc.images : [];
+      const tsImages: ComicPageImage[] = [];
+      for (const raw of rawArr) {
+        const u = sanitizeComicImageUrl(raw, baseUrl);
+        if (!u || isComicPromoOrAdImage(u, false)) continue;
+        if (tsImages.some((x) => x.url === u)) continue;
+        tsImages.push({
+          index: tsImages.length + 1,
+          url: u,
+          fallbackUrls: buildComicCoverCandidates(u),
+          refererHint
+        });
+      }
+      if (tsImages.length > 0) return tsImages;
+    } catch {
+      // fallback to DOM tag scan below
+    }
+  }
+
+  // 2. Scope HTML safely without cutting off on nested <div> tags
+  let scope = '';
+  for (const selRegex of preferredScopeSelectors) {
+    const m = strippedHtml.match(selRegex);
+    if (m && typeof m.index === 'number') {
+      const tail = strippedHtml.slice(m.index, m.index + 160_000);
+      const stopMatch = tail.match(
+        /(?:<\/section>|<\/article>|id=["'](?:comments?|komentar|respond|footer|sidebar)["']|class=["'][^"']*\b(?:nextprev|navig|chapter-nav|social-share|related-komik|baca-juga)\b)/i
+      );
+      scope = stopMatch && typeof stopMatch.index === 'number' && stopMatch.index > 80
+        ? tail.slice(0, stopMatch.index)
+        : tail;
+      break;
+    }
+  }
+  if (!scope) {
+    scope = strippedHtml;
+  }
+
+  const extractPass = (allowGif: boolean): ComicPageImage[] => {
+    const found: ComicPageImage[] = [];
+    const imgMatches = scope.matchAll(/<img\b[^>]+>/gi);
+    for (const im of imgMatches) {
+      const tag = im[0];
+      // When scanning full-page fallback, skip obvious site chrome/avatars/icons
+      if (
+        scope === strippedHtml &&
+        /(?:wp-content\/themes|avatar|gravatar|logo|icon|emoji|badge|reaction)/i.test(tag)
+      ) {
+        continue;
+      }
+
+      const candRawUrls: string[] = [];
+      for (const attrRe of [
+        /\bdata-lazy-src=["']([^"']+)["']/i,
+        /\bdata-src=["']([^"']+)["']/i,
+        /\bdata-original=["']([^"']+)["']/i,
+        /\bdata-cfsrc=["']([^"']+)["']/i,
+        /\bsrc=["']([^"']+)["']/i
+      ]) {
+        const m = tag.match(attrRe);
+        if (m?.[1]) candRawUrls.push(m[1]);
+      }
+
+      const fallbacksMatch = tag.match(/\bdata-fallbacks=(["'])([\s\S]*?)\1/i);
+      if (fallbacksMatch?.[2]) {
+        try {
+          const decodedArr = JSON.parse(decodeHtmlEntities(fallbacksMatch[2]));
+          if (Array.isArray(decodedArr)) {
+            for (const f of decodedArr) {
+              if (typeof f === 'string') candRawUrls.push(f);
+            }
+          }
+        } catch {
+          // ignore malformed fallback json
+        }
+      }
+
+      const cleanUrls: string[] = [];
+      for (const raw of candRawUrls) {
+        const u = sanitizeComicImageUrl(raw, baseUrl);
+        if (!u || isComicPromoOrAdImage(u, allowGif)) continue;
+        if (!cleanUrls.includes(u)) cleanUrls.push(u);
+      }
+      if (cleanUrls.length === 0) continue;
+
+      const primary = cleanUrls[0];
+      if (found.some((x) => x.url === primary)) continue;
+
+      const fallbackSet = new Set<string>();
+      for (const u of cleanUrls) {
+        for (const cand of buildComicCoverCandidates(u)) {
+          fallbackSet.add(cand);
+        }
+      }
+      found.push({
+        index: found.length + 1,
+        url: primary,
+        fallbackUrls: Array.from(fallbackSet),
+        refererHint
+      });
+    }
+    return found;
+  };
+
+  const strictPass = extractPass(false);
+  if (strictPass.length > 0) return strictPass;
+  return extractPass(true);
 }
 
 export function extractChapterNumeric(rawLabel: unknown, slugHint = ''): number {
@@ -668,29 +824,11 @@ export function parseDirectKomikuDetailHtml(html: string, slug: string): ComicSe
 }
 
 export function parseDirectKomikuChapterHtml(html: string, chapterSlug: string): ComicChapterData | null {
-  const bacaSection =
-    html.match(/id=["']Baca_Komik["'][\s\S]*?<\/section>/i) ||
-    html.match(/id=["']Baca_Komik["'][\s\S]{0,60000}/i);
-  if (!bacaSection?.[0]) return null;
-
-  const images: ComicPageImage[] = [];
-  const imgMatches = bacaSection[0].matchAll(/<img\b[^>]+>/gi);
-  for (const im of imgMatches) {
-    const tag = im[0];
-    const srcMatch =
-      tag.match(/\bdata-src=["']([^"']+)["']/i) ||
-      tag.match(/\bsrc=["']([^"']+)["']/i);
-    const u = sanitizeComicImageUrl(srcMatch?.[1] || '', KOMIKU_WEB_BASE);
-    if (!u || isComicPromoOrAdImage(u)) continue;
-    if (images.some((x) => x.url === u)) continue;
-    images.push({
-      index: images.length + 1,
-      url: u,
-      fallbackUrls: buildComicCoverCandidates(u),
-      refererHint: KOMIKU_WEB_BASE
-    });
-  }
-
+  const images = collectChapterImagesFromHtml(html, KOMIKU_WEB_BASE, KOMIKU_WEB_BASE, [
+    /<div\b[^>]*id=["']Baca_Komik["'][^>]*>/i,
+    /<section\b[^>]*id=["']Baca_Komik["'][^>]*>/i,
+    /\bid=["']Baca_Komik["']/i
+  ]);
   if (images.length === 0) return null;
 
   const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
@@ -744,11 +882,7 @@ export function normalizeSankaKomikindoFeed(json: any): ComicCardItem[] {
       slug = normalizeComicSlug(row.url);
     }
     if (!slug) {
-      slug = title
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 140);
+      slug = slugifyComicTitle(title);
     }
     if (!slug) continue;
 
@@ -759,9 +893,7 @@ export function normalizeSankaKomikindoFeed(json: any): ComicCardItem[] {
     const latestChapter = stripHtmlTags(String(rawCh || 'Terbaru'));
     const latestChapterSlug = firstCh?.slug ? normalizeComicSlug(firstCh.slug) : undefined;
     const ratingRaw = row?.rating || row?.score;
-    const genres = Array.isArray(row?.genre)
-      ? row.genre.map((g: unknown) => stripHtmlTags(String(g))).filter(Boolean)
-      : undefined;
+    const genres = extractGenreNames(row?.genre);
 
     out.push({
       slug,
@@ -826,7 +958,7 @@ export function normalizeSankaKomikindoDetail(json: any, fallbackSlug: string): 
     author: stripHtmlTags(String(meta.author || 'Tidak diketahui')) || 'Tidak diketahui',
     illustrator: stripHtmlTags(String(meta.illustrator || '')),
     rating: d.rating ? String(d.rating) : '-',
-    genres: Array.isArray(d.genres) ? d.genres.map((g: unknown) => stripHtmlTags(String(g))).filter(Boolean) : [],
+    genres: extractGenreNames(d.genres),
     isColored: type !== 'Manga',
     chapters: sortAndDedupeChapters(chapters),
     provider: 'sanka-komikindo',
@@ -952,7 +1084,7 @@ export function normalizeSankaBacakomikDetail(json: any, fallbackSlug: string): 
     illustrator: stripHtmlTags(String(d.artist || '')),
     released: stripHtmlTags(String(d.release || '')),
     rating: d.rating ? String(d.rating) : '-',
-    genres: Array.isArray(d.genres) ? d.genres.map((g: unknown) => stripHtmlTags(String(g))).filter(Boolean) : [],
+    genres: extractGenreNames(d.genres),
     isColored: type !== 'Manga',
     chapters: sortAndDedupeChapters(chapters),
     provider: 'sanka-bacakomik',
@@ -1000,56 +1132,155 @@ export function normalizeSankaBacakomikChapter(json: any, fallbackSlug: string):
   };
 }
 
-export function parseDirectBacakomikChapterHtml(html: string, chapterSlug: string): ComicChapterData | null {
-  const readerBox =
-    html.match(/id=["']chimg-auh["'][\s\S]*?<\/div>/i) ||
-    html.match(/class=["'][^"']*\bmain-reading-area\b[^"']*["'][\s\S]*?<\/div>/i) ||
-    html.match(/id=["']Baca_Komik["'][\s\S]*?<\/section>/i);
-  const scope = readerBox?.[0] || html;
-  const images: ComicPageImage[] = [];
-  const imgMatches = scope.matchAll(/<img\b[^>]+>/gi);
+function parseDirectMangaStreamDetailHtml(
+  html: string,
+  slug: string,
+  provider: 'direct-komikindo' | 'direct-bacakomik',
+  baseOrigin: string,
+  sourceLabel: string
+): ComicSeriesDetail | null {
+  const titleMatch =
+    html.match(/<h1[^>]*class=["'][^"']*entry-title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i) ||
+    html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  if (!titleMatch?.[1]) return null;
+  const title = cleanComicTitle(titleMatch[1]);
 
-  for (const im of imgMatches) {
-    const tag = im[0];
-    if (!/(?:indocontent|aicontent|content|wp-content\/uploads|chapter|bacakomik|imgur|googleusercontent)/i.test(tag)) {
-      if (!readerBox) continue;
+  const coverMatch =
+    html.match(/<div\b[^>]*class=["'][^"']*\bthumb\b[^"']*["'][^>]*>[\s\S]*?<img\b[^>]*src=["']([^"']+)["']/i) ||
+    html.match(/<meta\b[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+  const rawImg = sanitizeComicImageUrl(coverMatch?.[1] || '', baseOrigin);
+  const coverUrl = upgradeComicCoverUrl(rawImg) || rawImg;
+
+  const synMatch =
+    html.match(/<div\b[^>]*class=["'][^"']*\bentry-content\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+    html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']+)["']/i);
+  const synopsis = stripHtmlTags(synMatch?.[1] || '') || 'Sinopsis belum tersedia.';
+
+  const typeMatch = html.match(/Jenis Komik\s*:?\s*<\/b>\s*([^<\n]+)/i) || html.match(/Type\s*:?\s*<\/b>\s*([^<\n]+)/i);
+  const statusMatch = html.match(/Status\s*:?\s*<\/b>\s*([^<\n]+)/i);
+  const authorMatch = html.match(/Pengarang\s*:?\s*<\/b>\s*([^<\n]+)/i) || html.match(/Author\s*:?\s*<\/b>\s*([^<\n]+)/i);
+  const type = normalizeComicType(stripHtmlTags(typeMatch?.[1] || ''), title);
+
+  const genres: string[] = [];
+  const genreSec = html.match(/<div\b[^>]*class=["'][^"']*\bgenre-info\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+  if (genreSec?.[1]) {
+    for (const gm of genreSec[1].matchAll(/<a[^>]*>([\s\S]*?)<\/a>/gi)) {
+      const g = stripHtmlTags(gm[1]);
+      if (g && !genres.includes(g)) genres.push(g);
     }
-    const srcMatch =
-      tag.match(/\bdata-lazy-src=["']([^"']+)["']/i) ||
-      tag.match(/\bdata-src=["']([^"']+)["']/i) ||
-      tag.match(/\bsrc=["']([^"']+)["']/i);
-    const u = sanitizeComicImageUrl(srcMatch?.[1] || '', BACAKOMIK_WEB_BASE);
-    if (!u || isComicPromoOrAdImage(u)) continue;
-    if (images.some((x) => x.url === u)) continue;
-    images.push({
-      index: images.length + 1,
-      url: u,
-      fallbackUrls: buildComicCoverCandidates(u),
-      refererHint: BACAKOMIK_WEB_BASE
-    });
   }
 
+  const chapters: ComicChapterLink[] = [];
+  const chListIdx = html.search(/id=["']chapter_list["']/i);
+  const chScope = chListIdx >= 0 ? html.slice(chListIdx, chListIdx + 240_000) : '';
+  const chEndIdx = chScope.search(/<\/div>\s*(?:<\/div>|<!--|<div\b[^>]*id=["'](?:comments?|related))/i);
+  const chBox = chEndIdx > 0 ? chScope.slice(0, chEndIdx) : chScope;
+  if (chBox) {
+    const liMatches = chBox.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi);
+    for (const li of liMatches) {
+      const liHtml = li[1];
+      const aMatch = liHtml.match(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+      if (!aMatch?.[1]) continue;
+      const chSlug = normalizeComicSlug(aMatch[1]);
+      if (!chSlug) continue;
+      const chText = stripHtmlTags(aMatch[2]).replace(/\s+/g, ' ').trim();
+      const dtMatch = liHtml.match(/<span\b[^>]*class=["'][^"']*\bdt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+      const chNumStr = formatChapterNumberLabel(chText, chSlug);
+      chapters.push({
+        slug: chSlug,
+        chapterNumber: chNumStr,
+        chapterNumeric: extractChapterNumeric(chText, chSlug),
+        title: chText || `Chapter ${chNumStr}`,
+        releaseDate: stripHtmlTags(dtMatch?.[1] || ''),
+        provider,
+        sourceLabel
+      });
+    }
+  }
+
+  return {
+    slug,
+    title,
+    altTitle: '',
+    coverUrl,
+    fallbackCoverUrls: buildComicCoverCandidates(rawImg),
+    synopsis,
+    status: stripHtmlTags(statusMatch?.[1] || 'Ongoing') || 'Ongoing',
+    type,
+    author: stripHtmlTags(authorMatch?.[1] || 'Tidak diketahui') || 'Tidak diketahui',
+    rating: '-',
+    genres,
+    isColored: type !== 'Manga',
+    chapters: sortAndDedupeChapters(chapters),
+    provider,
+    sourceLabel,
+    sourceBaseUrl: baseOrigin
+  };
+}
+
+export function parseDirectKomikindoDetailHtml(html: string, slug: string): ComicSeriesDetail | null {
+  return parseDirectMangaStreamDetailHtml(html, slug, 'direct-komikindo', KOMIKINDO_WEB_BASE, 'Komikindo Mirror');
+}
+
+export function parseDirectBacakomikDetailHtml(html: string, slug: string): ComicSeriesDetail | null {
+  return parseDirectMangaStreamDetailHtml(html, slug, 'direct-bacakomik', BACAKOMIK_WEB_BASE, 'Bacakomik Mirror');
+}
+
+function parseDirectMangaStreamChapterHtml(
+  html: string,
+  chapterSlug: string,
+  provider: 'direct-komikindo' | 'direct-bacakomik',
+  baseOrigin: string,
+  sourceLabel: string
+): ComicChapterData | null {
+  const images = collectChapterImagesFromHtml(html, baseOrigin, `${baseOrigin}/`, [
+    /id=["']chimg-auh["']/i,
+    /class=["'][^"']*\bmain-reading-area\b[^"']*["']/i,
+    /class=["'][^"']*\breader-area\b[^"']*["']/i,
+    /id=["']readerarea["']/i
+  ]);
   if (images.length === 0) return null;
 
   const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
   const fullTitle = cleanComicTitle(h1Match?.[1] || chapterSlug.replace(/-/g, ' '));
   const chNum = formatChapterNumberLabel(fullTitle, chapterSlug);
+  const seriesLink =
+    html.match(/<div\b[^>]*class=["'][^"']*\ballc\b[^"']*["'][^>]*>[\s\S]*?<a\b[^>]*href=["']([^"']+)["']/i) ||
+    html.match(/href=["']https?:\/\/(?:komikindo\.ch|bacakomik\.my)\/komik\/([^/"']+)\/?["']/i);
+  const seriesSlug = normalizeComicSlug(seriesLink?.[1] || '');
+  const prevMatch = html.match(/rel=["']prev["'][^>]*href=["']([^"']+)["']/i)
+    || html.match(/<a[^>]*class=["'][^"']*\bch-prev-btn\b[^"']*["'][^>]*href=["']([^"']+)["']/i);
+  const nextMatch = html.match(/rel=["']next["'][^>]*href=["']([^"']+)["']/i)
+    || html.match(/<a[^>]*class=["'][^"']*\bch-next-btn\b[^"']*["'][^>]*href=["']([^"']+)["']/i);
+
+  const prevChapterSlug = normalizeComicSlug(prevMatch?.[1] || '');
+  const nextChapterSlug = normalizeComicSlug(nextMatch?.[1] || '');
 
   return {
     chapterSlug,
-    seriesSlug: '',
+    seriesSlug,
     seriesTitle: fullTitle.replace(/\s+Chapter\s+[\d.]+.*$/i, '').trim() || fullTitle,
     chapterTitle: `Chapter ${chNum}`,
     chapterNumber: chNum,
     coverUrl: '',
     images,
-    prevChapterSlug: '',
-    nextChapterSlug: '',
+    prevChapterSlug,
+    prevChapterProvider: prevChapterSlug ? provider : undefined,
+    nextChapterSlug,
+    nextChapterProvider: nextChapterSlug ? provider : undefined,
     chapters: [],
-    provider: 'direct-bacakomik',
-    sourceLabel: 'Bacakomik Mirror',
-    sourceBaseUrl: BACAKOMIK_WEB_BASE
+    provider,
+    sourceLabel,
+    sourceBaseUrl: baseOrigin
   };
+}
+
+export function parseDirectKomikindoChapterHtml(html: string, chapterSlug: string): ComicChapterData | null {
+  return parseDirectMangaStreamChapterHtml(html, chapterSlug, 'direct-komikindo', KOMIKINDO_WEB_BASE, 'Komikindo Mirror');
+}
+
+export function parseDirectBacakomikChapterHtml(html: string, chapterSlug: string): ComicChapterData | null {
+  return parseDirectMangaStreamChapterHtml(html, chapterSlug, 'direct-bacakomik', BACAKOMIK_WEB_BASE, 'Bacakomik Mirror');
 }
 
 // ==================== 5. SANKA SHINIGAMI OPTIONAL FEED ====================
@@ -1061,9 +1292,15 @@ export function normalizeSankaShinigamiFeed(json: any): ComicCardItem[] {
     const slug = normalizeComicSlug(row?.manga_id || row?.slug || row?.id);
     const title = cleanComicTitle(row?.title);
     if (!slug || !title) continue;
-    const rawImg = sanitizeComicImageUrl(row?.cover_image_url || row?.cover_portrait_url || row?.image || row?.cover);
-    const type = normalizeComicType(row?.country_id === 'KR' ? 'Manhwa' : row?.country_id === 'CN' ? 'Manhua' : row?.type, title);
-    const chNum = row?.latest_chapter_number ? `Chapter ${row.latest_chapter_number}` : String(row?.chapter || 'Terbaru');
+    const rawImg = sanitizeComicImageUrl(
+      row?.cover_image_url || row?.cover_portrait_url || row?.cover_portrait || row?.cover || row?.image
+    );
+    const type = normalizeComicType(row?.country_id === 'KR' || row?.country === 'KR' ? 'Manhwa' : row?.country_id === 'CN' || row?.country === 'CN' ? 'Manhua' : row?.type, title);
+    const chNum = row?.latest_chapter_number
+      ? `Chapter ${row.latest_chapter_number}`
+      : row?.latest_chapter?.chapter_number
+        ? `Chapter ${row.latest_chapter.chapter_number}`
+        : String(row?.chapter || 'Terbaru');
 
     out.push({
       slug,
@@ -1073,7 +1310,7 @@ export function normalizeSankaShinigamiFeed(json: any): ComicCardItem[] {
       latestChapter: chNum,
       coverUrl: rawImg,
       fallbackCoverUrls: buildComicCoverCandidates(rawImg),
-      rating: row?.user_rate ? String(row.user_rate) : '-',
+      rating: row?.user_rate ? String(row.user_rate) : row?.rating ? String(row.rating) : '-',
       isColored: type !== 'Manga',
       provider: 'sanka-shinigami',
       sourceLabel: 'Shinigami',
@@ -1088,8 +1325,11 @@ export function normalizeSankaShinigamiDetail(json: any, fallbackSlug: string): 
   if (!d || typeof d !== 'object' || !d.title) return null;
   const slug = normalizeComicSlug(d.manga_id || fallbackSlug);
   const title = cleanComicTitle(d.title);
-  const rawImg = sanitizeComicImageUrl(d.cover_image_url || d.cover_portrait_url || d.image);
-  const type = normalizeComicType(d.country_id === 'KR' ? 'Manhwa' : d.country_id === 'CN' ? 'Manhua' : d.type, title);
+  const rawImg = sanitizeComicImageUrl(
+    d.cover_portrait || d.cover || d.cover_image_url || d.cover_portrait_url || d.image
+  );
+  const country = String(d.country_id || d.country || '').toUpperCase();
+  const type = normalizeComicType(country === 'KR' ? 'Manhwa' : country === 'CN' ? 'Manhua' : d.type || d.format, title);
 
   const rawChapters = Array.isArray(d.chapters) ? d.chapters : [];
   const chapters: ComicChapterLink[] = [];
@@ -1109,6 +1349,19 @@ export function normalizeSankaShinigamiDetail(json: any, fallbackSlug: string): 
     });
   }
 
+  const authorList = Array.isArray(d.authors)
+    ? extractGenreNames(d.authors)
+    : Array.isArray(d.taxonomy?.Author)
+      ? extractGenreNames(d.taxonomy.Author)
+      : [];
+  const statusRaw = String(d.status ?? '').toLowerCase();
+  const status =
+    d.status === 1 || statusRaw === 'ongoing' || statusRaw === 'publishing'
+      ? 'Ongoing'
+      : statusRaw === 'completed' || statusRaw === 'finished' || d.status === 2
+        ? 'Completed'
+        : 'Ongoing';
+
   return {
     slug,
     title,
@@ -1116,11 +1369,11 @@ export function normalizeSankaShinigamiDetail(json: any, fallbackSlug: string): 
     coverUrl: rawImg,
     fallbackCoverUrls: buildComicCoverCandidates(rawImg),
     synopsis: stripHtmlTags(String(d.description || '')) || 'Sinopsis belum tersedia.',
-    status: d.status === 1 ? 'Ongoing' : 'Completed',
+    status,
     type,
-    author: Array.isArray(d.taxonomy?.Author) ? d.taxonomy.Author.map((a: any) => a?.name).filter(Boolean).join(', ') || 'Tidak diketahui' : 'Tidak diketahui',
-    rating: d.user_rate ? String(d.user_rate) : '-',
-    genres: Array.isArray(d.taxonomy?.Genre) ? d.taxonomy.Genre.map((g: any) => String(g?.name || '')).filter(Boolean) : [],
+    author: authorList.join(', ') || 'Tidak diketahui',
+    rating: d.user_rate ? String(d.user_rate) : d.rating ? String(d.rating) : '-',
+    genres: extractGenreNames(d.genres || d.taxonomy?.Genre),
     isColored: type !== 'Manga',
     chapters: sortAndDedupeChapters(chapters),
     provider: 'sanka-shinigami',

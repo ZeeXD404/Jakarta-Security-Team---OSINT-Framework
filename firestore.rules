@@ -516,6 +516,16 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidGroupInviteSecret(data) {
+      return data.keys().hasAll(['id', 'hash', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'hash', 'updatedAt']) &&
+        data.id == 'invite' &&
+        data.hash is string &&
+        data.hash.size() == 64 &&
+        data.hash.matches('^[a-f0-9]{64}$') &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidGroupMember(data) {
       return data.keys().hasAll(['uid', 'username', 'role', 'inviteCodeProof', 'joinedAt']) &&
         data.keys().hasOnly(['uid', 'username', 'role', 'inviteCodeProof', 'joinedAt']) &&
@@ -936,7 +946,11 @@ service cloud.firestore {
             (
               incoming().equippedFrame == 'none' ||
               isOwnerAdmin() ||
-              (incoming().equippedFrame in existing().unlockedFrames && isFrameUnexpired(existing(), incoming().equippedFrame))
+              (
+                incoming().equippedFrame != 'dao_supreme' &&
+                incoming().equippedFrame in existing().unlockedFrames &&
+                isFrameUnexpired(existing(), incoming().equippedFrame)
+              )
             )
           ) ||
           // Tier 2B: Fixed +25 EXP increment per message with 2s anti-spam cooldown (blocked while muted)
@@ -986,7 +1000,8 @@ service cloud.firestore {
         incoming().senderUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         (incoming().isDaoSovereign == false || isAdmin()) &&
-        (incoming().senderLevel <= 100 || isAdmin());
+        (incoming().senderLevel <= 100 || isAdmin()) &&
+        (incoming().senderFrame != 'dao_supreme' || isAdmin());
       allow update: if false;
       allow delete: if isValidId(messageId) && isVerifiedUser() &&
         (existing().senderUid == request.auth.uid || isAdmin());
@@ -1000,9 +1015,14 @@ service cloud.firestore {
         isValidChatGroup(incoming()) &&
         incoming().id == groupId &&
         incoming().ownerUid == request.auth.uid &&
+        incoming().inviteCodeHash == '' &&
         incoming().activeCallUids.size() == 0 &&
         incoming().activeCallHeartbeats.size() == 0 &&
         incoming().memberCount == 1 &&
+        (
+          incoming().visibility == 'public' ||
+          existsAfter(/databases/$(database)/documents/groups/$(groupId)/private/invite)
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(groupId) && isVerifiedUser() && isNotBanned() &&
@@ -1014,20 +1034,35 @@ service cloud.firestore {
         (
           (
             (existing().ownerUid == request.auth.uid || isOwnerAdmin()) &&
+            incoming().inviteCodeHash == '' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'visibility', 'inviteCodeHash', 'updatedAt'])
           ) ||
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
             (
-              (incoming().memberCount == existing().memberCount + 1 && existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))) ||
-              (incoming().memberCount == existing().memberCount - 1 && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)))
+              (
+                incoming().memberCount == existing().memberCount + 1 &&
+                !exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+                existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+              ) ||
+              (
+                incoming().memberCount == existing().memberCount - 1 &&
+                exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+                !existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+              )
             )
           ) ||
           (
             (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin()) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['activeCallUids', 'activeCallHeartbeats', 'updatedAt']) &&
             incoming().activeCallUids.size() <= 5 &&
-            incoming().activeCallHeartbeats.size() <= 5
+            incoming().activeCallHeartbeats.size() <= 5 &&
+            (
+              isOwnerAdmin() ||
+              existing().ownerUid == request.auth.uid ||
+              request.auth.uid in incoming().activeCallUids ||
+              request.auth.uid in existing().activeCallUids
+            )
           )
         );
       allow delete: if isValidId(groupId) && isVerifiedUser() && isNotBanned() && (
@@ -1036,11 +1071,36 @@ service cloud.firestore {
         (existing().visibility == 'public' && (isTeamAdmin() || isModerator()))
       );
 
+      match /private/{docId} {
+        allow get: if isValidId(groupId) && docId == 'invite' && (isOwnerAdmin() || isGroupOwner(groupId));
+        allow list: if isValidId(groupId) && (isOwnerAdmin() || isGroupOwner(groupId));
+        allow create, update: if isValidId(groupId) && docId == 'invite' && isVerifiedUser() && isNotBanned() &&
+          isValidGroupInviteSecret(incoming()) &&
+          incoming().updatedAt == request.time &&
+          (
+            isOwnerAdmin() ||
+            isGroupOwner(groupId) ||
+            (
+              existsAfter(/databases/$(database)/documents/groups/$(groupId)) &&
+              getAfter(/databases/$(database)/documents/groups/$(groupId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow delete: if isValidId(groupId) && docId == 'invite' && isVerifiedUser() && isNotBanned() &&
+          (isOwnerAdmin() || isGroupOwner(groupId));
+      }
+
       match /members/{memberId} {
-        allow get: if isValidId(groupId) && isValidId(memberId) && isNotBanned();
+        allow get: if isValidId(groupId) && isValidId(memberId) && isNotBanned() &&
+          (
+            isOwner(memberId) ||
+            exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
+            isOwnerAdmin() ||
+            isPublicGroup(groupId)
+          );
         allow list: if isValidId(groupId) && isNotBanned() &&
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin() || isPublicGroup(groupId));
         allow create: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() && isNotBanned() && isOwner(memberId) &&
+          !exists(/databases/$(database)/documents/groups/$(groupId)/members/$(memberId)) &&
           isValidGroupMember(incoming()) &&
           incoming().uid == request.auth.uid &&
           incoming().joinedAt == request.time &&
@@ -1056,7 +1116,16 @@ service cloud.firestore {
               (
                 isOwnerAdmin() ||
                 get(/databases/$(database)/documents/groups/$(groupId)).data.visibility == 'public' ||
-                incoming().inviteCodeProof == get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCodeHash
+                (
+                  exists(/databases/$(database)/documents/groups/$(groupId)/private/invite) &&
+                  incoming().inviteCodeProof != '' &&
+                  incoming().inviteCodeProof == get(/databases/$(database)/documents/groups/$(groupId)/private/invite).data.hash
+                ) ||
+                (
+                  !exists(/databases/$(database)/documents/groups/$(groupId)/private/invite) &&
+                  get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCodeHash != '' &&
+                  incoming().inviteCodeProof == get(/databases/$(database)/documents/groups/$(groupId)).data.inviteCodeHash
+                )
               )
             )
           );
@@ -1083,6 +1152,7 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
           (incoming().senderLevel <= 100 || isOwnerAdmin()) &&
+          (incoming().senderFrame != 'dao_supreme' || isOwnerAdmin()) &&
           (exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) || isOwnerAdmin());
         allow update: if false;
         allow delete: if isValidId(groupId) && isValidId(messageId) && isVerifiedUser() &&
@@ -1106,6 +1176,7 @@ service cloud.firestore {
           incoming().lastSeenAt == request.time &&
           (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
           (incoming().level <= 100 || isOwnerAdmin()) &&
+          (incoming().equippedFrame != 'dao_supreme' || isOwnerAdmin()) &&
           exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
           getAfter(/databases/$(database)/documents/groups/$(groupId)).data.activeCallUids.size() <= 5;
         allow update: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() && isNotBanned() && isOwner(participantId) &&
@@ -1115,14 +1186,18 @@ service cloud.firestore {
           incoming().lastSeenAt == request.time &&
           (incoming().isDaoSovereign == false || isOwnerAdmin()) &&
           (incoming().level <= 100 || isOwnerAdmin()) &&
+          (incoming().equippedFrame != 'dao_supreme' || isOwnerAdmin()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['audioEnabled', 'videoEnabled', 'lastSeenAt']);
         allow delete: if isValidId(groupId) && isValidId(participantId) && isVerifiedUser() &&
           (
             isOwner(participantId) ||
-            exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
             isOwnerAdmin() ||
             isGroupOwner(groupId) ||
-            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId))
+            ((isTeamAdmin() || isModerator()) && isPublicGroup(groupId)) ||
+            (
+              exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+              request.time >= existing().lastSeenAt + duration.value(60, 's')
+            )
           );
       }
 
@@ -1184,7 +1259,16 @@ service cloud.firestore {
         incoming().id == postId &&
         incoming().authorUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          isOwnerAdmin() ||
+          (
+            incoming().authorIsDao == false &&
+            (!('authorRole' in incoming()) || incoming().authorRole == 'team_admin') &&
+            incoming().authorLevel <= 100 &&
+            incoming().authorFrame != 'dao_supreme'
+          )
+        );
       allow update: if isValidId(postId) && isAnyAdmin() &&
         (isOwnerAdmin() || existing().authorUid == request.auth.uid) &&
         isValidChannelPost(incoming()) &&
@@ -1221,7 +1305,14 @@ service cloud.firestore {
         allow create, update: if docId == 'state' && isValidId(listenerId) && isVerifiedUser() && isNotBanned() && isOwner(listenerId) &&
           isValidMusicListener(incoming()) &&
           incoming().uid == request.auth.uid &&
-          incoming().lastSeenAt == request.time;
+          incoming().lastSeenAt == request.time &&
+          (incoming().equippedFrame != 'dao_supreme' || isOwnerAdmin()) &&
+          (
+            incoming().roleTag == 'member' ||
+            (incoming().roleTag == 'owner' && isOwnerAdmin()) ||
+            (incoming().roleTag == 'team_admin' && isTeamAdmin()) ||
+            (incoming().roleTag == 'moderator' && isModerator())
+          );
         allow delete: if docId == 'state' && isValidId(listenerId) && isSignedIn() && (isOwner(listenerId) || isStaff());
       }
     }
@@ -1266,7 +1357,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (incoming().sellerIsDao == false || isOwnerAdmin()) &&
-        (incoming().sellerLevel <= 100 || isOwnerAdmin());
+        (incoming().sellerLevel <= 100 || isOwnerAdmin()) &&
+        (incoming().sellerFrame != 'dao_supreme' || isOwnerAdmin());
       allow update: if isValidId(itemId) && isVerifiedUser() && isNotBanned() &&
         isValidMarketplaceItem(incoming()) &&
         incoming().id == existing().id &&
@@ -1353,10 +1445,11 @@ service cloud.firestore {
         incoming().mediaKey == mediaKey &&
         incoming().uid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().expiresAt >= request.time + duration.value(23, 'h') &&
-        incoming().expiresAt <= request.time + duration.value(25, 'h') &&
+        incoming().expiresAt >= request.time + duration.value(1, 'h') &&
+        incoming().expiresAt <= request.time + duration.value(48, 'h') &&
         (incoming().isDaoSovereign == false || isAdmin()) &&
-        (incoming().level <= 100 || isAdmin());
+        (incoming().level <= 100 || isAdmin()) &&
+        (incoming().equippedFrame != 'dao_supreme' || isAdmin());
       allow update: if false;
       allow delete: if isValidId(mediaKey) && isValidId(commentId) && isVerifiedUser() &&
         (

@@ -722,6 +722,20 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
         </div>
       );
     }
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center bg-[#121318] p-6 text-center space-y-3">
+        <p className="text-xs text-zinc-300">
+          {errorMsg || 'Halaman chapter belum siap dibuka.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => setSubView(activeSeries ? 'series' : 'main')}
+          className="min-h-[40px] px-4 rounded-xl bg-teal-600 text-xs font-bold text-white cursor-pointer"
+        >
+          Kembali
+        </button>
+      </div>
+    );
   }
 
   // 3. KOMIKKU SERIES DETAIL VIEW
@@ -959,6 +973,21 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
             )}
 
+            {errorMsg && (
+              <div className="max-w-5xl mx-auto px-4 sm:px-6 mt-4">
+                <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3">
+                  <span>{errorMsg}</span>
+                  <button
+                    type="button"
+                    onClick={() => setErrorMsg(null)}
+                    className="underline font-semibold cursor-pointer shrink-0"
+                  >
+                    Tutup
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Chapter List Header & Filter */}
             <div className="max-w-5xl mx-auto px-4 sm:px-6 pt-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -989,8 +1018,25 @@ export const ComicReaderPanel: React.FC<ComicReaderPanelProps> = ({
               </div>
 
               {filteredChapters.length === 0 ? (
-                <div className="rounded-2xl bg-[#1a1c24] border border-white/10 p-6 text-center text-xs text-zinc-400">
-                  Tidak ada chapter yang cocok dengan filter.
+                <div className="rounded-2xl bg-[#1a1c24] border border-white/10 p-6 text-center space-y-3">
+                  <p className="text-xs text-zinc-400">
+                    {activeSeries.chapters.length === 0
+                      ? 'Daftar chapter sedang tidak tersedia dari sumber saat ini.'
+                      : 'Tidak ada chapter yang cocok dengan filter.'}
+                  </p>
+                  {activeSeries.chapters.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearComicClientCache();
+                        void handleOpenSeries(activeSeries.slug, undefined, activeSeries.title);
+                      }}
+                      className="min-h-[38px] px-4 rounded-xl bg-teal-500/20 hover:bg-teal-500/30 border border-teal-400/40 text-xs font-semibold text-teal-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Coba Sumber Lain</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">

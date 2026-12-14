@@ -1,6 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { BookOpen, RefreshCw } from 'lucide-react';
-import { buildComicImageRenderCandidates } from '../../services/comicService';
+import {
+  buildComicImageRenderCandidates,
+  fetchComicImageNativeDataUrl,
+  isHotlinkProtectedComicImageUrl
+} from '../../services/comicService';
 
 interface ComicResilientImageProps {
   src: string;
@@ -30,18 +35,56 @@ export const ComicResilientImage: React.FC<ComicResilientImageProps> = ({
 
   const [candIndex, setCandIndex] = useState(0);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [nativeDataUrl, setNativeDataUrl] = useState<string | null>(null);
+  const [nativeAttempted, setNativeAttempted] = useState(false);
+  const onAllFailedRef = useRef(onAllFailed);
+  onAllFailedRef.current = onAllFailed;
+
+  const fallbackKey = fallbackUrls.join('|');
 
   useEffect(() => {
     setCandIndex(0);
-  }, [src, fallbackUrls.length, refererHint]);
+    setNativeDataUrl(null);
+    setNativeAttempted(false);
+  }, [src, fallbackKey, refererHint]);
 
-  const activeSrc = candidates[candIndex] || '';
+  // Proactively fetch hotlink-protected comic images via native CapacitorHttp on Android APK
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !src || nativeDataUrl || nativeAttempted) return;
+    if (!isHotlinkProtectedComicImageUrl(src) && !refererHint) return;
+    let cancelled = false;
+    setNativeAttempted(true);
+    void fetchComicImageNativeDataUrl(src, fallbackUrls, refererHint).then((resUrl) => {
+      if (!cancelled && resUrl) {
+        setNativeDataUrl(resUrl);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [src, fallbackKey, refererHint, nativeDataUrl, nativeAttempted, reloadNonce]);
+
+  const activeSrc = nativeDataUrl || candidates[candIndex] || '';
 
   useEffect(() => {
-    if (candidates.length > 0 && candIndex >= candidates.length) {
-      onAllFailed?.();
+    if (candidates.length === 0 || candIndex < candidates.length || nativeDataUrl) return;
+    if (Capacitor.isNativePlatform() && !nativeAttempted) {
+      let cancelled = false;
+      setNativeAttempted(true);
+      void fetchComicImageNativeDataUrl(src, fallbackUrls, refererHint).then((resUrl) => {
+        if (cancelled) return;
+        if (resUrl) {
+          setNativeDataUrl(resUrl);
+        } else {
+          onAllFailedRef.current?.();
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [candIndex, candidates.length, onAllFailed]);
+    onAllFailedRef.current?.();
+  }, [candIndex, candidates.length, nativeDataUrl, nativeAttempted, src, fallbackKey, refererHint]);
 
   if (!activeSrc) {
     return (
@@ -59,6 +102,8 @@ export const ComicResilientImage: React.FC<ComicResilientImageProps> = ({
             type="button"
             onClick={() => {
               setCandIndex(0);
+              setNativeDataUrl(null);
+              setNativeAttempted(false);
               setReloadNonce((n) => n + 1);
             }}
             className="mt-2 px-2.5 py-1 rounded-lg bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-teal-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
@@ -72,9 +117,10 @@ export const ComicResilientImage: React.FC<ComicResilientImageProps> = ({
   }
 
   const finalSrc =
-    reloadNonce > 0
+    nativeDataUrl ||
+    (reloadNonce > 0
       ? `${activeSrc}${activeSrc.includes('?') ? '&' : '?'}_r=${reloadNonce}`
-      : activeSrc;
+      : activeSrc);
 
   return (
     <img
@@ -83,7 +129,13 @@ export const ComicResilientImage: React.FC<ComicResilientImageProps> = ({
       loading={loading}
       decoding="async"
       referrerPolicy="no-referrer"
-      onError={() => setCandIndex((prev) => prev + 1)}
+      onError={() => {
+        if (nativeDataUrl) {
+          setNativeDataUrl(null);
+        } else {
+          setCandIndex((prev) => prev + 1);
+        }
+      }}
       className={className}
     />
   );

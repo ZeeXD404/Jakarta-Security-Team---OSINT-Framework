@@ -375,36 +375,57 @@ const DOC_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 export function formatFriendlyError(err: unknown, fallback: string): string {
   const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
   if (!raw) return fallback;
+
+  const mapAuthOrFirestoreMsg = (msg: string): string | null => {
+    const lower = msg.toLowerCase();
+    if (
+      lower.includes('unauthenticated') ||
+      lower.includes('invalid authentication') ||
+      lower.includes('authentication credential') ||
+      lower.includes('auth/user-token-expired') ||
+      lower.includes('auth/invalid-user-token') ||
+      lower.includes('auth/requires-recent-login') ||
+      lower.includes('id token')
+    ) {
+      return 'Sesi autentikasi Anda kedaluwarsa atau perlu disegarkan. Tutup lalu buka ulang aplikasi, atau masuk kembali dengan akun Google.';
+    }
+    if (lower.includes('permission') || lower.includes('missing or insufficient') || lower.includes('insufficient permissions')) {
+      return 'Akses ditolak atau izin tidak mencukupi. Pastikan akun Google Anda sudah terverifikasi, tidak sedang di-mute, dan tidak diblokir.';
+    }
+    if (lower.includes('unavailable') || lower.includes('offline') || lower.includes('network')) {
+      return 'Koneksi ke server terganggu. Periksa internet Anda lalu coba kembali.';
+    }
+    if (lower.includes('resource-exhausted') || lower.includes('quota')) {
+      return 'Batas permintaan sementara tercapai. Tunggu beberapa saat lalu coba lagi.';
+    }
+    if (lower.includes('not-found') || lower.includes('no document to update')) {
+      return 'Data yang dituju sudah tidak tersedia atau telah dihapus.';
+    }
+    if (lower.includes('failed-precondition') || lower.includes('invalid-argument')) {
+      return 'Permintaan tidak dapat diproses karena data belum lengkap atau tidak valid. Coba muat ulang halaman.';
+    }
+    return null;
+  };
+
   if (raw.startsWith('{') && raw.includes('"error"')) {
     try {
       const parsed = JSON.parse(raw) as { error?: string };
-      const inner = String(parsed?.error || '').toLowerCase();
-      if (inner.includes('permission') || inner.includes('missing or insufficient')) {
-        return 'Akses ditolak atau izin tidak mencukupi. Pastikan akun Anda aktif, tidak sedang dibisukan (mute), dan tidak diblokir.';
-      }
-      if (inner.includes('unavailable') || inner.includes('offline') || inner.includes('network')) {
-        return 'Koneksi ke server terganggu. Periksa internet Anda lalu coba kembali.';
-      }
-      if (inner.includes('resource-exhausted') || inner.includes('quota')) {
-        return 'Batas permintaan sementara tercapai. Tunggu beberapa saat lalu coba lagi.';
-      }
-      if (inner.includes('not-found') || inner.includes('no document to update')) {
-        return 'Data yang dituju sudah tidak tersedia atau telah dihapus.';
-      }
-      if (parsed?.error && parsed.error.length <= 160) {
-        return parsed.error;
+      const innerStr = String(parsed?.error || '');
+      const mapped = mapAuthOrFirestoreMsg(innerStr);
+      if (mapped) return mapped;
+      if (innerStr && innerStr.length <= 160 && !innerStr.toLowerCase().includes('authentication')) {
+        return innerStr;
       }
     } catch {
       // fall through
     }
     return fallback;
   }
-  const lowerRaw = raw.toLowerCase();
-  if (lowerRaw.includes('permission') || lowerRaw.includes('insufficient permissions')) {
-    return 'Akses ditolak. Pastikan akun Anda aktif dan tidak sedang terkena mute.';
-  }
-  if (lowerRaw.includes('unavailable') || lowerRaw.includes('the client is offline')) {
-    return 'Koneksi ke server sedang terputus. Coba beberapa saat lagi.';
+
+  const mappedDirect = mapAuthOrFirestoreMsg(raw);
+  if (mappedDirect) return mappedDirect;
+  if (raw.toLowerCase().includes('authentication') || raw.toLowerCase().includes('credential')) {
+    return 'Sesi autentikasi perlu diperbarui. Coba masuk kembali dengan akun Google lalu ulangi.';
   }
   return raw;
 }
@@ -852,7 +873,7 @@ export async function updateMyCosmeticProfile(
     .trim()
     .slice(0, 64);
   const cleanRoles = (patch.roles ?? current.roles ?? [])
-    .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+    .filter((r): r is string => typeof r === 'string' && /^#[0-9a-fA-F]{6}\|.+$/.test(r.trim()))
     .map((r) => r.trim().slice(0, 40))
     .slice(0, 8);
 
@@ -1290,13 +1311,20 @@ export async function createChatGroup(params: {
       description: cleanDesc,
       ownerUid: params.profile.uid,
       visibility: params.visibility,
-      inviteCodeHash: inviteHash,
+      inviteCodeHash: '',
       activeCallUids: [],
       activeCallHeartbeats: {},
       memberCount: 1,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     });
+    if (params.visibility === 'private' && inviteHash) {
+      batch.set(doc(db, 'groups', groupId, 'private', 'invite'), {
+        id: 'invite',
+        hash: inviteHash,
+        updatedAt: serverTimestamp()
+      });
+    }
     batch.set(doc(db, 'groups', groupId, 'members', params.profile.uid), {
       uid: params.profile.uid,
       username: params.profile.username.slice(0, 32),
@@ -1313,7 +1341,7 @@ export async function createChatGroup(params: {
       description: cleanDesc,
       ownerUid: params.profile.uid,
       visibility: params.visibility,
-      inviteCodeHash: inviteHash,
+      inviteCodeHash: '',
       activeCallUids: [],
       activeCallHeartbeats: {},
       memberCount: 1,
@@ -1335,6 +1363,7 @@ export async function joinGroupRoom(params: {
     throw new Error('ID Grup tidak valid.');
   }
 
+  let attemptedPrivateJoin = false;
   try {
     const grpRef = doc(db, 'groups', cleanGroupId);
     const memberRef = doc(db, 'groups', cleanGroupId, 'members', params.profile.uid);
@@ -1356,9 +1385,10 @@ export async function joinGroupRoom(params: {
 
       let proof = '';
       if (grp.visibility === 'private' && !params.isOwnerAdmin) {
+        attemptedPrivateJoin = true;
         proof = preHashedProof;
-        if (!proof || proof !== grp.inviteCodeHash) {
-          throw new Error('Kode undangan grup privat salah.');
+        if (!proof) {
+          throw new Error('Grup ini bersifat privat. Masukkan kode undangan yang valid.');
         }
       }
 
@@ -1379,6 +1409,13 @@ export async function joinGroupRoom(params: {
     rememberJoinedGroupId(params.profile.uid, cleanGroupId);
     return joinedGroup;
   } catch (err: any) {
+    if (
+      attemptedPrivateJoin &&
+      (err?.code === 'permission-denied' ||
+        (err instanceof Error && (err.message.includes('permission') || err.message.includes('Missing'))))
+    ) {
+      throw new Error('Kode undangan grup privat salah.');
+    }
     if (err instanceof Error && !err.message.includes('permission') && !err.message.includes('Missing')) {
       throw err;
     }
@@ -1439,7 +1476,8 @@ export async function deleteChatGroup(params: {
     await Promise.all([
       deleteSubcollectionDocsSafe(cleanGroupId, 'messages'),
       deleteSubcollectionDocsSafe(cleanGroupId, 'call_participants'),
-      deleteSubcollectionDocsSafe(cleanGroupId, 'watch_party')
+      deleteSubcollectionDocsSafe(cleanGroupId, 'watch_party'),
+      deleteSubcollectionDocsSafe(cleanGroupId, 'private')
     ]);
     await deleteSubcollectionDocsSafe(cleanGroupId, 'members');
 
@@ -1663,18 +1701,22 @@ export async function joinGroupCallSlotAtomic(params: {
 
 export async function heartbeatGroupCallSlot(groupId: string, uid: string): Promise<void> {
   const grpRef = doc(db, 'groups', groupId);
+  const partRef = doc(db, 'groups', groupId, 'call_participants', uid);
   try {
-    await runTransaction(db, async (tx) => {
-      const grpSnap = await tx.get(grpRef);
-      if (!grpSnap.exists()) return;
-      const grp = mapGroupDoc(groupId, grpSnap.data() || {});
-      if (!grp.activeCallUids.includes(uid)) return;
-      const nextHb = { ...grp.activeCallHeartbeats, [uid]: Date.now() };
-      tx.update(grpRef, {
-        activeCallHeartbeats: nextHb,
-        updatedAt: serverTimestamp()
-      });
-    });
+    await Promise.all([
+      runTransaction(db, async (tx) => {
+        const grpSnap = await tx.get(grpRef);
+        if (!grpSnap.exists()) return;
+        const grp = mapGroupDoc(groupId, grpSnap.data() || {});
+        if (!grp.activeCallUids.includes(uid)) return;
+        const nextHb = { ...grp.activeCallHeartbeats, [uid]: Date.now() };
+        tx.update(grpRef, {
+          activeCallHeartbeats: nextHb,
+          updatedAt: serverTimestamp()
+        });
+      }),
+      updateDoc(partRef, { lastSeenAt: serverTimestamp() }).catch(() => {})
+    ]);
   } catch {
     // non-fatal heartbeat miss
   }
@@ -3909,6 +3951,18 @@ export async function computeMediaThreadKey(seriesSlug: string, episodeSlug: str
   return `mt_${hex}`;
 }
 
+function isAuthTokenOrUnauthenticatedError(err: unknown): boolean {
+  const raw = (err instanceof Error ? err.message : typeof err === 'string' ? err : '').toLowerCase();
+  const code = typeof (err as any)?.code === 'string' ? String((err as any).code).toLowerCase() : '';
+  return (
+    code.includes('unauthenticated') ||
+    raw.includes('unauthenticated') ||
+    raw.includes('invalid authentication') ||
+    raw.includes('authentication credential') ||
+    raw.includes('token')
+  );
+}
+
 export function subscribeMediaComments(
   mediaKey: string,
   onComments: (comments: MediaCommentRecord[]) => void,
@@ -3916,6 +3970,12 @@ export function subscribeMediaComments(
 ): () => void {
   if (!mediaKey || !DOC_ID_REGEX.test(mediaKey)) {
     onComments([]);
+    return () => {};
+  }
+
+  if (!auth.currentUser) {
+    onComments([]);
+    onError?.('Masuk dengan akun Google terlebih dahulu untuk melihat & mengirim komentar chapter.');
     return () => {};
   }
 
@@ -4018,7 +4078,25 @@ export async function postMediaComment(params: {
     throw new Error('Tulis komentar terlebih dahulu sebelum mengirim.');
   }
 
-  const isDao = Boolean(params.isVerifiedAdmin && params.profile.isDaoSovereign);
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sesi akun belum aktif. Silakan masuk kembali dengan Google untuk mengirim komentar.');
+  }
+  if (currentUser.uid !== params.profile.uid) {
+    throw new Error('Profil akun sedang disinkronkan. Muat ulang halaman lalu coba kembali.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error('Akun Google Anda belum terverifikasi email untuk mengirim komentar.');
+  }
+
+  // Ensure Firebase Auth token is ready/fresh before Firestore write (vital for Android WebView resume)
+  await currentUser.getIdToken().catch(() => null);
+
+  const isDao = Boolean(
+    isVerifiedOwnerDaoUser(currentUser) &&
+      params.isVerifiedAdmin &&
+      params.profile.isDaoSovereign
+  );
   const progress = calculateCultivationProgress(params.profile.exp, isDao);
   const effectiveLevel = isDao ? 99999 : Math.max(1, Math.min(100, progress.level));
   const cleanUsername = (params.profile.displayName || params.profile.username || 'Operator').trim().slice(0, 32) || 'Operator';
@@ -4027,39 +4105,63 @@ export async function postMediaComment(params: {
   const cleanSeriesSlug = (params.seriesSlug.trim() || params.episodeSlug.trim() || 'komik').slice(0, 140);
   const cleanEpisodeSlug = (params.episodeSlug.trim() || cleanSeriesSlug).slice(0, 140);
   const cleanTitle = (params.mediaTitle.trim() || 'JST Readers').slice(0, 140);
+  const cleanRealm = (progress.realmName || 'Alam Pembangunan Fondasi').trim().slice(0, 48) || 'Alam Pembangunan Fondasi';
 
   const commentRef = doc(collection(db, 'media_threads', params.mediaKey, 'comments'));
-  const expiresAt = Timestamp.fromMillis(Date.now() + MEDIA_COMMENT_TTL_MS);
+  const buildPayload = () => ({
+    id: commentRef.id,
+    mediaKey: params.mediaKey,
+    seriesSlug: cleanSeriesSlug,
+    episodeSlug: cleanEpisodeSlug,
+    mediaTitle: cleanTitle,
+    mediaKind: params.mediaKind,
+    uid: currentUser.uid,
+    username: cleanUsername,
+    avatarUrl: cleanAvatar,
+    equippedFrame: cleanFrame,
+    level: effectiveLevel,
+    realmName: cleanRealm,
+    isDaoSovereign: isDao,
+    text: cleanText,
+    createdAt: serverTimestamp(),
+    expiresAt: Timestamp.fromMillis(Date.now() + MEDIA_COMMENT_TTL_MS)
+  });
 
   try {
-    await setDoc(commentRef, {
-      id: commentRef.id,
-      mediaKey: params.mediaKey,
-      seriesSlug: cleanSeriesSlug,
-      episodeSlug: cleanEpisodeSlug,
-      mediaTitle: cleanTitle,
-      mediaKind: params.mediaKind,
-      uid: params.profile.uid,
-      username: cleanUsername,
-      avatarUrl: cleanAvatar,
-      equippedFrame: cleanFrame,
-      level: effectiveLevel,
-      realmName: progress.realmName.slice(0, 48),
-      isDaoSovereign: isDao,
-      text: cleanText,
-      createdAt: serverTimestamp(),
-      expiresAt
-    });
+    await setDoc(commentRef, buildPayload());
   } catch (err) {
+    if (isAuthTokenOrUnauthenticatedError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await setDoc(commentRef, buildPayload());
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.WRITE, `media_threads/${params.mediaKey}/comments/${commentRef.id}`);
+      }
+    }
     handleFirestoreError(err, OperationType.WRITE, `media_threads/${params.mediaKey}/comments/${commentRef.id}`);
   }
 }
 
 export async function deleteMediaComment(mediaKey: string, commentId: string): Promise<void> {
   if (!DOC_ID_REGEX.test(mediaKey) || !DOC_ID_REGEX.test(commentId)) return;
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sesi akun belum aktif untuk menghapus komentar.');
+  }
+  const ref = doc(db, 'media_threads', mediaKey, 'comments', commentId);
   try {
-    await deleteDoc(doc(db, 'media_threads', mediaKey, 'comments', commentId));
+    await deleteDoc(ref);
   } catch (err) {
+    if (isAuthTokenOrUnauthenticatedError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await deleteDoc(ref);
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.DELETE, `media_threads/${mediaKey}/comments/${commentId}`);
+      }
+    }
     handleFirestoreError(err, OperationType.DELETE, `media_threads/${mediaKey}/comments/${commentId}`);
   }
 }

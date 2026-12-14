@@ -43,6 +43,7 @@ interface GroupWatchPartyPanelProps {
   group: ChatGroupRecord;
   profile: PublicProfile;
   isAdmin: boolean;
+  isVerifiedOwnerAdmin?: boolean;
   isModerator: boolean;
   isMuted: boolean;
   messages: ChatMessageRecord[];
@@ -56,6 +57,7 @@ const VALID_COMIC_PROVIDERS: ReadonlySet<ComicProviderId> = new Set([
   'sanka-komiku',
   'direct-komiku',
   'sanka-komikindo',
+  'direct-komikindo',
   'sanka-bacakomik',
   'direct-bacakomik',
   'sanka-shinigami'
@@ -72,6 +74,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
   group,
   profile,
   isAdmin,
+  isVerifiedOwnerAdmin = false,
   isModerator,
   isMuted,
   messages,
@@ -555,7 +558,7 @@ export const GroupWatchPartyPanel: React.FC<GroupWatchPartyPanelProps> = ({
               mediaKind={seriesType}
               profile={profile}
               isMuted={isMuted}
-              isVerifiedAdmin={isAdmin}
+              isVerifiedAdmin={isVerifiedOwnerAdmin}
               isStaff={canManageParty}
               readEpisodeKeys={watchedEpisodeKeys}
               onBackToSeries={() => {

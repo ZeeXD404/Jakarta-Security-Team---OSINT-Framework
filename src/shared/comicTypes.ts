@@ -20,6 +20,7 @@ export type ComicProviderId =
   | 'sanka-komiku'
   | 'direct-komiku'
   | 'sanka-komikindo'
+  | 'direct-komikindo'
   | 'sanka-bacakomik'
   | 'direct-bacakomik'
   | 'sanka-shinigami';

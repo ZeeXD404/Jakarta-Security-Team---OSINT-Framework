@@ -11,7 +11,7 @@ const config: CapacitorConfig = {
   },
   server: {
     androidScheme: 'https',
-    cleartext: true
+    cleartext: false
   }
 };
 

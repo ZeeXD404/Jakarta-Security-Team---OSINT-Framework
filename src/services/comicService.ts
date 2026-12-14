@@ -19,6 +19,7 @@ import {
   BACAKOMIK_WEB_BASE,
   COMIC_PROVIDER_LABELS,
   COMIC_SANKA_BASE,
+  KOMIKINDO_WEB_BASE,
   KOMIKU_API_BASE,
   KOMIKU_WEB_BASE,
   buildComicCoverCandidates,
@@ -44,6 +45,9 @@ import {
   normalizeSankaShinigamiFeed,
   normalizeTitleMatchKey,
   parseDirectBacakomikChapterHtml,
+  parseDirectBacakomikDetailHtml,
+  parseDirectKomikindoChapterHtml,
+  parseDirectKomikindoDetailHtml,
   parseDirectKomikuChapterHtml,
   parseDirectKomikuDetailHtml,
   parseDirectKomikuListHtml,
@@ -100,40 +104,239 @@ export function buildComicImageRenderCandidates(
     return `/api/comic/image-proxy?${qs.toString()}`;
   };
 
+  const buildWsrvProxyUrl = (target: string): string => {
+    const qs = new URLSearchParams({ url: target, n: '-1' });
+    return `https://wsrv.nl/?${qs.toString()}`;
+  };
+
   for (const c of baseCandidates) {
     const needsHotlinkBypass =
       !isNative &&
-      /(?:komikindo\.ch|mangaku\.top|indocontent|aicontent|contentkerewn|bacakomik\.my)/i.test(c);
+      /(?:komikindo\.ch|mangaku\.top|indocontent|aicontent|contentkerewn|bacakomik\.my|assets\.shngm\.id|\.lol\/|mi_cors|mi_revision)/i.test(c);
 
     if (needsHotlinkBypass) {
       addOut(buildProxyUrl(c));
       addOut(c);
+      addOut(buildWsrvProxyUrl(c));
     } else {
       addOut(c);
       if (!isNative) addOut(buildProxyUrl(c));
+      addOut(buildWsrvProxyUrl(c));
     }
   }
 
   return out;
 }
 
+const NATIVE_IMG_CACHE_LIMIT = 120;
+const nativeImageCache = new Map<string, string>();
+const nativeImagePending = new Map<string, Promise<string | null>>();
+
+function buildNativeRefererCandidates(target: string, refererHint?: string): string[] {
+  const refs: string[] = [];
+  if (refererHint && /^https?:\/\//i.test(refererHint)) {
+    refs.push(refererHint);
+  }
+  try {
+    const u = new URL(target);
+    const host = u.hostname.toLowerCase();
+    const full = target.toLowerCase();
+    if (host.includes('komiku') || host.includes('mangaku')) {
+      refs.push(`${KOMIKU_WEB_BASE}/`);
+    }
+    if (host.includes('komikindo') || full.includes('mi_revision')) {
+      refs.push(`${KOMIKINDO_WEB_BASE}/`);
+    }
+    if (
+      host.includes('bacakomik') ||
+      host.includes('indocontent') ||
+      host.includes('aicontent') ||
+      host.includes('contentkerewn') ||
+      host.includes('wp.com') ||
+      full.includes('mi_cors')
+    ) {
+      refs.push(`${BACAKOMIK_WEB_BASE}/`);
+    }
+    if (host.endsWith('.lol')) {
+      refs.push(`${KOMIKINDO_WEB_BASE}/`, `${BACAKOMIK_WEB_BASE}/`);
+    }
+    if (host.includes('shinigami') || host.includes('shngm')) {
+      refs.push('https://shinigami.asia/');
+    }
+    refs.push(`${u.origin}/`);
+  } catch {
+    // ignore
+  }
+  refs.push(`${KOMIKINDO_WEB_BASE}/`, `${BACAKOMIK_WEB_BASE}/`, `${KOMIKU_WEB_BASE}/`, '');
+  return Array.from(new Set(refs));
+}
+
+function isLikelyHtmlOrTextBase64(b64: string): boolean {
+  const head = b64.slice(0, 24);
+  // "<!DO", "<htm", "<HTM", "<?xm", "{", "<scr"
+  return (
+    head.startsWith('PCFET0') ||
+    head.startsWith('PGh0bW') ||
+    head.startsWith('PEhUTU') ||
+    head.startsWith('PD94bW') ||
+    head.startsWith('PHNjcml') ||
+    head.startsWith('eyJ')
+  );
+}
+
+function blobToBase64DataUrl(blob: Blob, fallbackMime: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = typeof reader.result === 'string' ? reader.result : '';
+        if (!res.startsWith('data:')) {
+          resolve(null);
+          return;
+        }
+        const commaIdx = res.indexOf(',');
+        const payload = commaIdx >= 0 ? res.slice(commaIdx + 1) : '';
+        if (payload.length < 64 || isLikelyHtmlOrTextBase64(payload)) {
+          resolve(null);
+          return;
+        }
+        if (res.startsWith('data:application/octet-stream') || res.startsWith('data:;')) {
+          resolve(`data:${fallbackMime};base64,${payload}`);
+          return;
+        }
+        resolve(res);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function isHotlinkProtectedComicImageUrl(rawUrl: string): boolean {
+  return /(?:komikindo|mangaku|indocontent|aicontent|contentkerewn|bacakomik|assets\.shngm\.id|\.lol\/|mi_cors|mi_revision|cdn\..*komik)/i.test(
+    rawUrl || ''
+  );
+}
+
+export async function fetchComicImageNativeDataUrl(
+  rawUrl: string,
+  fallbackUrls: string[] = [],
+  refererHint?: string
+): Promise<string | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  const baseCandidates: string[] = [];
+  for (const raw of [rawUrl, ...fallbackUrls]) {
+    for (const c of buildComicCoverCandidates(raw)) {
+      if (c && !baseCandidates.includes(c)) baseCandidates.push(c);
+    }
+  }
+  if (baseCandidates.length === 0) return null;
+
+  const cacheKey = `${refererHint || ''}|${baseCandidates[0]}`;
+  const cached = nativeImageCache.get(cacheKey);
+  if (cached) return cached;
+
+  const existingPending = nativeImagePending.get(cacheKey);
+  if (existingPending) return existingPending;
+
+  const task = (async (): Promise<string | null> => {
+    for (const target of baseCandidates.slice(0, 4)) {
+      const referers = buildNativeRefererCandidates(target, refererHint);
+      for (const ref of referers) {
+        try {
+          const headers: Record<string, string> = {
+            'User-Agent':
+              'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
+            Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+          };
+          if (ref) headers.Referer = ref;
+          const resp = await CapacitorHttp.get({
+            url: target,
+            connectTimeout: 8500,
+            readTimeout: 8500,
+            responseType: 'blob',
+            headers
+          });
+          if (resp.status < 200 || resp.status >= 300) continue;
+
+          const ctHeader = String(
+            resp.headers?.['content-type'] || resp.headers?.['Content-Type'] || 'image/jpeg'
+          ).toLowerCase();
+          if (
+            ctHeader.includes('text/html') ||
+            ctHeader.includes('text/plain') ||
+            ctHeader.includes('application/json') ||
+            ctHeader.includes('application/xml')
+          ) {
+            continue;
+          }
+          const mime = ctHeader.startsWith('image/') ? ctHeader.split(';')[0] : 'image/jpeg';
+
+          let dataUrl: string | null = null;
+          if (typeof resp.data === 'string') {
+            const cleanStr = resp.data.replace(/\s+/g, '');
+            if (cleanStr.length > 64) {
+              if (cleanStr.startsWith('data:image/')) {
+                const idx = cleanStr.indexOf(',');
+                const b64 = idx >= 0 ? cleanStr.slice(idx + 1) : '';
+                if (b64.length > 64 && !isLikelyHtmlOrTextBase64(b64)) {
+                  dataUrl = cleanStr;
+                }
+              } else if (!cleanStr.startsWith('data:') && !isLikelyHtmlOrTextBase64(cleanStr)) {
+                dataUrl = `data:${mime};base64,${cleanStr}`;
+              }
+            }
+          } else if (typeof Blob !== 'undefined' && resp.data instanceof Blob) {
+            dataUrl = await blobToBase64DataUrl(resp.data, mime);
+          }
+
+          if (dataUrl) {
+            if (nativeImageCache.size >= NATIVE_IMG_CACHE_LIMIT) {
+              const oldest = nativeImageCache.keys().next().value;
+              if (oldest) nativeImageCache.delete(oldest);
+            }
+            nativeImageCache.set(cacheKey, dataUrl);
+            return dataUrl;
+          }
+        } catch {
+          // try next referer/candidate
+        }
+      }
+    }
+    return null;
+  })().finally(() => {
+    nativeImagePending.delete(cacheKey);
+  });
+
+  nativeImagePending.set(cacheKey, task);
+  return task;
+}
+
 // ==================== NATIVE CAPACITOR HTTP ADAPTERS ====================
 
-async function fetchNativeHtml(url: string, timeoutMs = 8500): Promise<{ html: string; finalUrl: string } | null> {
+async function fetchNativeHtml(
+  url: string,
+  timeoutMs = 8500,
+  referer?: string
+): Promise<{ html: string; finalUrl: string } | null> {
   const safe = sanitizeComicImageUrl(url);
   if (!safe) return null;
   try {
+    const headers: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
+      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8'
+    };
+    if (referer) headers.Referer = referer;
     const resp = await CapacitorHttp.get({
       url: safe,
       connectTimeout: timeoutMs,
       readTimeout: timeoutMs,
       responseType: 'text',
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8'
-      }
+      headers
     });
     if (resp.status < 200 || resp.status >= 400) return null;
     const html = typeof resp.data === 'string' ? resp.data : String(resp.data || '');
@@ -187,20 +390,34 @@ async function fetchSeriesNativeFromProvider(provider: ComicProviderId, slug: st
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/comic/${encodeURIComponent(clean)}`, 8500);
     const parsed = normalizeSankaKomikuDetail(json, clean);
     if (parsed && parsed.chapters.length > 0) return parsed;
-    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/manga/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/manga/${encodeURIComponent(clean)}/`, 8500, `${KOMIKU_WEB_BASE}/`);
     return html ? parseDirectKomikuDetailHtml(html.html, clean) : parsed;
   }
   if (provider === 'direct-komiku') {
-    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/manga/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/manga/${encodeURIComponent(clean)}/`, 8500, `${KOMIKU_WEB_BASE}/`);
     return html ? parseDirectKomikuDetailHtml(html.html, clean) : null;
   }
   if (provider === 'sanka-komikindo') {
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/komikindo/detail/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaKomikindoDetail(json, clean);
+    const parsed = normalizeSankaKomikindoDetail(json, clean);
+    if (parsed && parsed.chapters.length > 0) return parsed;
+    const html = await fetchNativeHtml(`${KOMIKINDO_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return html ? parseDirectKomikindoDetailHtml(html.html, clean) : parsed;
   }
-  if (provider === 'sanka-bacakomik' || provider === 'direct-bacakomik') {
+  if (provider === 'direct-komikindo') {
+    const html = await fetchNativeHtml(`${KOMIKINDO_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return html ? parseDirectKomikindoDetailHtml(html.html, clean) : null;
+  }
+  if (provider === 'sanka-bacakomik') {
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/bacakomik/detail/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaBacakomikDetail(json, clean);
+    const parsed = normalizeSankaBacakomikDetail(json, clean);
+    if (parsed && parsed.chapters.length > 0) return parsed;
+    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
+    return html ? parseDirectBacakomikDetailHtml(html.html, clean) : parsed;
+  }
+  if (provider === 'direct-bacakomik') {
+    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/komik/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
+    return html ? parseDirectBacakomikDetailHtml(html.html, clean) : null;
   }
   if (provider === 'sanka-shinigami') {
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/shinigami/detail/${encodeURIComponent(clean)}`, 7500);
@@ -217,26 +434,33 @@ async function fetchChapterNativeFromProvider(provider: ComicProviderId, chSlug:
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/chapter/${encodeURIComponent(clean)}`, 8500);
     const parsed = normalizeSankaKomikuChapter(json, clean);
     if (parsed && parsed.images.length > 0) return parsed;
-    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKU_WEB_BASE}/`);
     return html ? parseDirectKomikuChapterHtml(html.html, clean) : null;
   }
   if (provider === 'direct-komiku') {
-    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${KOMIKU_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKU_WEB_BASE}/`);
     return html ? parseDirectKomikuChapterHtml(html.html, clean) : null;
   }
   if (provider === 'sanka-komikindo') {
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/komikindo/chapter/${encodeURIComponent(clean)}`, 8500);
-    return normalizeSankaKomikindoChapter(json, clean);
+    const parsed = normalizeSankaKomikindoChapter(json, clean);
+    if (parsed && parsed.images.length > 0) return parsed;
+    const html = await fetchNativeHtml(`${KOMIKINDO_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return html ? parseDirectKomikindoChapterHtml(html.html, clean) : null;
+  }
+  if (provider === 'direct-komikindo') {
+    const html = await fetchNativeHtml(`${KOMIKINDO_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${KOMIKINDO_WEB_BASE}/`);
+    return html ? parseDirectKomikindoChapterHtml(html.html, clean) : null;
   }
   if (provider === 'sanka-bacakomik') {
     const json = await fetchNativeJson(`${COMIC_SANKA_BASE}/comic/bacakomik/chapter/${encodeURIComponent(clean)}`, 8500);
     const parsed = normalizeSankaBacakomikChapter(json, clean);
     if (parsed && parsed.images.length > 0) return parsed;
-    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
     return html ? parseDirectBacakomikChapterHtml(html.html, clean) : null;
   }
   if (provider === 'direct-bacakomik') {
-    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500);
+    const html = await fetchNativeHtml(`${BACAKOMIK_WEB_BASE}/${encodeURIComponent(clean)}/`, 8500, `${BACAKOMIK_WEB_BASE}/`);
     return html ? parseDirectBacakomikChapterHtml(html.html, clean) : null;
   }
   return null;
@@ -292,9 +516,9 @@ export async function fetchComicHome(
 
     const wantAll = !provParam;
     const wantKomiku = wantAll || provParam === 'sanka-komiku' || provParam === 'direct-komiku';
-    const wantKindo = wantAll || provParam === 'sanka-komikindo';
+    const wantKindo = wantAll || provParam === 'sanka-komikindo' || provParam === 'direct-komikindo';
     const wantBacakomik = wantAll || provParam === 'sanka-bacakomik' || provParam === 'direct-bacakomik';
-    const wantShinigami = wantAll || provParam === 'sanka-shinigami';
+    const wantShinigami = provParam === 'sanka-shinigami';
 
     const genreOpt = genreSlug ? findComicGenreOption(genreSlug) : undefined;
     const komikuGenre = genreOpt?.komikuSlug || genreSlug;
@@ -340,7 +564,9 @@ export async function fetchComicHome(
         : Promise.resolve([]),
       wantKomiku && (komikuTipe || komikuGenre || statusFilter === 'Tamat')
         ? fetchNativeHtml(
-            `${KOMIKU_API_BASE}/manga/${safePage > 1 ? `page/${safePage}/` : ''}?${komikuDirectQs.toString()}`
+            `${KOMIKU_API_BASE}/manga/${safePage > 1 ? `page/${safePage}/` : ''}?${komikuDirectQs.toString()}`,
+            8000,
+            `${KOMIKU_WEB_BASE}/`
           ).then((f) =>
             f
               ? parseDirectKomikuListHtml(
@@ -478,7 +704,9 @@ export async function searchComicCatalog(query: string, page = 1): Promise<Comic
       fetchNativeJson(`${COMIC_SANKA_BASE}/comic/komikindo/search/${encoded}`).then((j) => normalizeSankaKomikindoFeed(j)),
       fetchNativeJson(`${COMIC_SANKA_BASE}/comic/bacakomik/search/${encoded}`).then((j) => normalizeSankaBacakomikFeed(j)),
       fetchNativeJson(`${COMIC_SANKA_BASE}/comic/search?q=${encoded}`).then((j) => normalizeSankaKomikuFeed(j)),
-      fetchNativeHtml(`${KOMIKU_API_BASE}/?post_type=manga&s=${encoded}`).then((f) => (f ? parseDirectKomikuListHtml(f.html) : []))
+      fetchNativeHtml(`${KOMIKU_API_BASE}/?post_type=manga&s=${encoded}`, 8000, `${KOMIKU_WEB_BASE}/`).then((f) =>
+        f ? parseDirectKomikuListHtml(f.html) : []
+      )
     ]);
 
     const buckets: ComicCardItem[][] = [];
@@ -527,18 +755,21 @@ export async function fetchComicSeriesDetail(
   if (!slug) throw new Error('Slug komik tidak valid.');
   const cacheKey = `comic:series:${providerHint || 'auto'}:${slug}`;
   const cached = getCached<ComicSeriesDetail>(cacheKey);
-  if (cached) return cached;
+  if (cached && cached.chapters.length > 0) return cached;
 
   let data: ComicSeriesDetail;
   if (Capacitor.isNativePlatform()) {
+    const baseProviders: ComicProviderId[] = [
+      'sanka-komikindo',
+      'sanka-bacakomik',
+      'sanka-komiku',
+      'direct-komikindo',
+      'direct-bacakomik',
+      'direct-komiku'
+    ];
     const order: ComicProviderId[] = providerHint
-      ? [
-          providerHint,
-          ...(['sanka-komikindo', 'sanka-bacakomik', 'sanka-komiku', 'direct-komiku'] as ComicProviderId[]).filter(
-            (p) => p !== providerHint
-          )
-        ]
-      : ['sanka-komikindo', 'sanka-bacakomik', 'sanka-komiku', 'direct-komiku'];
+      ? [providerHint, ...baseProviders.filter((p) => p !== providerHint)]
+      : baseProviders;
 
     let primary: ComicSeriesDetail | null = null;
     for (const prov of order) {
@@ -550,12 +781,24 @@ export async function fetchComicSeriesDetail(
       if (!primary && det) primary = det;
     }
 
-    if (!primary && titleHint) {
-      const searchRes = await searchComicCatalog(titleHint, 1);
-      const targetKey = normalizeTitleMatchKey(titleHint);
-      const match = searchRes.items.find((c) => normalizeTitleMatchKey(c.title) === targetKey) || searchRes.items[0];
-      if (match) {
-        primary = await fetchSeriesNativeFromProvider(match.provider, match.slug);
+    const effectiveTitle =
+      titleHint || primary?.title || (!/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(slug) ? slug.replace(/-/g, ' ') : '');
+    if ((!primary || primary.chapters.length === 0) && effectiveTitle) {
+      const searchRes = await searchComicCatalog(effectiveTitle, 1);
+      const targetKey = normalizeTitleMatchKey(effectiveTitle);
+      const candidates = searchRes.items
+        .filter((c) => {
+          const k = normalizeTitleMatchKey(c.title);
+          return k && targetKey && (k === targetKey || k.includes(targetKey) || targetKey.includes(k));
+        })
+        .slice(0, 2);
+      const searchList = candidates.length > 0 ? candidates : searchRes.items.slice(0, 1);
+      for (const match of searchList) {
+        const det = await fetchSeriesNativeFromProvider(match.provider, match.slug);
+        if (det && det.chapters.length > 0) {
+          primary = primary ? mergeComicSeriesDetails(det, [primary]) : det;
+          break;
+        }
       }
     }
 
@@ -564,7 +807,9 @@ export async function fetchComicSeriesDetail(
     }
 
     const secondaries: ComicSeriesDetail[] = [];
-    const altProvs = order.filter((p) => p !== primary!.provider && p !== 'direct-komiku').slice(0, 2);
+    const altProvs = (['sanka-komikindo', 'sanka-bacakomik', 'sanka-komiku'] as ComicProviderId[])
+      .filter((p) => p !== primary!.provider)
+      .slice(0, 2);
     const res = await Promise.allSettled(
       altProvs.map(async (p) => {
         const d = await fetchSeriesNativeFromProvider(p, slug);
@@ -587,7 +832,9 @@ export async function fetchComicSeriesDetail(
     data = await fetchWebApiJson<ComicSeriesDetail>(`/api/comic/series?${qs.toString()}`);
   }
 
-  setCached(cacheKey, data);
+  if (data.chapters.length > 0) {
+    setCached(cacheKey, data);
+  }
   return data;
 }
 
@@ -602,20 +849,27 @@ export async function fetchComicChapter(params: {
   if (!chSlug) throw new Error('Slug chapter komik tidak valid.');
   const cacheKey = `comic:chapter:${params.providerHint || 'auto'}:${chSlug}`;
   const cached = getCached<ComicChapterData>(cacheKey);
-  if (cached) return cached;
+  if (cached && cached.images.length > 0) return cached;
 
   let data: ComicChapterData;
   if (Capacitor.isNativePlatform()) {
+    const defaultOrder: ComicProviderId[] = [
+      'sanka-komikindo',
+      'sanka-bacakomik',
+      'sanka-komiku',
+      'direct-komikindo',
+      'direct-bacakomik',
+      'direct-komiku'
+    ];
     const order: ComicProviderId[] = params.providerHint
       ? [
           params.providerHint,
           ...(params.providerHint === 'sanka-komiku' ? (['direct-komiku'] as ComicProviderId[]) : []),
+          ...(params.providerHint === 'sanka-komikindo' ? (['direct-komikindo'] as ComicProviderId[]) : []),
           ...(params.providerHint === 'sanka-bacakomik' ? (['direct-bacakomik'] as ComicProviderId[]) : []),
-          ...(['sanka-komikindo', 'sanka-bacakomik', 'sanka-komiku', 'direct-komiku'] as ComicProviderId[]).filter(
-            (p) => p !== params.providerHint
-          )
+          ...defaultOrder.filter((p) => p !== params.providerHint)
         ]
-      : ['sanka-komikindo', 'sanka-bacakomik', 'sanka-komiku', 'direct-komiku', 'direct-bacakomik'];
+      : defaultOrder;
 
     let chData: ComicChapterData | null = null;
     for (const prov of order) {
@@ -627,11 +881,17 @@ export async function fetchComicChapter(params: {
     }
 
     const chNum = params.chapterNumericHint || extractChapterNumeric('', chSlug);
-    if (!chData && params.seriesTitleHint && chNum > 0) {
-      const searchRes = await searchComicCatalog(params.seriesTitleHint, 1);
-      const targetKey = normalizeTitleMatchKey(params.seriesTitleHint);
+    const effectiveSeriesTitle =
+      params.seriesTitleHint ||
+      (params.seriesSlugHint
+        ? params.seriesSlugHint.replace(/-/g, ' ')
+        : chSlug.replace(/-chapter-\d+.*$/i, '').replace(/-/g, ' '));
+    if (!chData && effectiveSeriesTitle && chNum > 0) {
+      const searchRes = await searchComicCatalog(effectiveSeriesTitle, 1);
+      const targetKey = normalizeTitleMatchKey(effectiveSeriesTitle);
       for (const match of searchRes.items.slice(0, 3)) {
-        if (normalizeTitleMatchKey(match.title) !== targetKey && searchRes.items[0] !== match) continue;
+        const k = normalizeTitleMatchKey(match.title);
+        if (k !== targetKey && !k.includes(targetKey) && !targetKey.includes(k) && searchRes.items[0] !== match) continue;
         const det = await fetchSeriesNativeFromProvider(match.provider, match.slug);
         const matchedCh = det?.chapters.find((c) => Math.abs(c.chapterNumeric - chNum) < 0.01);
         if (matchedCh) {
